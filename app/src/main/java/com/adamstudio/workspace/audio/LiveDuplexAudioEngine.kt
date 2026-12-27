@@ -40,10 +40,11 @@ open class LiveDuplexAudioEngine(
     private val audioManager: AudioManager? = appContext?.getSystemService(AudioManager::class.java)
 
     private val inputSampleRate = GeminiLiveProtocol.INPUT_AUDIO_SAMPLE_RATE
-    private val chunkSizeBytes = (inputSampleRate * 2) / 10 // 100ms @ 16kHz 16-bit mono = 3200 bytes
+    private val chunkSizeBytes = (inputSampleRate * 2) / 20 // 50ms @ 16kHz 16-bit mono = 1600 bytes
 
     private val running = AtomicBoolean(false)
     private val micMuted = AtomicBoolean(false)
+    private val sendSilenceWhenMuted = AtomicBoolean(false)
     private val writeErrorReported = AtomicBoolean(false)
 
     private var audioRecord: AudioRecord? = null
@@ -112,6 +113,10 @@ open class LiveDuplexAudioEngine(
 
     open fun setMicMuted(muted: Boolean) {
         micMuted.set(muted)
+    }
+
+    open fun setSendSilenceWhenMuted(enabled: Boolean) {
+        sendSilenceWhenMuted.set(enabled)
     }
 
     open fun enqueueOutputPcm(pcmBytes: ByteArray, sampleRateHz: Int) {
@@ -355,11 +360,16 @@ open class LiveDuplexAudioEngine(
 
         captureThread = Thread({
             val buf = ByteArray(chunkSizeBytes)
+            val silenceBuf = ByteArray(chunkSizeBytes)
             while (running.get()) {
                 val read = recorder.read(buf, 0, buf.size)
-                if (read > 0 && running.get() && !micMuted.get()) {
-                    val copy = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
-                    onMicChunk(copy)
+                if (read > 0 && running.get()) {
+                    if (!micMuted.get()) {
+                        val copy = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
+                        onMicChunk(copy)
+                    } else if (sendSilenceWhenMuted.get()) {
+                        onMicChunk(if (read == silenceBuf.size) silenceBuf else ByteArray(read))
+                    }
                 }
             }
         }, "adam-live-mic").apply {
@@ -418,7 +428,7 @@ open class LiveDuplexAudioEngine(
             val builder = AudioTrack.Builder()
                 .setAudioAttributes(attrs)
                 .setAudioFormat(format)
-                .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRateHz * 2))
+                .setBufferSizeInBytes(maxOf(minBuf * 2, (sampleRateHz * 2) / 5))
                 .setTransferMode(AudioTrack.MODE_STREAM)
             if (!forceMediaUsage && sharedAudioSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE && sharedAudioSessionId > 0) {
                 builder.setSessionId(sharedAudioSessionId)

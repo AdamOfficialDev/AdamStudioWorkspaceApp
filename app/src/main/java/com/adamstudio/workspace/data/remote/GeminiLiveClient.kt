@@ -1,5 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
+import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,24 +31,36 @@ interface GeminiLiveCallbacks {
 }
 
 /**
- * Reusable OkHttp WebSocket client for Gemini Live (`BidiGenerateContent`).
+ * Reusable OkHttp WebSocket client for Gemini Live:
+ * - `BidiGenerateContent` (`gemini-live-1`)
+ * - Live Interactions API (`gemini-live-duplex-1` on `/v1beta/interactions/live`)
+ *
  * Guards stale callbacks via monotonically increasing session generation IDs
  * so closing/reconnecting never leaks events from an older socket.
+ * Drops stale video frames when WebSocket egress queue backs up on slow connections
+ * without ever dropping microphone audio or tool responses.
  */
 open class GeminiLiveClient(
     private val okHttpClient: OkHttpClient,
-) {
+) : LiveSessionTransport {
     private val generationCounter = AtomicLong(0L)
     private val setupReady = AtomicBoolean(false)
     @Volatile
     private var activeWebSocket: WebSocket? = null
     @Volatile
     private var activeApiKey: String = ""
+    @Volatile
+    private var activeProtocol: LiveProtocolMode = LiveProtocolMode.BIDI_GENERATE_CONTENT
 
-    open val isConnected: Boolean
+    override val isConnected: Boolean
         get() = activeWebSocket != null && setupReady.get()
 
-    open fun connect(
+    override val supportsTextInput: Boolean
+        get() = activeProtocol == LiveProtocolMode.BIDI_GENERATE_CONTENT
+
+    open fun currentProtocol(): LiveProtocolMode = activeProtocol
+
+    override fun connect(
         geminiBaseUrl: String,
         apiKey: String,
         config: LiveSessionConfig,
@@ -59,8 +73,14 @@ open class GeminiLiveClient(
             return
         }
 
+        val protocol = LiveModelCatalog.protocolForModel(config.modelId)
         val url = runCatching {
-            GeminiLiveProtocol.buildWebSocketUrl(geminiBaseUrl, cleanKey)
+            when (protocol) {
+                LiveProtocolMode.LIVE_INTERACTIONS ->
+                    GeminiLiveInteractionsProtocol.buildWebSocketUrl(geminiBaseUrl)
+                LiveProtocolMode.BIDI_GENERATE_CONTENT ->
+                    GeminiLiveProtocol.buildWebSocketUrl(geminiBaseUrl, cleanKey)
+            }
         }.getOrElse { err ->
             callbacks.onFailure(err.message ?: "URL WebSocket Gemini Live tidak valid.")
             return
@@ -68,9 +88,15 @@ open class GeminiLiveClient(
 
         val myGen = generationCounter.incrementAndGet()
         activeApiKey = cleanKey
+        activeProtocol = protocol
         setupReady.set(false)
 
-        val request = Request.Builder().url(url).build()
+        val reqBuilder = Request.Builder().url(url)
+        if (protocol == LiveProtocolMode.LIVE_INTERACTIONS) {
+            reqBuilder.addHeader("x-goog-api-key", cleanKey)
+        }
+        val request = reqBuilder.build()
+
         val ws = okHttpClient.newWebSocket(
             request,
             object : WebSocketListener() {
@@ -80,7 +106,12 @@ open class GeminiLiveClient(
                         return
                     }
                     callbacks.onSocketOpened()
-                    val setupPayload = GeminiLiveProtocol.buildSetupJson(config)
+                    val setupPayload = when (protocol) {
+                        LiveProtocolMode.LIVE_INTERACTIONS ->
+                            GeminiLiveInteractionsProtocol.buildInteractionCreateJson(config)
+                        LiveProtocolMode.BIDI_GENERATE_CONTENT ->
+                            GeminiLiveProtocol.buildSetupJson(config)
+                    }
                     val sent = webSocket.send(setupPayload)
                     if (!sent) {
                         callbacks.onFailure("Gagal mengirim konfigurasi setup Gemini Live.")
@@ -90,13 +121,13 @@ open class GeminiLiveClient(
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (generationCounter.get() != myGen) return
-                    handleRawPayload(text, callbacks)
+                    handleRawPayload(text, protocol, callbacks)
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (generationCounter.get() != myGen) return
                     val decoded = bytes.string(StandardCharsets.UTF_8)
-                    handleRawPayload(decoded, callbacks)
+                    handleRawPayload(decoded, protocol, callbacks)
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -127,8 +158,17 @@ open class GeminiLiveClient(
         activeWebSocket = ws
     }
 
-    private fun handleRawPayload(rawJson: String, callbacks: GeminiLiveCallbacks) {
-        val events = GeminiLiveProtocol.parseServerMessage(rawJson)
+    private fun handleRawPayload(
+        rawJson: String,
+        protocol: LiveProtocolMode,
+        callbacks: GeminiLiveCallbacks,
+    ) {
+        val events = when (protocol) {
+            LiveProtocolMode.LIVE_INTERACTIONS ->
+                GeminiLiveInteractionsProtocol.parseServerMessage(rawJson)
+            LiveProtocolMode.BIDI_GENERATE_CONTENT ->
+                GeminiLiveProtocol.parseServerMessage(rawJson)
+        }
         for (event in events) {
             when (event) {
                 LiveServerEvent.SetupComplete -> {
@@ -156,41 +196,74 @@ open class GeminiLiveClient(
         }
     }
 
-    open fun sendAudioChunk(pcm16kBytes: ByteArray): Boolean {
+    override fun sendAudioChunk(pcm16kBytes: ByteArray): Boolean {
         val ws = activeWebSocket ?: return false
         if (!setupReady.get() || pcm16kBytes.isEmpty()) return false
         val base64 = Base64.getEncoder().encodeToString(pcm16kBytes)
-        return ws.send(GeminiLiveProtocol.buildRealtimeAudioJson(base64))
+        val payload = when (activeProtocol) {
+            LiveProtocolMode.LIVE_INTERACTIONS ->
+                GeminiLiveInteractionsProtocol.buildAudioAppendJson(base64)
+            LiveProtocolMode.BIDI_GENERATE_CONTENT ->
+                GeminiLiveProtocol.buildRealtimeAudioJson(base64)
+        }
+        return ws.send(payload)
     }
 
-    open fun sendScreenFrameJpeg(jpegBytes: ByteArray): Boolean {
+    override fun sendScreenFrameJpeg(jpegBytes: ByteArray): Boolean {
         val ws = activeWebSocket ?: return false
         if (!setupReady.get() || jpegBytes.isEmpty()) return false
+        if (!shouldEnqueueVideoFrame(ws.queueSize(), MAX_VIDEO_QUEUE_BYTES)) return false
         val base64 = Base64.getEncoder().encodeToString(jpegBytes)
-        return ws.send(GeminiLiveProtocol.buildRealtimeImageJson(base64))
+        val payload = when (activeProtocol) {
+            LiveProtocolMode.LIVE_INTERACTIONS ->
+                GeminiLiveInteractionsProtocol.buildVideoAppendJson(base64)
+            LiveProtocolMode.BIDI_GENERATE_CONTENT ->
+                GeminiLiveProtocol.buildRealtimeImageJson(base64)
+        }
+        return ws.send(payload)
     }
 
-    open fun sendTextMessage(text: String): Boolean {
+    override fun sendTextMessage(text: String): Boolean {
         val ws = activeWebSocket ?: return false
         val clean = text.trim()
         if (!setupReady.get() || clean.isEmpty()) return false
+        if (activeProtocol == LiveProtocolMode.LIVE_INTERACTIONS) return false
         return ws.send(GeminiLiveProtocol.buildRealtimeTextJson(clean))
     }
 
-    open fun sendToolResponse(id: String, name: String, responseObj: org.json.JSONObject): Boolean {
+    override fun sendToolResponse(id: String, name: String, responseObj: org.json.JSONObject): Boolean {
         val ws = activeWebSocket ?: return false
         if (!setupReady.get() || name.isBlank()) return false
-        return ws.send(GeminiLiveProtocol.buildToolResponseJson(id, name, responseObj))
+        val payload = when (activeProtocol) {
+            LiveProtocolMode.LIVE_INTERACTIONS ->
+                GeminiLiveInteractionsProtocol.buildFunctionResultJson(id, name, responseObj)
+            LiveProtocolMode.BIDI_GENERATE_CONTENT ->
+                GeminiLiveProtocol.buildToolResponseJson(id, name, responseObj)
+        }
+        return ws.send(payload)
     }
 
-    open fun disconnect() {
+    override fun disconnect() {
         generationCounter.incrementAndGet()
-        setupReady.set(false)
+        val wasReady = setupReady.getAndSet(false)
         val ws = activeWebSocket
+        val protocol = activeProtocol
         activeWebSocket = null
         activeApiKey = ""
         if (ws != null) {
+            if (wasReady && protocol == LiveProtocolMode.LIVE_INTERACTIONS) {
+                runCatching { ws.send(GeminiLiveInteractionsProtocol.buildInteractionCompleteJson()) }
+            }
             runCatching { ws.close(1000, "client_disconnect") }
         }
+    }
+
+    companion object {
+        const val MAX_VIDEO_QUEUE_BYTES = 64L * 1024L
+
+        internal fun shouldEnqueueVideoFrame(
+            queuedBytes: Long,
+            maxQueuedBytes: Long = MAX_VIDEO_QUEUE_BYTES,
+        ): Boolean = queuedBytes <= maxQueuedBytes
     }
 }

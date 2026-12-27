@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CallEnd
@@ -90,6 +91,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveSessionUiState
+import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
 import com.adamstudio.workspace.ui.components.LiveActionTicker
@@ -116,6 +118,7 @@ internal fun LiveSessionSheet(
     onSendText: (String) -> Boolean,
     onSelectModel: (String) -> Unit,
     onSelectVoice: (String) -> Unit,
+    onSelectTransportMode: (LiveTransportMode) -> Unit = {},
     onClearTranscripts: () -> Unit,
     onOpenSettings: () -> Unit,
     autoOverlayEnabled: Boolean = true,
@@ -281,8 +284,9 @@ internal fun LiveSessionSheet(
                             }
                         }
                     }
+                    val transportBadge = if (state.activeTransportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WS"
                     Text(
-                        text = "${state.activeModelId} · suara ${state.voiceName}",
+                        text = "${state.activeModelId} · $transportBadge · suara ${state.voiceName}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         color = colors.mutedForeground,
@@ -334,20 +338,19 @@ internal fun LiveSessionSheet(
 
             StudioGradientHairline(accent = statusAccent, alpha = 0.55f)
 
-            // Expandable Settings Drawer
-            AnimatedVisibility(
-                visible = showConfigPanel,
-                enter = fadeIn(tween(150)) + expandVertically(),
-                exit = fadeOut(tween(120)) + shrinkVertically(),
-            ) {
+            // Expandable Settings Drawer (occupies body with scroll so bottom dock stays pinned & clickable)
+            if (showConfigPanel) {
                 Surface(
                     color = colors.card,
                     border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -416,6 +419,74 @@ internal fun LiveSessionSheet(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = if (isLive || isConnecting) "TRANSPORT LIVE (berlaku untuk sesi berikutnya)" else "TRANSPORT LIVE",
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 0.8.sp,
+                            color = colors.mutedForeground,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LiveModelCatalog.PRESET_TRANSPORTS.forEach { preset ->
+                                val selected = state.activeTransportMode == preset.mode
+                                val tag = if (preset.mode == LiveTransportMode.WEBRTC) {
+                                    "live_transport_option_webrtc"
+                                } else {
+                                    "live_transport_option_websocket"
+                                }
+                                StudioInteractiveSurface(
+                                    onClick = { if (!isLive && !isConnecting) onSelectTransportMode(preset.mode) },
+                                    enabled = !isLive && !isConnecting,
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) colors.primary.copy(alpha = 0.14f) else colors.secondary.copy(alpha = 0.45f),
+                                    borderColor = if (selected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.6f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(tag),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = preset.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (selected) colors.primary else colors.foreground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = "Transport terpilih",
+                                                    tint = colors.primary,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = preset.badge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 9.sp,
+                                            color = if (selected) colors.primary else colors.mutedForeground,
+                                        )
                                     }
                                 }
                             }
@@ -599,7 +670,8 @@ internal fun LiveSessionSheet(
                         }
                     }
                 }
-            }
+            } else {
+            Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
 
             // Missing API Key Warning Banner
             if (!hasApiKey) {
@@ -817,6 +889,7 @@ internal fun LiveSessionSheet(
                     LiveQuickCommandEmptyState(
                         modelId = state.activeModelId,
                         isLive = isLive,
+                        supportsTextInput = state.supportsTextInput,
                         onCommandSelected = { prompt ->
                             if (isLive) {
                                 onSendText(prompt)
@@ -840,9 +913,11 @@ internal fun LiveSessionSheet(
                     }
                 }
             }
+            }
+            }
 
-            // Optional Text Steering Input when Live
-            AnimatedVisibility(visible = isLive) {
+            // Optional Text Steering Input when Live (hidden for Interactions API voice+screen-only models)
+            AnimatedVisibility(visible = isLive && state.supportsTextInput) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -908,6 +983,27 @@ internal fun LiveSessionSheet(
                             )
                         }
                     }
+                }
+            }
+            AnimatedVisibility(visible = isLive && !state.supportsTextInput) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val noteText = if (state.activeTransportMode == LiveTransportMode.WEBRTC) {
+                        "${state.activeModelId} · WebRTC (UDP) suara & layar full-duplex — beralih ke WebSocket untuk input teks terpisah"
+                    } else {
+                        "${state.activeModelId} · mode suara & layar full-duplex (tanpa input teks terpisah)"
+                    }
+                    Text(
+                        text = noteText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedForeground,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("live_duplex_voice_only_note"),
+                    )
                 }
             }
 

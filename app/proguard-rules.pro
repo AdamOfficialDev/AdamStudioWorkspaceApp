@@ -67,6 +67,10 @@
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
 
+# WebRTC (JNI callbacks & native bindings)
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+
 # DiffUtils & Vico
 -dontwarn com.github.difflib.**
 -dontwarn com.patrykandpatrick.vico.**

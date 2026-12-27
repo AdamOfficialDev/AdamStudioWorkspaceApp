@@ -18,6 +18,7 @@ import com.adamstudio.workspace.data.model.ConversationContextConfig
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
 import com.adamstudio.workspace.data.model.LiveSessionUiState
+import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.data.model.McpApprovalDecision
 import com.adamstudio.workspace.data.model.McpConnectorConfig
 import com.adamstudio.workspace.data.model.McpConnectorTestResult
@@ -496,6 +497,7 @@ class StudioViewModel(
         keyPoolManager = keyPoolManager,
         liveClient = container.geminiLiveClient,
         audioEngine = liveAudioEngine,
+        webRtcClient = container.geminiLiveWebRtcClient,
         overlayController = liveOverlayController,
         actionExecutor = liveActionExecutor,
     )
@@ -1142,6 +1144,7 @@ class StudioViewModel(
     fun toggleLiveMicMute() = liveSessionCoordinator.toggleMicMute()
     fun sendLiveText(text: String): Boolean = liveSessionCoordinator.sendLiveText(text)
     fun selectLiveModel(modelId: String) = liveSessionCoordinator.selectLiveModel(modelId)
+    fun selectLiveTransportMode(mode: LiveTransportMode) = liveSessionCoordinator.selectTransportMode(mode)
     fun selectLiveVoice(voiceName: String) = liveSessionCoordinator.selectLiveVoice(voiceName)
     fun setLiveAutoOverlay(enabled: Boolean) = liveSessionCoordinator.setAutoOverlayEnabled(enabled)
     fun setLiveDeviceControlEnabled(enabled: Boolean) = liveSessionCoordinator.setDeviceControlEnabled(enabled)

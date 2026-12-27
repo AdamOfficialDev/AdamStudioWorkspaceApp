@@ -436,6 +436,7 @@ private val QUICK_COMMANDS = listOf(
 internal fun LiveQuickCommandEmptyState(
     modelId: String,
     isLive: Boolean,
+    supportsTextInput: Boolean = true,
     onCommandSelected: (String) -> Unit,
 ) {
     val colors = LocalStudioColors.current
@@ -469,47 +470,53 @@ internal fun LiveQuickCommandEmptyState(
             textAlign = TextAlign.Center,
         )
         Text(
-            text = "Gemini Live ($modelId) kini mengindeks seluruh jendela aktif dengan nomor elemen sebelum mengetuk, mengetik, menggulir, atau mengatur sistem — lalu langsung memeriksa ulang hasilnya.",
+            text = if (isLive && !supportsTextInput) {
+                "Sesi $modelId aktif dalam mode suara & layar full-duplex. Bicara langsung untuk memberi perintah."
+            } else {
+                "Gemini Live ($modelId) kini mengindeks seluruh jendela aktif dengan nomor elemen sebelum mengetuk, mengetik, menggulir, atau mengatur sistem — lalu langsung memeriksa ulang hasilnya."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = colors.mutedForeground,
             textAlign = TextAlign.Center,
             lineHeight = 18.sp,
         )
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            QUICK_COMMANDS.forEach { cmd ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.cardElevated,
-                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.75f)),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onCommandSelected(cmd.prompt) }
-                        .testTag("live_quick_command_${cmd.id}"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        if (!isLive || supportsTextInput) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                QUICK_COMMANDS.forEach { cmd ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.cardElevated,
+                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.75f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onCommandSelected(cmd.prompt) }
+                            .testTag("live_quick_command_${cmd.id}"),
                     ) {
-                        Icon(
-                            imageVector = cmd.icon,
-                            contentDescription = null,
-                            tint = if (isLive) colors.emerald else colors.primary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = cmd.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.foreground,
-                            maxLines = 1,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = cmd.icon,
+                                contentDescription = null,
+                                tint = if (isLive) colors.emerald else colors.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = cmd.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.foreground,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

@@ -12,6 +12,8 @@ import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GeminiLiveClient
+import com.adamstudio.workspace.data.remote.GeminiLiveWebRtcClient
+import com.adamstudio.workspace.data.remote.GeminiLiveWebRtcSignalingClient
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.McpStreamableHttpClient
@@ -75,6 +77,14 @@ class AppContainer(val application: Application) {
 
     val geminiLiveClient: GeminiLiveClient by lazy {
         GeminiLiveClient(liveOkHttpClient)
+    }
+
+    val liveWebRtcSignalingClient: GeminiLiveWebRtcSignalingClient by lazy {
+        GeminiLiveWebRtcSignalingClient(liveOkHttpClient)
+    }
+
+    val geminiLiveWebRtcClient: GeminiLiveWebRtcClient by lazy {
+        GeminiLiveWebRtcClient(application, liveWebRtcSignalingClient)
     }
 
     fun createWavRecorder(): WavAudioRecorder = WavAudioRecorder()

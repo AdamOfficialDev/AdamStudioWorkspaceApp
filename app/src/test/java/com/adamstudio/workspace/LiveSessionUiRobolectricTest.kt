@@ -21,6 +21,7 @@ import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.LiveTranscriptEntry
+import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.ui.sheets.ActiveLiveMiniBanner
 import com.adamstudio.workspace.ui.sheets.LiveSessionSheet
 import com.adamstudio.workspace.ui.theme.AdamStudioTheme
@@ -104,6 +105,7 @@ class LiveSessionUiRobolectricTest {
                 LiveSessionSheet(
                     state = LiveSessionUiState(
                         connectionState = LiveConnectionState.LIVE,
+                        activeTransportMode = LiveTransportMode.WEBSOCKET,
                         isScreenSharing = true,
                         screenResolutionLabel = "540×1024",
                         framesSent = 12,
@@ -355,5 +357,194 @@ class LiveSessionUiRobolectricTest {
         composeRule.waitForIdle()
 
         assertEquals(2, requestedAccessibility)
+    }
+
+    @Test
+    fun `duplex live model hides discrete text input and shows honest full-duplex notice`() {
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        activeModelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBSOCKET,
+                        voiceName = "Kore",
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_duplex_voice_only_note").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_text_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("live_quick_command_observe").assertDoesNotExist()
+    }
+
+    @Test
+    fun `idle sheet lets user switch transport mode between WebRTC and WebSocket`() {
+        var selectedMode: LiveTransportMode? = null
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.IDLE,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        voiceName = "Zephyr",
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onSelectTransportMode = { selectedMode = it },
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("gemini-live-1 · WebRTC · suara Zephyr").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_transport_option_webrtc").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_transport_option_websocket").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(LiveTransportMode.WEBSOCKET, selectedMode)
+    }
+
+    @Test
+    fun `live WebRTC sheet displays WebRTC label hides text input and shows UDP notice`() {
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        voiceName = "Zephyr",
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("gemini-live-1 · WebRTC · suara Zephyr").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_duplex_voice_only_note").assertIsDisplayed()
+        composeRule.onNodeWithText("gemini-live-1 · WebRTC (UDP) suara & layar full-duplex — beralih ke WebSocket untuk input teks terpisah").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_text_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("live_quick_command_observe").assertDoesNotExist()
+    }
+
+    @Test
+    fun `live sheet locks transport switching and shows next-session notice`() {
+        var selectCalls = 0
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        voiceName = "Zephyr",
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onSelectTransportMode = { selectCalls += 1 },
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("TRANSPORT LIVE (berlaku untuk sesi berikutnya)").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_transport_option_websocket").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, selectCalls)
+    }
+
+    @Test
+    fun `tallest settings panel keeps bottom dock pinned and clickable`() {
+        var screenShareClicked = false
+        var startClicked = false
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.IDLE,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        deviceControlEnabled = true,
+                        isAccessibilityActive = false,
+                        isAccessibilitySettingOnButUnbound = true,
+                    ),
+                    hasApiKey = false,
+                    hasOverlayPermission = false,
+                    onMinimize = {},
+                    onStartLive = { startClicked = true },
+                    onStopLive = {},
+                    onRequestScreenShare = { screenShareClicked = true },
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onSelectTransportMode = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_transport_option_webrtc").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_transport_option_websocket").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_screen_share_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_start_stop_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(screenShareClicked)
+        assertTrue(startClicked)
     }
 }

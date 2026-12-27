@@ -148,13 +148,28 @@ class LiveDeviceControlService : AccessibilityService() {
     @Volatile
     private var lastObservedPackage: String = ""
 
+    private val lastFrameTriggerMs = java.util.concurrent.atomic.AtomicLong(0L)
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         LiveDeviceControlBridge.setService(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // On-demand control only — no passive event recording or keylogging.
+        // Zero passive recording or keylogging: only hint an immediate frame refresh while screen share is active.
+        if (event == null || !LiveScreenShareBridge.isScreenSharing.value) return
+        val type = event.eventType
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            return
+        }
+        val minGapMs = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 150L else 350L
+        val now = System.currentTimeMillis()
+        val prev = lastFrameTriggerMs.get()
+        if (now - prev >= minGapMs && lastFrameTriggerMs.compareAndSet(prev, now)) {
+            LiveScreenShareBridge.requestImmediateFrame()
+        }
     }
 
     override fun onInterrupt() {

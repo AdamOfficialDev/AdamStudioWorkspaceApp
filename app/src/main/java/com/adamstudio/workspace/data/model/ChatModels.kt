@@ -487,6 +487,7 @@ data class AppSettings(
     val imageModelId: String = ModelCatalog.DEFAULT_IMAGE_MODEL_ID,
     val ttsModelId: String = ModelCatalog.DEFAULT_TTS_MODEL_ID,
     val liveModelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+    val liveTransportMode: LiveTransportMode = LiveTransportMode.WEBRTC,
     val liveVoiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
     val liveAutoOverlay: Boolean = true,
     val liveDeviceControlEnabled: Boolean = true,

@@ -1,0 +1,646 @@
+package com.adamstudio.workspace.data.remote
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import com.adamstudio.workspace.data.model.LiveSessionConfig
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.JavaI420Buffer
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Native Android WebRTC transport for Gemini Live Interactions API (`/v1beta/interactions/{id}:webrtc`).
+ */
+open class GeminiLiveWebRtcClient(
+    private val context: Context?,
+    private val signalingClient: GeminiLiveWebRtcSignalingClient,
+) : LiveSessionTransport {
+
+    private val appContext: Context? = context?.applicationContext
+    private val audioManager: AudioManager? = appContext?.getSystemService(AudioManager::class.java)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val generationCounter = AtomicLong(0L)
+    private val setupCompleteDispatched = AtomicBoolean(false)
+    private val remoteAnswerApplied = AtomicBoolean(false)
+    private val eventsChannelOpen = AtomicBoolean(false)
+    private val micMuted = AtomicBoolean(false)
+    private val videoEnabled = AtomicBoolean(false)
+    private val resourceLock = Any()
+
+    @Volatile
+    private var activeApiKey: String = ""
+    @Volatile
+    private var activeAuthToken: String = ""
+    @Volatile
+    private var routeLabel: String = "Speaker"
+
+    private var eglBase: EglBase? = null
+    private var audioDeviceModule: JavaAudioDeviceModule? = null
+    private var peerConnectionFactory: PeerConnectionFactory? = null
+    private var peerConnection: PeerConnection? = null
+    private var audioSource: AudioSource? = null
+    private var localAudioTrack: AudioTrack? = null
+    private var videoSource: VideoSource? = null
+    private var localVideoTrack: VideoTrack? = null
+    private var eventsChannel: DataChannel? = null
+
+    private var previousAudioMode: Int? = null
+    private var previousSpeakerphone: Boolean? = null
+    private var focusRequest: AudioFocusRequest? = null
+
+    override val isConnected: Boolean
+        get() = setupCompleteDispatched.get() && peerConnection != null && eventsChannelOpen.get()
+
+    override val supportsTextInput: Boolean = false
+    override val ownsAudioPipeline: Boolean = true
+    override val supportsRawVideoTrack: Boolean = true
+
+    override fun currentRouteLabel(): String = routeLabel
+
+    override fun connect(
+        geminiBaseUrl: String,
+        apiKey: String,
+        config: LiveSessionConfig,
+        callbacks: GeminiLiveCallbacks,
+    ) {
+        disconnect()
+        val ctx = appContext
+        if (ctx == null) {
+            callbacks.onFailure("Konteks Android tidak tersedia untuk WebRTC.")
+            return
+        }
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            callbacks.onFailure("Tambahkan Gemini API Key di Pengaturan terlebih dahulu.")
+            return
+        }
+
+        val myGen = generationCounter.incrementAndGet()
+        activeApiKey = cleanKey
+        activeAuthToken = ""
+        setupCompleteDispatched.set(false)
+        remoteAnswerApplied.set(false)
+        eventsChannelOpen.set(false)
+        micMuted.set(false)
+        videoEnabled.set(false)
+
+        ioScope.launch {
+            try {
+                val interactionId = signalingClient.createInteraction(geminiBaseUrl, cleanKey, config)
+                    .getOrElse { err ->
+                        if (isCurrent(myGen)) {
+                            val httpCode = (err as? WebRtcSignalingError)?.statusCode
+                            callbacks.onFailure(err.message ?: "Gagal membuat sesi WebRTC.", httpCode)
+                        }
+                        return@launch
+                    }
+                if (!isCurrent(myGen)) return@launch
+
+                val authToken = signalingClient.mintAuthToken(geminiBaseUrl, cleanKey, interactionId)
+                    .getOrElse { err ->
+                        if (isCurrent(myGen)) {
+                            val httpCode = (err as? WebRtcSignalingError)?.statusCode
+                            callbacks.onFailure(err.message ?: "Gagal membuat token WebRTC.", httpCode)
+                        }
+                        return@launch
+                    }
+                if (!isCurrent(myGen)) return@launch
+                activeAuthToken = authToken
+
+                callbacks.onSocketOpened()
+
+                configureAudioRouting()
+                val iceGatheringDone = CompletableDeferred<Unit>()
+                val pc = createPeerConnectionAndTracks(ctx, myGen, callbacks, iceGatheringDone)
+                if (pc == null || !isCurrent(myGen)) {
+                    if (isCurrent(myGen)) {
+                        disconnect()
+                        callbacks.onFailure("Gagal menginisialisasi PeerConnection WebRTC.")
+                    }
+                    return@launch
+                }
+
+                val offerSdp = createAndSetLocalOffer(pc, iceGatheringDone)
+                if (offerSdp.isNullOrBlank()) {
+                    if (isCurrent(myGen)) {
+                        disconnect()
+                        callbacks.onFailure("Gagal membuat SDP offer WebRTC.")
+                    }
+                    return@launch
+                }
+                if (!isCurrent(myGen)) return@launch
+
+                val answerSdp = signalingClient.exchangeSdpOffer(
+                    geminiBaseUrl = geminiBaseUrl,
+                    apiKey = cleanKey,
+                    interactionId = interactionId,
+                    authToken = authToken,
+                    offerSdp = offerSdp,
+                ).getOrElse { err ->
+                    if (isCurrent(myGen)) {
+                        disconnect()
+                        val httpCode = (err as? WebRtcSignalingError)?.statusCode
+                        callbacks.onFailure(err.message ?: "Negosiasi WebRTC SDP gagal.", httpCode)
+                    }
+                    return@launch
+                }
+                if (!isCurrent(myGen)) return@launch
+
+                val applied = setRemoteAnswer(pc, answerSdp)
+                if (!applied) {
+                    if (isCurrent(myGen)) {
+                        disconnect()
+                        callbacks.onFailure("Gagal menerapkan SDP answer dari server.")
+                    }
+                    return@launch
+                }
+                if (!isCurrent(myGen)) return@launch
+                remoteAnswerApplied.set(true)
+                maybeEmitSetupComplete(myGen, callbacks)
+            } catch (err: Throwable) {
+                if (isCurrent(myGen)) {
+                    val safeMsg = GeminiLiveWebRtcProtocol.redactSecrets(
+                        err.message ?: "Inisialisasi WebRTC gagal.",
+                        activeApiKey,
+                        activeAuthToken,
+                    )
+                    disconnect()
+                    callbacks.onFailure(safeMsg)
+                }
+            }
+        }
+    }
+
+    private fun createPeerConnectionAndTracks(
+        ctx: Context,
+        myGen: Long,
+        callbacks: GeminiLiveCallbacks,
+        iceGatheringDone: CompletableDeferred<Unit>,
+    ): PeerConnection? = synchronized(resourceLock) {
+        if (!isCurrent(myGen)) return null
+        ensureWebRtcInitialized(ctx)
+
+        val egl = EglBase.create().also { eglBase = it }
+        val adm = JavaAudioDeviceModule.builder(ctx)
+            .setUseHardwareAcousticEchoCanceler(true)
+            .setUseHardwareNoiseSuppressor(true)
+            .createAudioDeviceModule()
+            .also { audioDeviceModule = it }
+
+        val factory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(adm)
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .createPeerConnectionFactory()
+            .also { peerConnectionFactory = it }
+
+        val iceServers = GeminiLiveWebRtcProtocol.DEFAULT_STUN_SERVERS.map { url ->
+            PeerConnection.IceServer.builder(url).createIceServer()
+        }
+        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+        }
+
+        val pc = factory.createPeerConnection(
+            rtcConfig,
+            object : PeerConnection.Observer {
+                override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
+
+                override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                    if (!isCurrent(myGen)) return
+                    when (state) {
+                        PeerConnection.IceConnectionState.FAILED ->
+                            callbacks.onFailure("Koneksi media WebRTC (UDP/ICE) gagal. Coba beralih ke WebSocket di pengaturan Live.")
+                        PeerConnection.IceConnectionState.CLOSED ->
+                            callbacks.onClosed(1000, "webrtc_closed")
+                        else -> Unit
+                    }
+                }
+
+                override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+
+                override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
+                    if (state == PeerConnection.IceGatheringState.COMPLETE) {
+                        iceGatheringDone.complete(Unit)
+                    }
+                }
+
+                override fun onIceCandidate(candidate: IceCandidate?) {}
+                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+                override fun onAddStream(stream: MediaStream?) {}
+                override fun onRemoveStream(stream: MediaStream?) {}
+                override fun onRenegotiationNeeded() {}
+                override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {}
+                override fun onTrack(transceiver: RtpTransceiver?) {}
+
+                override fun onDataChannel(dc: DataChannel?) {
+                    if (!isCurrent(myGen) || dc == null) return
+                    if (dc.label().equals(GeminiLiveWebRtcProtocol.EVENTS_DATA_CHANNEL_LABEL, ignoreCase = true)) {
+                        attachEventsChannel(dc, myGen, callbacks)
+                    }
+                }
+            },
+        ) ?: return null
+
+        val audioConstraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+        }
+        val aSource = factory.createAudioSource(audioConstraints).also { audioSource = it }
+        val aTrack = factory.createAudioTrack("adam_live_audio", aSource).apply {
+            setEnabled(!micMuted.get())
+        }.also { localAudioTrack = it }
+        pc.addTrack(aTrack, listOf(STREAM_ID))
+
+        val vSource = factory.createVideoSource(true).also { videoSource = it }
+        val vTrack = factory.createVideoTrack("adam_live_screen", vSource).apply {
+            setEnabled(videoEnabled.get())
+        }.also { localVideoTrack = it }
+        pc.addTrack(vTrack, listOf(STREAM_ID))
+
+        val dcInit = DataChannel.Init().apply { ordered = true }
+        val localDc = pc.createDataChannel(GeminiLiveWebRtcProtocol.EVENTS_DATA_CHANNEL_LABEL, dcInit)
+        if (localDc != null) {
+            attachEventsChannel(localDc, myGen, callbacks)
+        }
+
+        peerConnection = pc
+        return pc
+    }
+
+    private fun attachEventsChannel(
+        dc: DataChannel,
+        myGen: Long,
+        callbacks: GeminiLiveCallbacks,
+    ) {
+        synchronized(resourceLock) {
+            eventsChannel = dc
+        }
+        dc.registerObserver(
+            object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) {}
+
+                override fun onStateChange() {
+                    if (!isCurrent(myGen)) return
+                    when (dc.state()) {
+                        DataChannel.State.OPEN -> {
+                            eventsChannelOpen.set(true)
+                            maybeEmitSetupComplete(myGen, callbacks)
+                        }
+                        DataChannel.State.CLOSED -> {
+                            eventsChannelOpen.set(false)
+                            if (setupCompleteDispatched.get()) {
+                                callbacks.onClosed(1000, "events_channel_closed")
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+
+                override fun onMessage(buffer: DataChannel.Buffer?) {
+                    if (!isCurrent(myGen) || buffer == null) return
+                    val bytes = ByteArray(buffer.data.remaining())
+                    buffer.data.get(bytes)
+                    val text = String(bytes, StandardCharsets.UTF_8)
+                    handleServerEventJson(text, callbacks)
+                }
+            },
+        )
+        if (dc.state() == DataChannel.State.OPEN) {
+            eventsChannelOpen.set(true)
+            maybeEmitSetupComplete(myGen, callbacks)
+        }
+    }
+
+    private fun maybeEmitSetupComplete(myGen: Long, callbacks: GeminiLiveCallbacks) {
+        if (!isCurrent(myGen)) return
+        if (remoteAnswerApplied.get() && eventsChannelOpen.get() && setupCompleteDispatched.compareAndSet(false, true)) {
+            callbacks.onSetupComplete()
+        }
+    }
+
+    private fun handleServerEventJson(rawJson: String, callbacks: GeminiLiveCallbacks) {
+        val events = GeminiLiveInteractionsProtocol.parseServerMessage(rawJson)
+        for (event in events) {
+            when (event) {
+                LiveServerEvent.SetupComplete -> eventsChannelOpen.set(true)
+                is LiveServerEvent.AudioChunk -> Unit
+                is LiveServerEvent.TextPart -> callbacks.onTextPart(event.text)
+                is LiveServerEvent.InputTranscription -> callbacks.onInputTranscription(event.text, event.finished)
+                is LiveServerEvent.OutputTranscription -> callbacks.onOutputTranscription(event.text, event.finished)
+                is LiveServerEvent.ToolCall -> callbacks.onToolCalls(event.calls)
+                is LiveServerEvent.ToolCallCancelled -> callbacks.onToolCallsCancelled(event.ids)
+                LiveServerEvent.Interrupted -> callbacks.onInterrupted()
+                LiveServerEvent.TurnComplete -> callbacks.onTurnComplete()
+                is LiveServerEvent.GoAway -> callbacks.onGoAway(event.timeLeft)
+                is LiveServerEvent.Error -> callbacks.onFailure(
+                    GeminiLiveWebRtcProtocol.redactSecrets(event.message, activeApiKey, activeAuthToken),
+                )
+            }
+        }
+    }
+
+    private suspend fun createAndSetLocalOffer(
+        pc: PeerConnection,
+        iceGatheringDone: CompletableDeferred<Unit>,
+    ): String? {
+        val offerDeferred = CompletableDeferred<SessionDescription?>()
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+        }
+        pc.createOffer(
+            object : SimpleSdpObserver() {
+                override fun onCreateSuccess(sdp: SessionDescription?) { offerDeferred.complete(sdp) }
+                override fun onCreateFailure(error: String?) { offerDeferred.complete(null) }
+            },
+            constraints,
+        )
+        val offer = withTimeoutOrNull(8_000L) { offerDeferred.await() } ?: return null
+
+        val setLocalDeferred = CompletableDeferred<Boolean>()
+        pc.setLocalDescription(
+            object : SimpleSdpObserver() {
+                override fun onSetSuccess() { setLocalDeferred.complete(true) }
+                override fun onSetFailure(error: String?) { setLocalDeferred.complete(false) }
+            },
+            offer,
+        )
+        val localOk = withTimeoutOrNull(5_000L) { setLocalDeferred.await() } ?: false
+        if (!localOk) return null
+
+        withTimeoutOrNull(ICE_GATHER_TIMEOUT_MS) { iceGatheringDone.await() }
+        return pc.localDescription?.description ?: offer.description
+    }
+
+    private suspend fun setRemoteAnswer(pc: PeerConnection, answerSdp: String): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        val desc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
+        pc.setRemoteDescription(
+            object : SimpleSdpObserver() {
+                override fun onSetSuccess() { deferred.complete(true) }
+                override fun onSetFailure(error: String?) { deferred.complete(false) }
+            },
+            desc,
+        )
+        return withTimeoutOrNull(8_000L) { deferred.await() } ?: false
+    }
+
+    override fun sendAudioChunk(pcm16kBytes: ByteArray): Boolean = isConnected
+
+    override fun sendScreenFrameArgb(
+        argbPixels: IntArray,
+        width: Int,
+        height: Int,
+        timestampNs: Long,
+    ): Boolean {
+        if (!isConnected || width <= 0 || height <= 0 || argbPixels.size < width * height) return false
+        val source = synchronized(resourceLock) { videoSource } ?: return false
+        val track = synchronized(resourceLock) { localVideoTrack } ?: return false
+        if (!videoEnabled.get()) {
+            videoEnabled.set(true)
+            runCatching { track.setEnabled(true) }
+        }
+        return runCatching {
+            val i420 = JavaI420Buffer.allocate(width, height)
+            try {
+                GeminiLiveWebRtcProtocol.fillI420Planes(
+                    argbPixels = argbPixels,
+                    width = width,
+                    height = height,
+                    yPlane = i420.dataY,
+                    yStride = i420.strideY,
+                    uPlane = i420.dataU,
+                    uStride = i420.strideU,
+                    vPlane = i420.dataV,
+                    vStride = i420.strideV,
+                )
+                val frame = VideoFrame(i420, 0, timestampNs)
+                try {
+                    source.capturerObserver.onFrameCaptured(frame)
+                } finally {
+                    frame.release()
+                }
+                true
+            } catch (t: Throwable) {
+                runCatching { i420.release() }
+                throw t
+            }
+        }.getOrDefault(false)
+    }
+
+    override fun sendScreenFrameJpeg(jpegBytes: ByteArray): Boolean {
+        val dc = synchronized(resourceLock) { eventsChannel } ?: return false
+        if (!isConnected || dc.state() != DataChannel.State.OPEN) return false
+        if (!GeminiLiveWebRtcProtocol.shouldSendDataChannelVideo(dc.bufferedAmount(), jpegBytes.size)) {
+            return false
+        }
+        val b64 = Base64.getEncoder().encodeToString(jpegBytes)
+        return sendEventJson(dc, GeminiLiveInteractionsProtocol.buildVideoAppendJson(b64))
+    }
+
+    override fun sendTextMessage(text: String): Boolean = false
+
+    override fun sendToolResponse(id: String, name: String, responseObj: JSONObject): Boolean {
+        val dc = synchronized(resourceLock) { eventsChannel } ?: return false
+        if (!isConnected || dc.state() != DataChannel.State.OPEN || name.isBlank()) return false
+        val payload = GeminiLiveInteractionsProtocol.buildFunctionResultJson(id, name, responseObj)
+        return sendEventJson(dc, payload)
+    }
+
+    override fun setMicMuted(muted: Boolean) {
+        micMuted.set(muted)
+        synchronized(resourceLock) {
+            runCatching { localAudioTrack?.setEnabled(!muted) }
+        }
+    }
+
+    override fun setVideoTrackEnabled(enabled: Boolean) {
+        videoEnabled.set(enabled)
+        synchronized(resourceLock) {
+            runCatching { localVideoTrack?.setEnabled(enabled) }
+        }
+    }
+
+    override fun disconnect() {
+        generationCounter.incrementAndGet()
+        val wasConnected = setupCompleteDispatched.getAndSet(false)
+        remoteAnswerApplied.set(false)
+        eventsChannelOpen.set(false)
+        videoEnabled.set(false)
+        activeApiKey = ""
+        activeAuthToken = ""
+
+        synchronized(resourceLock) {
+            val dc = eventsChannel
+            eventsChannel = null
+            if (dc != null) {
+                if (wasConnected && dc.state() == DataChannel.State.OPEN) {
+                    runCatching { sendEventJson(dc, GeminiLiveInteractionsProtocol.buildInteractionCompleteJson()) }
+                }
+                runCatching { dc.unregisterObserver() }
+                runCatching { dc.close() }
+                runCatching { dc.dispose() }
+            }
+
+            runCatching { peerConnection?.close() }
+            runCatching { peerConnection?.dispose() }
+            peerConnection = null
+
+            runCatching { localAudioTrack?.dispose() }
+            localAudioTrack = null
+            runCatching { audioSource?.dispose() }
+            audioSource = null
+
+            runCatching { localVideoTrack?.dispose() }
+            localVideoTrack = null
+            runCatching { videoSource?.dispose() }
+            videoSource = null
+
+            runCatching { peerConnectionFactory?.dispose() }
+            peerConnectionFactory = null
+            runCatching { audioDeviceModule?.release() }
+            audioDeviceModule = null
+            runCatching { eglBase?.release() }
+            eglBase = null
+        }
+        restoreAudioRouting()
+    }
+
+    private fun sendEventJson(dc: DataChannel, json: String): Boolean {
+        val bytes = json.toByteArray(StandardCharsets.UTF_8)
+        return runCatching {
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+        }.getOrDefault(false)
+    }
+
+    private fun configureAudioRouting() {
+        val am = audioManager ?: return
+        runCatching {
+            if (previousAudioMode == null) previousAudioMode = am.mode
+            @Suppress("DEPRECATION")
+            if (previousSpeakerphone == null) previousSpeakerphone = am.isSpeakerphoneOn
+
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attrs)
+                .setWillPauseWhenDucked(false)
+                .build()
+            focusRequest = req
+            am.requestAudioFocus(req)
+
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val headset = devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                }
+                val target = headset ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (target != null) {
+                    am.setCommunicationDevice(target)
+                    routeLabel = if (headset != null) "Headset" else "Speaker"
+                } else {
+                    routeLabel = "Default"
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val hasWired = am.isWiredHeadsetOn || am.isBluetoothScoOn
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = !hasWired
+                routeLabel = if (hasWired) "Headset" else "Speaker"
+            }
+        }
+    }
+
+    private fun restoreAudioRouting() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                previousSpeakerphone?.let { prev ->
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = prev
+                }
+            }
+            previousAudioMode?.let { prevMode ->
+                am.mode = prevMode
+            }
+            focusRequest?.let { req ->
+                am.abandonAudioFocusRequest(req)
+            }
+        }
+        focusRequest = null
+        previousAudioMode = null
+        previousSpeakerphone = null
+        routeLabel = "Speaker"
+    }
+
+    private fun isCurrent(gen: Long): Boolean = generationCounter.get() == gen
+
+    private open class SimpleSdpObserver : SdpObserver {
+        override fun onCreateSuccess(sdp: SessionDescription?) {}
+        override fun onSetSuccess() {}
+        override fun onCreateFailure(error: String?) {}
+        override fun onSetFailure(error: String?) {}
+    }
+
+    companion object {
+        private const val STREAM_ID = "adam_live_stream"
+        private const val ICE_GATHER_TIMEOUT_MS = 1_500L
+
+        private val webRtcInitialized = AtomicBoolean(false)
+
+        private fun ensureWebRtcInitialized(appContext: Context) {
+            if (webRtcInitialized.compareAndSet(false, true)) {
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(appContext)
+                        .setEnableInternalTracer(false)
+                        .createInitializationOptions(),
+                )
+            }
+        }
+    }
+}

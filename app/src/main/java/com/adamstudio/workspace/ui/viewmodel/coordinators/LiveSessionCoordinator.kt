@@ -5,13 +5,16 @@ import android.content.Intent
 import com.adamstudio.workspace.audio.LiveDuplexAudioEngine
 import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.LiveTranscriptEntry
+import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.data.remote.CandidateKey
 import com.adamstudio.workspace.data.remote.GeminiLiveCallbacks
 import com.adamstudio.workspace.data.remote.GeminiLiveClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.LiveSessionTransport
 import com.adamstudio.workspace.data.remote.LiveToolCall
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.service.AccessibilityBridgeStatus
@@ -30,6 +33,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 /**
@@ -42,6 +47,7 @@ internal class LiveSessionCoordinator(
     private val keyPoolManager: KeyPoolCooldownManager,
     private val liveClient: GeminiLiveClient,
     private val audioEngine: LiveDuplexAudioEngine,
+    private val webRtcClient: LiveSessionTransport? = null,
     private val overlayController: LiveOverlayController = LiveOverlayController(host.application),
     private val actionExecutor: LiveDeviceActionExecutor = LiveDeviceActionExecutor(host.application),
     private val navigateToHome: () -> Unit = {
@@ -70,9 +76,26 @@ internal class LiveSessionCoordinator(
 ) {
     private val initialAccessibilityStatus = LiveDeviceControlBridge.getAccessibilityStatus(host.application)
 
+    private var activeTransportMode: LiveTransportMode = effectiveTransportMode(host.settings.value.liveTransportMode)
+
+    private val activeTransport: LiveSessionTransport
+        get() = if (activeTransportMode == LiveTransportMode.WEBRTC && webRtcClient != null) {
+            webRtcClient
+        } else {
+            liveClient
+        }
+
+    private fun effectiveTransportMode(requested: LiveTransportMode): LiveTransportMode =
+        if (requested == LiveTransportMode.WEBRTC && webRtcClient == null) {
+            LiveTransportMode.WEBSOCKET
+        } else {
+            requested
+        }
+
     private val _uiState = MutableStateFlow(
         LiveSessionUiState(
             activeModelId = LiveModelCatalog.normalizeLiveModelId(host.settings.value.liveModelId),
+            activeTransportMode = activeTransportMode,
             voiceName = LiveModelCatalog.normalizeVoiceName(host.settings.value.liveVoiceName),
             deviceControlEnabled = host.settings.value.liveDeviceControlEnabled,
             isAccessibilityActive = initialAccessibilityStatus == AccessibilityBridgeStatus.CONNECTED,
@@ -88,6 +111,8 @@ internal class LiveSessionCoordinator(
     private var autoHomeJob: Job? = null
     private var bridgeObserverJob: Job? = null
     private val activeToolJobs = ConcurrentHashMap<String, Job>()
+    private val cancelledToolIds = ConcurrentHashMap.newKeySet<String>()
+    private val toolExecutionMutex = Mutex()
     private val activeToolCount = java.util.concurrent.atomic.AtomicInteger(0)
     private var pendingProjection: Pair<Int, Intent>? = null
     private var candidateKeys: List<CandidateKey> = emptyList()
@@ -112,9 +137,12 @@ internal class LiveSessionCoordinator(
                 host.settings.collect { cfg ->
                     val state = _uiState.value.connectionState
                     if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
+                        val effectiveMode = effectiveTransportMode(cfg.liveTransportMode)
+                        activeTransportMode = effectiveMode
                         _uiState.update {
                             it.copy(
                                 activeModelId = LiveModelCatalog.normalizeLiveModelId(cfg.liveModelId),
+                                activeTransportMode = effectiveMode,
                                 voiceName = LiveModelCatalog.normalizeVoiceName(cfg.liveVoiceName),
                                 deviceControlEnabled = cfg.liveDeviceControlEnabled,
                             )
@@ -160,19 +188,44 @@ internal class LiveSessionCoordinator(
         overlayController.onStopSession = { stopLiveSession() }
     }
 
-    private fun attachBridgeHooks() {
-        LiveScreenShareBridge.onFrameEncoded = { jpegBytes ->
-            val sent = liveClient.sendScreenFrameJpeg(jpegBytes)
-            if (sent) {
-                _uiState.update {
-                    it.copy(
-                        framesSent = it.framesSent + 1,
-                        lastFrameTimestampMs = System.currentTimeMillis(),
-                    )
+    private fun syncFrameBridgeCallbacks(transport: LiveSessionTransport) {
+        if (transport.supportsRawVideoTrack) {
+            LiveScreenShareBridge.onFrameEncoded = null
+            LiveScreenShareBridge.onFrameArgb = { pixels, width, height ->
+                val sent = transport.sendScreenFrameArgb(pixels, width, height, System.nanoTime())
+                if (sent) {
+                    _uiState.update {
+                        it.copy(
+                            framesSent = it.framesSent + 1,
+                            lastFrameTimestampMs = System.currentTimeMillis(),
+                        )
+                    }
                 }
+                sent
+            }
+        } else {
+            LiveScreenShareBridge.onFrameArgb = null
+            LiveScreenShareBridge.onFrameEncoded = { jpegBytes ->
+                val sent = transport.sendScreenFrameJpeg(jpegBytes)
+                if (sent) {
+                    _uiState.update {
+                        it.copy(
+                            framesSent = it.framesSent + 1,
+                            lastFrameTimestampMs = System.currentTimeMillis(),
+                        )
+                    }
+                }
+                sent
             }
         }
+    }
+
+    private fun attachBridgeHooks() {
+        syncFrameBridgeCallbacks(activeTransport)
         LiveScreenShareBridge.onProjectionStoppedBySystem = {
+            if (activeTransport.supportsRawVideoTrack) {
+                activeTransport.setVideoTrackEnabled(false)
+            }
             _uiState.update {
                 it.copy(
                     isScreenSharing = false,
@@ -190,7 +243,19 @@ internal class LiveSessionCoordinator(
             stopLiveSession()
         }
         LiveScreenShareBridge.onCaptureError = { msg ->
-            _uiState.update { it.copy(isScreenSharing = false, screenResolutionLabel = "") }
+            _uiState.update {
+                it.copy(
+                    isScreenSharing = false,
+                    screenResolutionLabel = "",
+                    statusMessage = when {
+                        it.connectionState == LiveConnectionState.LIVE ->
+                            "Berbagi layar gagal · sesi suara tetap aktif"
+                        it.connectionState == LiveConnectionState.CONNECTING ->
+                            "Berbagi layar gagal · menghubungkan suara…"
+                        else -> msg
+                    },
+                )
+            }
             appendSystemTranscript(msg)
             host.showToast(msg)
         }
@@ -212,6 +277,22 @@ internal class LiveSessionCoordinator(
         }
         _uiState.update { it.copy(activeModelId = clean) }
         host.showToast("Model Live diatur ke $clean")
+    }
+
+    fun selectTransportMode(mode: LiveTransportMode) {
+        val effective = effectiveTransportMode(mode)
+        val curSettings = host.settings.value
+        if (curSettings.liveTransportMode != mode) {
+            host.updateSettings(curSettings.copy(liveTransportMode = mode))
+        }
+        val state = _uiState.value.connectionState
+        if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
+            activeTransportMode = effective
+            _uiState.update { it.copy(activeTransportMode = effective) }
+            syncFrameBridgeCallbacks(activeTransport)
+        }
+        val label = if (effective == LiveTransportMode.WEBRTC) "WebRTC (UDP)" else "WebSocket (TCP)"
+        host.showToast("Transport Live diatur ke $label")
     }
 
     fun selectLiveVoice(voiceName: String) {
@@ -290,7 +371,11 @@ internal class LiveSessionCoordinator(
 
     fun toggleMicMute() {
         val nextMuted = !_uiState.value.isMicMuted
-        audioEngine.setMicMuted(nextMuted)
+        if (activeTransport.ownsAudioPipeline) {
+            activeTransport.setMicMuted(nextMuted)
+        } else {
+            audioEngine.setMicMuted(nextMuted)
+        }
         _uiState.update {
             it.copy(
                 isMicMuted = nextMuted,
@@ -309,10 +394,14 @@ internal class LiveSessionCoordinator(
         }
 
         // If already live and user just granted screen share, start projection immediately without dropping socket.
-        if (_uiState.value.connectionState == LiveConnectionState.LIVE && liveClient.isConnected) {
+        if (_uiState.value.connectionState == LiveConnectionState.LIVE && activeTransport.isConnected) {
             val proj = pendingProjection
             if (proj != null) {
                 pendingProjection = null
+                syncFrameBridgeCallbacks(activeTransport)
+                if (activeTransport.supportsRawVideoTrack) {
+                    activeTransport.setVideoTrackEnabled(true)
+                }
                 startServiceScreenShare(proj.first, proj.second, activeSessionConfig)
                 _uiState.update {
                     it.copy(
@@ -332,13 +421,17 @@ internal class LiveSessionCoordinator(
         val settings = host.settings.value
         val modelId = LiveModelCatalog.normalizeLiveModelId(settings.liveModelId)
         val voiceName = LiveModelCatalog.normalizeVoiceName(settings.liveVoiceName)
+        val transportMode = effectiveTransportMode(settings.liveTransportMode)
         val keys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
         if (keys.isEmpty()) {
+            // Category A.2 fix: never keep stale projection intent when start fails due to missing API key.
+            pendingProjection = null
             val msg = "Tambahkan Gemini API Key di Pengaturan terlebih dahulu."
             _uiState.update {
                 it.copy(
                     connectionState = LiveConnectionState.ERROR,
                     activeModelId = modelId,
+                    activeTransportMode = transportMode,
                     voiceName = voiceName,
                     statusMessage = "API Key belum diisi",
                     errorMessage = msg,
@@ -354,6 +447,8 @@ internal class LiveSessionCoordinator(
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
         currentSetupSucceeded = false
+        activeTransportMode = transportMode
+        syncFrameBridgeCallbacks(activeTransport)
         host.cancelRecording()
 
         activeSessionConfig = LiveSessionConfig(
@@ -362,10 +457,12 @@ internal class LiveSessionCoordinator(
             enableDeviceControl = settings.liveDeviceControlEnabled,
         )
 
+        val transportLabel = if (transportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WebSocket"
         _uiState.update {
             it.copy(
                 connectionState = LiveConnectionState.CONNECTING,
                 activeModelId = modelId,
+                activeTransportMode = transportMode,
                 voiceName = voiceName,
                 deviceControlEnabled = settings.liveDeviceControlEnabled,
                 isAccessibilityActive = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.CONNECTED,
@@ -373,7 +470,7 @@ internal class LiveSessionCoordinator(
                 isMicMuted = false,
                 isModelSpeaking = false,
                 errorMessage = null,
-                statusMessage = "Menghubungkan ke $modelId…",
+                statusMessage = "Menghubungkan ke $modelId ($transportLabel)…",
             )
         }
 
@@ -399,6 +496,9 @@ internal class LiveSessionCoordinator(
     fun stopScreenSharingOnly() {
         pendingProjection = null
         if (!_uiState.value.isScreenSharing) return
+        if (activeTransport.supportsRawVideoTrack) {
+            activeTransport.setVideoTrackEnabled(false)
+        }
         stopServiceProjectionOnly()
         _uiState.update {
             it.copy(
@@ -417,11 +517,20 @@ internal class LiveSessionCoordinator(
     fun sendLiveText(rawText: String): Boolean {
         val clean = rawText.trim()
         if (clean.isEmpty()) return false
-        if (_uiState.value.connectionState != LiveConnectionState.LIVE || !liveClient.isConnected) {
+        if (_uiState.value.connectionState != LiveConnectionState.LIVE || !activeTransport.isConnected) {
             host.showToast("Mulai sesi Gemini Live terlebih dahulu.")
             return false
         }
-        val sent = liveClient.sendTextMessage(clean)
+        if (activeTransportMode == LiveTransportMode.WEBRTC) {
+            host.showToast("Mode WebRTC (UDP) mengalirkan suara & layar full-duplex. Beralih ke WebSocket jika butuh input teks terpisah.")
+            return false
+        }
+        if (!activeTransport.supportsTextInput || !LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)) {
+            host.showToast("Model ${activeSessionConfig.modelId} (Interactions API) hanya mendukung suara & layar real-time, bukan teks terpisah.")
+            return false
+        }
+        LiveScreenShareBridge.requestImmediateFrame()
+        val sent = activeTransport.sendTextMessage(clean)
         if (sent) {
             activeUserTranscriptId = null
             activeAssistantTranscriptId = null
@@ -445,7 +554,9 @@ internal class LiveSessionCoordinator(
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
 
+        LiveScreenShareBridge.onFrameArgb = null
         liveClient.disconnect()
+        webRtcClient?.disconnect()
         audioEngine.stop()
         overlayController.hide()
         stopServiceAll()
@@ -476,6 +587,7 @@ internal class LiveSessionCoordinator(
         overlayController.onOpenApp = null
         overlayController.onStopSession = null
         LiveScreenShareBridge.onFrameEncoded = null
+        LiveScreenShareBridge.onFrameArgb = null
         LiveScreenShareBridge.onProjectionStoppedBySystem = null
         LiveScreenShareBridge.onStopRequestedFromNotification = null
         LiveScreenShareBridge.onCaptureError = null
@@ -490,7 +602,9 @@ internal class LiveSessionCoordinator(
         val baseUrl = host.settings.value.geminiBaseUrl
         val config = activeSessionConfig
 
-        liveClient.connect(
+        val transport = activeTransport
+        syncFrameBridgeCallbacks(transport)
+        transport.connect(
             geminiBaseUrl = baseUrl,
             apiKey = candidate.key,
             config = config,
@@ -507,7 +621,9 @@ internal class LiveSessionCoordinator(
                 }
 
                 override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {
-                    audioEngine.enqueueOutputPcm(pcmBytes, sampleRateHz)
+                    if (!transport.ownsAudioPipeline) {
+                        audioEngine.enqueueOutputPcm(pcmBytes, sampleRateHz)
+                    }
                     _uiState.update {
                         it.copy(audioChunksReceived = it.audioChunksReceived + 1)
                     }
@@ -538,12 +654,15 @@ internal class LiveSessionCoordinator(
 
                 override fun onToolCallsCancelled(ids: List<String>) {
                     ids.forEach { id ->
+                        cancelledToolIds.add(id)
                         activeToolJobs.remove(id)?.cancel()
                     }
                 }
 
                 override fun onInterrupted() {
-                    audioEngine.interruptPlayback()
+                    if (!transport.ownsAudioPipeline) {
+                        audioEngine.interruptPlayback()
+                    }
                     finalizeActiveAssistantTranscript()
                     _uiState.update { it.copy(isModelSpeaking = false) }
                 }
@@ -615,22 +734,34 @@ internal class LiveSessionCoordinator(
     private fun onLiveReady(config: LiveSessionConfig) {
         val proj = pendingProjection
         pendingProjection = null
+        val transport = activeTransport
+        syncFrameBridgeCallbacks(transport)
+        if (transport.supportsRawVideoTrack) {
+            transport.setVideoTrackEnabled(proj != null)
+        }
 
-        val micOk = audioEngine.start(
-            onMicChunk = { pcm ->
-                val sent = liveClient.sendAudioChunk(pcm)
-                if (sent) {
-                    _uiState.update { it.copy(audioChunksSent = it.audioChunksSent + 1) }
-                }
-            },
-            onError = { err ->
-                appendSystemTranscript(err)
-                host.showToast(err)
-            },
-            onSpeakingChanged = { speaking ->
-                _uiState.update { it.copy(isModelSpeaking = speaking) }
-            },
-        )
+        val micOk = if (transport.ownsAudioPipeline) {
+            // Native WebRTC manages Opus microphone capture + AEC/NS directly via JavaAudioDeviceModule.
+            true
+        } else {
+            val protocol = LiveModelCatalog.protocolForModel(config.modelId)
+            audioEngine.setSendSilenceWhenMuted(protocol == LiveProtocolMode.LIVE_INTERACTIONS)
+            audioEngine.start(
+                onMicChunk = { pcm ->
+                    val sent = transport.sendAudioChunk(pcm)
+                    if (sent) {
+                        _uiState.update { it.copy(audioChunksSent = it.audioChunksSent + 1) }
+                    }
+                },
+                onError = { err ->
+                    appendSystemTranscript(err)
+                    host.showToast(err)
+                },
+                onSpeakingChanged = { speaking ->
+                    _uiState.update { it.copy(isModelSpeaking = speaking) }
+                },
+            )
+        }
 
         if (proj != null) {
             startServiceScreenShare(proj.first, proj.second, config)
@@ -638,10 +769,12 @@ internal class LiveSessionCoordinator(
             startServiceVoiceOnly(config.modelId)
         }
 
-        val routeLabel = audioEngine.currentRouteLabel()
+        val routeLabel = if (transport.ownsAudioPipeline) transport.currentRouteLabel() else audioEngine.currentRouteLabel()
+        val transportLabel = if (activeTransportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WebSocket"
         _uiState.update {
             it.copy(
                 connectionState = LiveConnectionState.LIVE,
+                activeTransportMode = activeTransportMode,
                 isScreenSharing = proj != null || it.isScreenSharing,
                 audioOutputLabel = routeLabel,
                 errorMessage = null,
@@ -655,9 +788,9 @@ internal class LiveSessionCoordinator(
 
         appendSystemTranscript(
             if (proj != null) {
-                "Terhubung ke ${config.modelId} — berbagi layar & suara ($routeLabel) aktif."
+                "Terhubung ke ${config.modelId} ($transportLabel) — berbagi layar & suara ($routeLabel) aktif."
             } else {
-                "Terhubung ke ${config.modelId} — ketuk Bagikan Layar agar Gemini bisa melihat layar HP kamu."
+                "Terhubung ke ${config.modelId} ($transportLabel) — ketuk Bagikan Layar agar Gemini bisa melihat layar HP kamu."
             },
         )
         startElapsedTimer()
@@ -685,44 +818,52 @@ internal class LiveSessionCoordinator(
             val job = host.scope.launch(Dispatchers.IO) {
                 activeToolCount.incrementAndGet()
                 try {
-                    if (!_uiState.value.deviceControlEnabled) {
-                        val disabled = org.json.JSONObject()
-                            .put("ok", false)
-                            .put("error", "Mode Kontrol Perangkat sedang dimatikan oleh pengguna.")
-                        liveClient.sendToolResponse(call.id, call.name, disabled)
-                        return@launch
-                    }
+                    // Category A.1 fix: serialize batched UI/device tool execution so concurrent calls
+                    // cannot race on Accessibility gestures or lastIndexedNodes.clear().
+                    toolExecutionMutex.withLock {
+                        if (call.id.isNotBlank() && cancelledToolIds.remove(call.id)) {
+                            return@withLock
+                        }
+                        if (!_uiState.value.deviceControlEnabled) {
+                            val disabled = org.json.JSONObject()
+                                .put("ok", false)
+                                .put("error", "Mode Kontrol Perangkat sedang dimatikan oleh pengguna.")
+                            activeTransport.sendToolResponse(call.id, call.name, disabled)
+                            return@withLock
+                        }
 
-                    val runningLabel = humanizeRunningAction(call.name)
-                    _uiState.update {
-                        it.copy(
-                            isExecutingAction = true,
-                            lastDeviceAction = runningLabel,
-                        )
-                    }
-                    val result = actionExecutor.execute(call.name, call.argsJson)
-                    val ok = result.responseJson.optBoolean("ok", false)
-                    val detectedPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")
-                        ?.takeIf { it.isNotBlank() }
-                        ?: result.responseJson.optString("package")
-                            .takeIf { it.isNotBlank() }
-                        ?: result.responseJson.optString("packageName")
-                            .takeIf { it.isNotBlank() }
+                        val runningLabel = humanizeRunningAction(call.name)
+                        _uiState.update {
+                            it.copy(
+                                isExecutingAction = true,
+                                lastDeviceAction = runningLabel,
+                            )
+                        }
+                        val result = actionExecutor.execute(call.name, call.argsJson)
+                        val ok = result.responseJson.optBoolean("ok", false)
+                        val detectedPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: result.responseJson.optString("package")
+                                ?.takeIf { it.isNotBlank() }
+                            ?: result.responseJson.optString("packageName")
+                                ?.takeIf { it.isNotBlank() }
 
-                    _uiState.update { cur ->
-                        cur.copy(
-                            lastDeviceAction = result.summaryLabel,
-                            foregroundPackage = detectedPkg ?: cur.foregroundPackage,
-                            deviceActionsExecuted = cur.deviceActionsExecuted + if (ok) 1 else 0,
+                        _uiState.update { cur ->
+                            cur.copy(
+                                lastDeviceAction = result.summaryLabel,
+                                foregroundPackage = detectedPkg ?: cur.foregroundPackage,
+                                deviceActionsExecuted = cur.deviceActionsExecuted + if (ok) 1 else 0,
+                            )
+                        }
+                        appendNewTranscript(
+                            role = "action",
+                            text = if (ok) result.summaryLabel else "Gagal: ${result.summaryLabel}",
+                            isFinal = true,
                         )
+                        activeTransport.sendToolResponse(call.id, call.name, result.responseJson)
                     }
-                    appendNewTranscript(
-                        role = "action",
-                        text = if (ok) result.summaryLabel else "Gagal: ${result.summaryLabel}",
-                        isFinal = true,
-                    )
-                    liveClient.sendToolResponse(call.id, call.name, result.responseJson)
                 } finally {
+                    if (call.id.isNotBlank()) cancelledToolIds.remove(call.id)
                     val remaining = activeToolCount.decrementAndGet().coerceAtLeast(0)
                     if (remaining == 0) {
                         _uiState.update { it.copy(isExecutingAction = false) }
@@ -760,6 +901,7 @@ internal class LiveSessionCoordinator(
     private fun cancelAllToolJobs() {
         val snapshot = activeToolJobs.values.toList()
         activeToolJobs.clear()
+        cancelledToolIds.clear()
         snapshot.forEach { it.cancel() }
         activeToolCount.set(0)
     }
@@ -783,7 +925,11 @@ internal class LiveSessionCoordinator(
 
     private fun failSession(message: String) {
         stopLiveSession(preserveErrorMessage = message)
-        appendSystemTranscript("Error: $message")
+        val errorEntry = "Error: $message"
+        val last = _uiState.value.transcripts.lastOrNull()
+        if (last?.role != "system" || last.text != errorEntry) {
+            appendSystemTranscript(errorEntry)
+        }
         host.showToast(message)
     }
 

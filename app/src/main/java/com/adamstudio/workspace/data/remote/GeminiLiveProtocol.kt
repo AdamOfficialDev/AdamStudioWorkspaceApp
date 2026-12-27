@@ -35,6 +35,8 @@ sealed interface LiveServerEvent {
 object GeminiLiveProtocol {
     const val INPUT_AUDIO_SAMPLE_RATE = 16_000
     const val DEFAULT_OUTPUT_AUDIO_SAMPLE_RATE = 24_000
+    const val DEFAULT_VAD_PREFIX_PADDING_MS = 100
+    const val DEFAULT_VAD_SILENCE_DURATION_MS = 500
     private const val BIDI_PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     private val RATE_REGEX = Regex("""rate=(\d+)""", RegexOption.IGNORE_CASE)
 
@@ -57,10 +59,12 @@ object GeminiLiveProtocol {
     }
 
     /**
-     * Masks any `?key=...` query parameter before surfacing URLs or diagnostics to users.
+     * Masks any `?key=...` query parameter or `x-goog-api-key` header before surfacing URLs or diagnostics to users.
      */
     fun redactApiKey(text: String, apiKey: String = ""): String {
-        var out = text.replace(Regex("""([?&](?:key|access_token)=)[^&\s"']+""", RegexOption.IGNORE_CASE), "$1***")
+        var out = text
+            .replace(Regex("""([?&](?:key|access_token)=)[^&\s"']+""", RegexOption.IGNORE_CASE), "$1***")
+            .replace(Regex("""(x-goog-api-key["']?\s*[:=]\s*["']?)[^\s"',}]+""", RegexOption.IGNORE_CASE), "$1***")
         val cleanKey = apiKey.trim()
         if (cleanKey.length >= 6) {
             out = out.replace(cleanKey, "***")
@@ -89,9 +93,20 @@ object GeminiLiveProtocol {
             .put("responseModalities", JSONArray().put("AUDIO"))
             .put("speechConfig", speechConfig)
 
+        val realtimeInputConfig = JSONObject()
+            .put(
+                "automaticActivityDetection",
+                JSONObject()
+                    .put("disabled", false)
+                    .put("prefixPaddingMs", DEFAULT_VAD_PREFIX_PADDING_MS)
+                    .put("silenceDurationMs", DEFAULT_VAD_SILENCE_DURATION_MS),
+            )
+            .put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
+
         val setup = JSONObject()
             .put("model", "models/$modelId")
             .put("generationConfig", generationConfig)
+            .put("realtimeInputConfig", realtimeInputConfig)
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
 

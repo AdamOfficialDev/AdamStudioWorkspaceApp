@@ -12,13 +12,21 @@ import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
+import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.data.remote.GeminiLiveCallbacks
 import com.adamstudio.workspace.data.remote.GeminiLiveClient
+import com.adamstudio.workspace.data.remote.GeminiLiveInteractionsProtocol
 import com.adamstudio.workspace.data.remote.GeminiLiveProtocol
+import com.adamstudio.workspace.data.remote.GeminiLiveWebRtcClient
+import com.adamstudio.workspace.data.remote.GeminiLiveWebRtcProtocol
+import com.adamstudio.workspace.data.remote.GeminiLiveWebRtcSignalingClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.LiveServerEvent
+import com.adamstudio.workspace.data.remote.LiveSessionTransport
 import com.adamstudio.workspace.data.remote.LiveToolCall
+import com.adamstudio.workspace.data.remote.WebRtcSignalingError
 import com.adamstudio.workspace.harness.live.LiveElementMatcher
 import com.adamstudio.workspace.harness.live.LiveGeometryGuard
 import com.adamstudio.workspace.harness.live.LiveHarnessOrchestrator
@@ -50,6 +58,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -58,7 +68,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -89,6 +101,7 @@ class GeminiLiveScreenShareTest {
     @After
     fun tearDown() {
         LiveScreenShareBridge.onFrameEncoded = null
+        LiveScreenShareBridge.onFrameArgb = null
         LiveScreenShareBridge.onProjectionStoppedBySystem = null
         LiveScreenShareBridge.onStopRequestedFromNotification = null
         LiveScreenShareBridge.onCaptureError = null
@@ -144,6 +157,12 @@ class GeminiLiveScreenShareTest {
             "Halo layar",
             setup.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text"),
         )
+        val realtimeCfg = setup.getJSONObject("realtimeInputConfig")
+        assertEquals("START_OF_ACTIVITY_INTERRUPTS", realtimeCfg.getString("activityHandling"))
+        val vad = realtimeCfg.getJSONObject("automaticActivityDetection")
+        assertFalse(vad.getBoolean("disabled"))
+        assertEquals(100, vad.getInt("prefixPaddingMs"))
+        assertEquals(500, vad.getInt("silenceDurationMs"))
     }
 
     @Test
@@ -1056,7 +1075,7 @@ class GeminiLiveScreenShareTest {
 
         // 3. Stream mic audio + screen frame + barge-in interrupt + transcripts
         fakeAudio.emitMic(byteArrayOf(1, 2, 3, 4))
-        LiveScreenShareBridge.onFrameEncoded?.invoke(byteArrayOf(5, 6, 7, 8))
+        assertEquals(true, LiveScreenShareBridge.onFrameEncoded?.invoke(byteArrayOf(5, 6, 7, 8)))
         fakeClient.lastCallbacks?.onInputTranscription("baca ", false)
         fakeClient.lastCallbacks?.onInputTranscription("layar ini", true)
         fakeClient.lastCallbacks?.onOutputTranscription("Oke, ", false)
@@ -1535,6 +1554,1125 @@ class GeminiLiveScreenShareTest {
         }
     }
 
+    @Test
+    fun `interactions api protocol builds valid gemini-live-duplex-1 payloads and parses server events`() {
+        assertEquals(LiveProtocolMode.LIVE_INTERACTIONS, LiveModelCatalog.protocolForModel("gemini-live-duplex-1"))
+        assertEquals(LiveProtocolMode.LIVE_INTERACTIONS, LiveModelCatalog.protocolForModel("models/gemini-live-duplex-1"))
+        assertEquals(LiveProtocolMode.BIDI_GENERATE_CONTENT, LiveModelCatalog.protocolForModel("gemini-live-1"))
+        assertFalse(LiveModelCatalog.supportsTextInput("gemini-live-duplex-1"))
+        assertTrue(LiveModelCatalog.supportsTextInput("gemini-live-1"))
+
+        val wsUrl = GeminiLiveInteractionsProtocol.buildWebSocketUrl("https://generativelanguage.googleapis.com/v1beta")
+        assertEquals("wss://generativelanguage.googleapis.com/v1beta/interactions/live", wsUrl)
+
+        val localUrl = GeminiLiveInteractionsProtocol.buildWebSocketUrl("http://localhost:8080/v1/")
+        assertEquals("ws://localhost:8080/v1beta/interactions/live", localUrl)
+
+        val headerRedacted = GeminiLiveProtocol.redactApiKey("""{"x-goog-api-key": "AIzaSecretValue123"}""", "AIzaSecretValue123")
+        assertFalse(headerRedacted.contains("AIzaSecretValue123"))
+        assertTrue(headerRedacted.contains("***"))
+
+        val createObj = JSONObject(
+            GeminiLiveInteractionsProtocol.buildInteractionCreateJson(
+                LiveSessionConfig(
+                    modelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                    voiceName = "Kore",
+                    systemInstruction = "Pantau layar",
+                    enableDeviceControl = true,
+                ),
+            ),
+        )
+        assertEquals("interaction.create", createObj.getString("event_type"))
+        assertEquals("gemini-live-duplex-1", createObj.getString("model"))
+        assertFalse(createObj.getBoolean("store"))
+        assertEquals("Pantau layar", createObj.getString("system_instruction"))
+        val genCfg = createObj.getJSONObject("generation_config")
+        assertEquals("Kore", genCfg.getJSONArray("speech_config").getJSONObject(0).getString("voice"))
+        assertEquals("audio/pcm;rate=16000", genCfg.getJSONObject("audio_config").getString("input_stream"))
+        val tools = createObj.getJSONArray("tools")
+        assertEquals(25, tools.length())
+        val firstTool = tools.getJSONObject(0)
+        assertEquals("function", firstTool.getString("type"))
+        assertEquals("object", firstTool.getJSONObject("parameters").getString("type"))
+
+        val audioEvt = JSONObject(GeminiLiveInteractionsProtocol.buildAudioAppendJson("AAAA"))
+        assertEquals("input.audio.append", audioEvt.getString("event_type"))
+        assertEquals("AAAA", audioEvt.getString("data"))
+
+        val videoEvt = JSONObject(GeminiLiveInteractionsProtocol.buildVideoAppendJson("BBBB"))
+        assertEquals("input.video.append", videoEvt.getString("event_type"))
+        assertEquals("image/jpeg", videoEvt.getString("mime_type"))
+        assertEquals("BBBB", videoEvt.getString("data"))
+
+        val okRes = JSONObject(GeminiLiveInteractionsProtocol.buildFunctionResultJson("c1", "open_app", JSONObject().put("ok", true)))
+        assertEquals("function_result", okRes.getString("event_type"))
+        assertEquals("c1", okRes.getString("call_id"))
+        assertFalse(okRes.getBoolean("is_error"))
+
+        val errRes = JSONObject(GeminiLiveInteractionsProtocol.buildFunctionResultJson("c2", "tap_node", JSONObject().put("ok", false)))
+        assertTrue(errRes.getBoolean("is_error"))
+
+        assertEquals("interaction.complete", JSONObject(GeminiLiveInteractionsProtocol.buildInteractionCompleteJson()).getString("event_type"))
+
+        assertEquals(listOf(LiveServerEvent.SetupComplete), GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"interaction.created"}"""))
+        val pcmB64 = Base64.getEncoder().encodeToString(byteArrayOf(5, 6, 7, 8))
+        val audioEvents = GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"output.audio.append","mime_type":"audio/pcm;rate=24000","data":"$pcmB64"}""")
+        assertEquals(listOf(LiveServerEvent.AudioChunk(pcmB64, 24_000)), audioEvents)
+        assertEquals(listOf(LiveServerEvent.InputTranscription("hai ", false)), GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"input.transcript.delta","delta":"hai "}"""))
+        assertEquals(listOf(LiveServerEvent.InputTranscription("selesai", true)), GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"input.transcript.stop","text":"selesai"}"""))
+        assertEquals(listOf(LiveServerEvent.OutputTranscription("oke", false)), GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"output.transcript.delta","text":"oke"}"""))
+        assertEquals(listOf(LiveServerEvent.OutputTranscription("", true)), GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"output.transcript.stop"}"""))
+        assertEquals(listOf(LiveServerEvent.Interrupted), GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"output.interrupted"}"""))
+        assertEquals(listOf(LiveServerEvent.TurnComplete), GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"output.stop"}"""))
+
+        val fnCallEvents = GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"function_call","call_id":"fc9","name":"tap_node","arguments":{"index":3}}""")
+        assertEquals(1, fnCallEvents.size)
+        val fc = (fnCallEvents.first() as LiveServerEvent.ToolCall).calls.single()
+        assertEquals("fc9", fc.id)
+        assertEquals("tap_node", fc.name)
+        assertTrue(fc.argsJson.contains("\"index\":3"))
+
+        val wrappedCall = GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"step.delta","delta":{"type":"function_call","id":"fc10","name":"open_app","arguments":"{\"app_name\":\"Chrome\"}"}}""")
+        assertEquals("fc10", (wrappedCall.first() as LiveServerEvent.ToolCall).calls.single().id)
+
+        assertEquals(listOf(LiveServerEvent.GoAway("20s")), GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"interaction.requires_reconnection","time_left":"20s"}"""))
+        assertTrue(GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"error","error":{"message":"Quota habis"}}""").first() is LiveServerEvent.Error)
+        assertTrue(GeminiLiveInteractionsProtocol.parseServerMessage("""{"event_type":"interaction.completed"}""").isEmpty())
+    }
+
+    @Test
+    fun `low-latency frame gating signature detection default 768px and queueSize backpressure work accurately`() {
+        assertEquals(768, LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX)
+        val scaled = LiveScreenFrameEncoder.calculateScaledSize(1080, 2400, LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX)
+        assertEquals(768, scaled.height)
+        assertEquals(0, scaled.width % 2)
+
+        assertTrue(LiveScreenFrameEncoder.shouldSendFrame(1000L, 0L, 450L, 2000L, forced = false, signatureChanged = false))
+        assertTrue(LiveScreenFrameEncoder.shouldSendFrame(1050L, 1000L, 450L, 2000L, forced = true, signatureChanged = false))
+        assertFalse(LiveScreenFrameEncoder.shouldSendFrame(1200L, 1000L, 450L, 2000L, forced = false, signatureChanged = true))
+        assertTrue(LiveScreenFrameEncoder.shouldSendFrame(1500L, 1000L, 450L, 2000L, forced = false, signatureChanged = true))
+        assertFalse(LiveScreenFrameEncoder.shouldSendFrame(2500L, 1000L, 450L, 2000L, forced = false, signatureChanged = false))
+        assertTrue(LiveScreenFrameEncoder.shouldSendFrame(3000L, 1000L, 450L, 2000L, forced = false, signatureChanged = false))
+
+        val bufA = java.nio.ByteBuffer.allocate(64 * 64 * 4)
+        val bufB = java.nio.ByteBuffer.allocate(64 * 64 * 4)
+        val sigA1 = LiveScreenFrameEncoder.computeFrameSignature(bufA, 64, 64, 64 * 4, 4)
+        val sigA2 = LiveScreenFrameEncoder.computeFrameSignature(bufB, 64, 64, 64 * 4, 4)
+        assertEquals(sigA1, sigA2)
+        // Change interior pixel (around 10, 10)
+        val changedIdx = (10 * 64 + 10) * 4
+        bufB.put(changedIdx, 0xF0.toByte())
+        val sigB = LiveScreenFrameEncoder.computeFrameSignature(bufB, 64, 64, 64 * 4, 4)
+        assertTrue("Expected signature to change after interior pixel update", sigA1 != sigB)
+
+        assertEquals(64L * 1024L, GeminiLiveClient.MAX_VIDEO_QUEUE_BYTES)
+        assertTrue(GeminiLiveClient.shouldEnqueueVideoFrame(0L))
+        assertTrue(GeminiLiveClient.shouldEnqueueVideoFrame(GeminiLiveClient.MAX_VIDEO_QUEUE_BYTES))
+        assertFalse(GeminiLiveClient.shouldEnqueueVideoFrame(GeminiLiveClient.MAX_VIDEO_QUEUE_BYTES + 1L))
+        assertTrue(com.adamstudio.workspace.service.LiveScreenShareService.shouldCommitFrameState(true))
+        assertFalse(com.adamstudio.workspace.service.LiveScreenShareService.shouldCommitFrameState(false))
+    }
+
+    @Test
+    fun `category A fixes serialize batched tool calls clear stale projection on missing key and update status on capture error`() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+        val fakeClient = FakeLiveClient()
+        val fakeAudio = FakeLiveAudioEngine()
+        val eventsLog = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val firstGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sequentialExecutor = object : LiveDeviceActionExecutor(null) {
+            override suspend fun execute(name: String, argsJson: String): LiveActionExecutionResult {
+                eventsLog.add("start:$name")
+                if (name == "observe_screen") {
+                    firstGate.await()
+                }
+                eventsLog.add("end:$name")
+                return LiveActionExecutionResult(
+                    summaryLabel = "Done $name",
+                    responseJson = JSONObject().put("ok", true),
+                )
+            }
+        }
+        val startedScreenShares = mutableListOf<String>()
+        val host = FakeCoordinatorHost(
+            app,
+            scope,
+            AppSettings(
+                apiKey = "",
+                liveModelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                liveAutoOverlay = false,
+            ),
+        )
+        val keyPool = KeyPoolCooldownManager(host.settingsStore)
+        val coordinator = LiveSessionCoordinator(
+            host = host,
+            keyPoolManager = keyPool,
+            liveClient = fakeClient,
+            audioEngine = fakeAudio,
+            actionExecutor = sequentialExecutor,
+            navigateToHome = {},
+            startServiceVoiceOnly = {},
+            startServiceScreenShare = { _, _, cfg -> startedScreenShares.add(cfg.modelId) },
+            stopServiceProjectionOnly = {},
+            stopServiceAll = {},
+        )
+
+        // Category A.2: missing API key clears pendingProjection so next voice-only start does NOT launch screen share.
+        coordinator.onMediaProjectionResult(android.app.Activity.RESULT_OK, Intent("stale_proj"))
+        assertEquals(LiveConnectionState.ERROR, coordinator.uiState.value.connectionState)
+        host.updateSettings(host.settings.value.copy(apiKey = "valid_key"))
+        coordinator.startLiveSession(projectionResult = null)
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            fakeClient.connectCalls.size == 1
+        }
+        fakeClient.markConnectedAndSetupComplete()
+        runCurrent()
+        assertTrue("Stale pendingProjection must be cleared after missing-key failure", startedScreenShares.isEmpty())
+        assertTrue("duplex-1 must enable silence-on-mute", fakeAudio.silenceWhenMutedEnabled)
+
+        // duplex-1 rejects mid-session text input honestly without appending transcript.
+        val beforeTranscriptCount = coordinator.uiState.value.transcripts.size
+        assertFalse(coordinator.sendLiveText("halo"))
+        assertEquals(beforeTranscriptCount, coordinator.uiState.value.transcripts.size)
+
+        // Category A.4: onCaptureError while LIVE updates statusMessage honestly.
+        LiveScreenShareBridge.onCaptureError?.invoke("Virtual display gagal")
+        runCurrent()
+        assertEquals("Berbagi layar gagal · sesi suara tetap aktif", coordinator.uiState.value.statusMessage)
+        assertFalse(coordinator.uiState.value.isScreenSharing)
+
+        // Category A.1: batched tool calls execute strictly sequentially (second waits for first).
+        fakeClient.lastCallbacks?.onToolCalls(
+            listOf(
+                LiveToolCall("seq_1", "observe_screen", "{}"),
+                LiveToolCall("seq_2", "tap_node", """{"index":1}"""),
+            ),
+        )
+        awaitCondition { eventsLog.contains("start:observe_screen") }
+        Thread.sleep(50L)
+        assertFalse("Second tool call must wait for first tool call to complete", eventsLog.contains("start:tap_node"))
+        firstGate.complete(Unit)
+        awaitCondition { fakeClient.toolResponses.size == 2 }
+        assertEquals(listOf("start:observe_screen", "end:observe_screen", "start:tap_node", "end:tap_node"), eventsLog.toList())
+
+        // Consecutive identical failure messages do not spam duplicate system error bubbles.
+        fakeClient.lastCallbacks?.onFailure("This model only supports Interactions API.")
+        runCurrent()
+        fakeClient.lastCallbacks?.onFailure("This model only supports Interactions API.")
+        runCurrent()
+        val errorBubbles = coordinator.uiState.value.transcripts.count { it.text == "Error: This model only supports Interactions API." }
+        assertEquals(1, errorBubbles)
+
+        coordinator.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun `real GeminiLiveClient routes dual protocols enforces 64KB video backpressure guards stale sockets and redacts keys`() {
+        data class RecordedSocket(
+            val request: okhttp3.Request,
+            val listener: okhttp3.WebSocketListener,
+            val sentPayloads: MutableList<String> = mutableListOf(),
+            var queueBytes: Long = 0L,
+            var closedCode: Int? = null,
+            var closedReason: String? = null,
+        ) {
+            val socket: okhttp3.WebSocket = object : okhttp3.WebSocket {
+                override fun request(): okhttp3.Request = this@RecordedSocket.request
+                override fun queueSize(): Long = queueBytes
+                override fun send(text: String): Boolean {
+                    sentPayloads.add(text)
+                    return true
+                }
+                override fun send(bytes: okio.ByteString): Boolean = true
+                override fun close(code: Int, reason: String?): Boolean {
+                    closedCode = code
+                    closedReason = reason
+                    return true
+                }
+                override fun cancel() {}
+            }
+        }
+
+        val sockets = mutableListOf<RecordedSocket>()
+        val recordingOkHttp = object : OkHttpClient() {
+            override fun newWebSocket(
+                request: okhttp3.Request,
+                listener: okhttp3.WebSocketListener,
+            ): okhttp3.WebSocket {
+                val rec = RecordedSocket(request, listener)
+                sockets.add(rec)
+                return rec.socket
+            }
+        }
+
+        fun openResponse(req: okhttp3.Request): okhttp3.Response = okhttp3.Response.Builder()
+            .request(req)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(101)
+            .message("Switching Protocols")
+            .build()
+
+        val client = GeminiLiveClient(recordingOkHttp)
+        val events = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        val closedReasons = mutableListOf<String>()
+        val callbacks = object : GeminiLiveCallbacks {
+            override fun onSocketOpened() { events.add("open") }
+            override fun onSetupComplete() { events.add("ready") }
+            override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {}
+            override fun onTextPart(text: String) { events.add("text:$text") }
+            override fun onInputTranscription(text: String, finished: Boolean) {}
+            override fun onOutputTranscription(text: String, finished: Boolean) {}
+            override fun onInterrupted() {}
+            override fun onTurnComplete() {}
+            override fun onGoAway(timeLeft: String?) {}
+            override fun onClosed(code: Int, reason: String) { closedReasons.add(reason) }
+            override fun onFailure(message: String, statusCode: Int?) { errors.add(message) }
+        }
+
+        // --- 1. Live Interactions API (gemini-live-duplex-1) ---
+        val secretKey = "AIzaSecretLiveKey999"
+        client.connect(
+            geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            apiKey = secretKey,
+            config = LiveSessionConfig(modelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID, voiceName = "Kore"),
+            callbacks = callbacks,
+        )
+        val duplexWs = sockets.last()
+        assertEquals("/v1beta/interactions/live", duplexWs.request.url.encodedPath)
+        assertFalse("Interactions API must not embed API key in URL query", duplexWs.request.url.toString().contains(secretKey))
+        assertEquals(secretKey, duplexWs.request.header("x-goog-api-key"))
+        assertFalse(client.supportsTextInput)
+
+        duplexWs.listener.onOpen(duplexWs.socket, openResponse(duplexWs.request))
+        assertEquals("interaction.create", JSONObject(duplexWs.sentPayloads.single()).getString("event_type"))
+        // Before interaction.created, outbound media & tool calls must return false.
+        assertFalse(client.sendAudioChunk(byteArrayOf(1, 2)))
+        assertFalse(client.sendScreenFrameJpeg(byteArrayOf(3, 4)))
+        assertFalse(client.sendToolResponse("t0", "tap_node", JSONObject().put("ok", true)))
+
+        duplexWs.listener.onMessage(duplexWs.socket, """{"event_type":"interaction.created"}""")
+        assertTrue(client.isConnected)
+
+        // Backpressure boundary: 64KB accepted, 64KB+1 dropped, while audio & tool responses stay unblocked.
+        duplexWs.queueBytes = GeminiLiveClient.MAX_VIDEO_QUEUE_BYTES
+        assertTrue(client.sendScreenFrameJpeg(byteArrayOf(10, 11)))
+        assertEquals("input.video.append", JSONObject(duplexWs.sentPayloads.last()).getString("event_type"))
+
+        duplexWs.queueBytes = GeminiLiveClient.MAX_VIDEO_QUEUE_BYTES + 1L
+        val countBeforeDrop = duplexWs.sentPayloads.size
+        assertFalse(client.sendScreenFrameJpeg(byteArrayOf(12, 13)))
+        assertEquals(countBeforeDrop, duplexWs.sentPayloads.size)
+
+        assertTrue(client.sendAudioChunk(byteArrayOf(20, 21)))
+        assertEquals("input.audio.append", JSONObject(duplexWs.sentPayloads.last()).getString("event_type"))
+        assertFalse("duplex-1 must reject discrete text messages", client.sendTextMessage("halo"))
+        assertTrue(client.sendToolResponse("call_1", "observe_screen", JSONObject().put("ok", true)))
+        assertEquals("function_result", JSONObject(duplexWs.sentPayloads.last()).getString("event_type"))
+
+        client.disconnect()
+        assertEquals("interaction.complete", JSONObject(duplexWs.sentPayloads.last()).getString("event_type"))
+        assertEquals(1000, duplexWs.closedCode)
+
+        // --- 2. BidiGenerateContent (gemini-live-1) + stale socket guard + key redaction ---
+        client.connect(
+            geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            apiKey = secretKey,
+            config = LiveSessionConfig(modelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID, voiceName = "Kore"),
+            callbacks = callbacks,
+        )
+        val bidiWs = sockets.last()
+        assertTrue(bidiWs.request.url.toString().contains("key=$secretKey"))
+        assertNull(bidiWs.request.header("x-goog-api-key"))
+        assertTrue(client.supportsTextInput)
+
+        // Stale event from previous duplex socket must be ignored completely.
+        val eventsBeforeStale = events.size
+        duplexWs.listener.onMessage(duplexWs.socket, """{"event_type":"output.transcript.delta","text":"stale"}""")
+        duplexWs.listener.onFailure(duplexWs.socket, RuntimeException("boom $secretKey"), null)
+        assertEquals(eventsBeforeStale, events.size)
+        assertTrue(errors.isEmpty())
+
+        bidiWs.listener.onOpen(bidiWs.socket, openResponse(bidiWs.request))
+        val setupObj = JSONObject(bidiWs.sentPayloads.single()).getJSONObject("setup")
+        val realtimeCfg = setupObj.getJSONObject("realtimeInputConfig")
+        assertEquals("START_OF_ACTIVITY_INTERRUPTS", realtimeCfg.getString("activityHandling"))
+        assertEquals(500, realtimeCfg.getJSONObject("automaticActivityDetection").getInt("silenceDurationMs"))
+        assertEquals(100, realtimeCfg.getJSONObject("automaticActivityDetection").getInt("prefixPaddingMs"))
+
+        bidiWs.listener.onMessage(bidiWs.socket, """{"setupComplete":{}}""")
+        assertTrue(client.sendTextMessage("cek layar"))
+        assertEquals("cek layar", JSONObject(bidiWs.sentPayloads.last()).getJSONObject("realtimeInput").getString("text"))
+
+        bidiWs.listener.onFailure(bidiWs.socket, RuntimeException("network error key=$secretKey"), null)
+        assertEquals(1, errors.size)
+        assertFalse(errors.single().contains(secretKey))
+        assertTrue(errors.single().contains("key=***"))
+
+        client.connect(
+            geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            apiKey = secretKey,
+            config = LiveSessionConfig(modelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID, voiceName = "Kore"),
+            callbacks = callbacks,
+        )
+        val bidiWs2 = sockets.last()
+        bidiWs2.listener.onClosed(bidiWs2.socket, 1001, "closed key=$secretKey")
+        assertEquals(1, closedReasons.size)
+        assertFalse(closedReasons.single().contains(secretKey))
+        assertTrue(closedReasons.single().contains("key=***"))
+    }
+
+    @Test
+    fun `coordinator suppresses framesSent and timestamp on dropped frame then commits on retry`() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+        val fakeClient = FakeLiveClient()
+        val fakeAudio = FakeLiveAudioEngine()
+        val host = FakeCoordinatorHost(
+            app,
+            scope,
+            AppSettings(
+                apiKey = "valid_key",
+                liveModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                liveAutoOverlay = false,
+            ),
+        )
+        val coordinator = LiveSessionCoordinator(
+            host = host,
+            keyPoolManager = KeyPoolCooldownManager(host.settingsStore),
+            liveClient = fakeClient,
+            audioEngine = fakeAudio,
+            actionExecutor = LiveDeviceActionExecutor(null),
+            navigateToHome = {},
+            startServiceVoiceOnly = {},
+            startServiceScreenShare = { _, _, _ -> },
+            stopServiceProjectionOnly = {},
+            stopServiceAll = {},
+        )
+
+        coordinator.startLiveSession(projectionResult = null)
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            fakeClient.connectCalls.size == 1
+        }
+        fakeClient.markConnectedAndSetupComplete()
+        runCurrent()
+
+        // First frame dropped by WebSocket backpressure: coordinator returns false & leaves counters untouched.
+        fakeClient.acceptScreenFrames = false
+        assertEquals(false, LiveScreenShareBridge.onFrameEncoded?.invoke(byteArrayOf(1, 2, 3, 4)))
+        assertEquals(0, coordinator.uiState.value.framesSent)
+        assertEquals(0L, coordinator.uiState.value.lastFrameTimestampMs)
+
+        // Retry after queue drains: coordinator returns true & commits framesSent + timestamp.
+        fakeClient.acceptScreenFrames = true
+        assertEquals(true, LiveScreenShareBridge.onFrameEncoded?.invoke(byteArrayOf(5, 6, 7, 8)))
+        assertEquals(1, coordinator.uiState.value.framesSent)
+        assertTrue(coordinator.uiState.value.lastFrameTimestampMs > 0L)
+
+        coordinator.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun `audio engine configures 50ms 16kHz PCM16 capture chunk size`() {
+        val engine = LiveDuplexAudioEngine()
+        val field = LiveDuplexAudioEngine::class.java.getDeclaredField("chunkSizeBytes")
+        field.isAccessible = true
+        assertEquals(1600, field.getInt(engine))
+    }
+
+    @Test
+    fun `legacy AppSettings JSON without liveTransportMode defaults to WEBRTC`() {
+        val json = Json { ignoreUnknownKeys = true }
+        val decoded = json.decodeFromString(AppSettings.serializer(), """{"apiKey":"xyz"}""")
+        assertEquals(LiveTransportMode.WEBRTC, decoded.liveTransportMode)
+        val decodedWs = json.decodeFromString(AppSettings.serializer(), """{"apiKey":"xyz","liveTransportMode":"WEBSOCKET"}""")
+        assertEquals(LiveTransportMode.WEBSOCKET, decodedWs.liveTransportMode)
+    }
+
+    @Test
+    fun `webrtc protocol builds urls payloads parses sdp redacts secrets and converts ARGB to I420 accurately`() {
+        val base = "https://generativelanguage.googleapis.com/v1beta"
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            GeminiLiveWebRtcProtocol.buildCreateInteractionUrl(base),
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/interactions/int-123/auth_tokens",
+            GeminiLiveWebRtcProtocol.buildMintAuthTokenUrl(base, "int-123"),
+        )
+        val offerUrl = GeminiLiveWebRtcProtocol.buildWebRtcOfferUrl(base, "int-123", "auth_tokens/tok+1=2")
+        assertTrue(offerUrl.startsWith("https://generativelanguage.googleapis.com/v1beta/interactions/int-123:webrtc?auth_token="))
+        assertTrue(offerUrl.contains("auth_tokens%2Ftok%2B1%3D2"))
+
+        val createPayload = JSONObject(
+            GeminiLiveWebRtcProtocol.buildCreateInteractionPayloadJson(
+                LiveSessionConfig(
+                    modelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                    voiceName = "Kore",
+                    systemInstruction = "Pantau layar",
+                    enableDeviceControl = true,
+                ),
+            ),
+        )
+        assertEquals(LiveModelCatalog.DUPLEX_LIVE_MODEL_ID, createPayload.getString("model"))
+        assertFalse(createPayload.getBoolean("store"))
+        assertEquals("Kore", createPayload.getJSONObject("generation_config").getJSONArray("speech_config").getJSONObject(0).getString("voice"))
+        assertEquals("Pantau layar", createPayload.getString("system_instruction"))
+        assertTrue(createPayload.has("tools"))
+
+        assertEquals("int-42", GeminiLiveWebRtcProtocol.parseInteractionId("""{"id":"int-42"}""").getOrThrow())
+        assertEquals("auth_tokens/abc", GeminiLiveWebRtcProtocol.parseAuthToken("""{"auth_token":"auth_tokens/abc"}""").getOrThrow())
+
+        val jsonAnswer = GeminiLiveWebRtcProtocol.parseAnswerSdp("""{"answer_sdp":"v=0\r\no=- 1 1 IN IP4 0.0.0.0"}""").getOrThrow()
+        assertTrue(jsonAnswer.startsWith("v=0"))
+        val rawAnswer = GeminiLiveWebRtcProtocol.parseAnswerSdp("v=0\r\ns=Gemini").getOrThrow()
+        assertEquals("v=0\r\ns=Gemini", rawAnswer)
+        assertTrue(GeminiLiveWebRtcProtocol.parseAnswerSdp("""{"answer_sdp":"not-sdp"}""").isFailure)
+
+        val redacted = GeminiLiveWebRtcProtocol.redactSecrets(
+            "failed key=AIzaSecret&auth_token=auth_tokens/tok+1=2 at $offerUrl",
+            apiKey = "AIzaSecret",
+            authToken = "auth_tokens/tok+1=2",
+        )
+        assertFalse(redacted.contains("AIzaSecret"))
+        assertFalse(redacted.contains("tok+1=2"))
+        assertFalse(redacted.contains("tok%2B1%3D2"))
+
+        // DataChannel video cap: 46 KB allowed, >46 KB or full buffer rejected.
+        assertTrue(GeminiLiveWebRtcProtocol.shouldSendDataChannelVideo(1024L, 46 * 1024))
+        assertFalse(GeminiLiveWebRtcProtocol.shouldSendDataChannelVideo(1024L, 46 * 1024 + 1))
+        assertFalse(GeminiLiveWebRtcProtocol.shouldSendDataChannelVideo(65 * 1024L, 1024))
+
+        // ARGB -> BT.601 I420 conversion for 2x2 solid red frame (R=255, G=0, B=0).
+        val redPixel = 0xFFFF0000.toInt()
+        val argb = intArrayOf(redPixel, redPixel, redPixel, redPixel)
+        val yBuf = java.nio.ByteBuffer.allocate(4)
+        val uBuf = java.nio.ByteBuffer.allocate(1)
+        val vBuf = java.nio.ByteBuffer.allocate(1)
+        GeminiLiveWebRtcProtocol.fillI420Planes(
+            argbPixels = argb,
+            width = 2,
+            height = 2,
+            yPlane = yBuf,
+            yStride = 2,
+            uPlane = uBuf,
+            uStride = 1,
+            vPlane = vBuf,
+            vStride = 1,
+        )
+        assertEquals(82, yBuf.get(0).toInt() and 0xFF)
+        assertEquals(90, uBuf.get(0).toInt() and 0xFF)
+        assertEquals(240, vBuf.get(0).toInt() and 0xFF)
+    }
+
+    @Test
+    fun `webrtc signaling client executes real HTTP create auth_token and SDP exchange and redacts errors`() = runTest(testDispatcher) {
+        val seenRequests = mutableListOf<Triple<String, String?, String>>()
+        val secretKey = "AIzaRealTestKey-999"
+        val secretToken = "auth_tokens/eph-secret+42"
+
+        var return403 = false
+        val fakeOkHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                val bodyText = buf.readUtf8()
+                seenRequests.add(Triple(req.url.toString(), req.header("x-goog-api-key"), bodyText))
+
+                val (code, respBody) = when {
+                    return403 -> 403 to """{"error":{"message":"Denied for key=$secretKey token=$secretToken"}}"""
+                    req.url.encodedPath.endsWith("/interactions") -> 200 to """{"id":"int-live-1"}"""
+                    req.url.encodedPath.endsWith("/auth_tokens") -> 200 to """{"auth_token":"$secretToken"}"""
+                    req.url.encodedPath.endsWith(":webrtc") -> 200 to """{"answer_sdp":"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n"}"""
+                    else -> 404 to """{"error":{"message":"not found"}}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 200) "OK" else "Error")
+                    .body(okhttp3.ResponseBody.create(null, respBody))
+                    .build()
+            }
+            .build()
+
+        val client = GeminiLiveWebRtcSignalingClient(fakeOkHttp)
+        val baseUrl = "https://generativelanguage.googleapis.com/v1beta"
+        val cfg = LiveSessionConfig(modelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID, voiceName = "Zephyr")
+
+        val interactionId = client.createInteraction(baseUrl, secretKey, cfg).getOrThrow()
+        assertEquals("int-live-1", interactionId)
+        val token = client.mintAuthToken(baseUrl, secretKey, interactionId).getOrThrow()
+        assertEquals(secretToken, token)
+        val answer = client.exchangeSdpOffer(baseUrl, secretKey, interactionId, token, "v=0\r\no=offer").getOrThrow()
+        assertTrue(answer.startsWith("v=0"))
+
+        assertEquals(3, seenRequests.size)
+        assertEquals(secretKey, seenRequests[0].second)
+        assertTrue(seenRequests[0].third.contains("\"store\":false"))
+        assertEquals(secretKey, seenRequests[1].second)
+        assertTrue(seenRequests[2].first.contains("auth_token="))
+        assertTrue(JSONObject(seenRequests[2].third).has("offer_sdp"))
+
+        // Error path must redact BOTH API key and ephemeral auth token.
+        return403 = true
+        val err = client.exchangeSdpOffer(baseUrl, secretKey, interactionId, token, "v=0\r\no=offer").exceptionOrNull()
+        assertTrue(err is WebRtcSignalingError)
+        assertEquals(403, (err as WebRtcSignalingError).statusCode)
+        assertFalse(err.message.contains(secretKey))
+        assertFalse(err.message.contains(secretToken))
+        assertTrue(err.message.contains("***"))
+    }
+
+    @Test
+    fun `coordinator routes WebRTC mode without double mic capture forwards mute ARGB frames and surfaces errors honestly`() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+        val host = FakeCoordinatorHost(
+            application = app,
+            scope = scope,
+            initialSettings = AppSettings(
+                apiKey = "AIzaPrimaryKey",
+                liveModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                liveTransportMode = LiveTransportMode.WEBRTC,
+                liveAutoOverlay = false,
+            ),
+        )
+        val wsClient = FakeLiveClient()
+        val rtcClient = FakeWebRtcTransport()
+        val audioEngine = FakeLiveAudioEngine()
+        val coordinator = LiveSessionCoordinator(
+            host = host,
+            keyPoolManager = KeyPoolCooldownManager(SettingsStore(app)),
+            liveClient = wsClient,
+            audioEngine = audioEngine,
+            webRtcClient = rtcClient,
+            overlayController = FakeLiveOverlayController(app, overlayAllowed = false),
+            actionExecutor = FakeActionExecutor(),
+            navigateToHome = {},
+            startServiceVoiceOnly = {},
+            startServiceScreenShare = { _, _, _ -> },
+            stopServiceProjectionOnly = {},
+            stopServiceAll = {},
+        )
+
+        coordinator.startLiveSession(projectionResult = android.app.Activity.RESULT_OK to Intent())
+        advanceUntilIdle()
+        assertEquals(1, rtcClient.connectCalls.size)
+        assertEquals(0, wsClient.connectCalls.size)
+
+        rtcClient.markConnectedAndSetupComplete()
+        runCurrent()
+
+        assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
+        assertEquals(LiveTransportMode.WEBRTC, coordinator.uiState.value.activeTransportMode)
+        assertEquals(0, audioEngine.startCount) // No double mic capture!
+        assertNotNull(LiveScreenShareBridge.onFrameArgb)
+        assertNull(LiveScreenShareBridge.onFrameEncoded)
+        assertEquals(true, rtcClient.videoEnabled)
+
+        // ARGB frame forwarding honors accept/reject backpressure.
+        rtcClient.acceptArgbFrames = false
+        assertEquals(false, LiveScreenShareBridge.onFrameArgb?.invoke(intArrayOf(0, 0, 0, 0), 2, 2))
+        assertEquals(0, coordinator.uiState.value.framesSent)
+        rtcClient.acceptArgbFrames = true
+        assertEquals(true, LiveScreenShareBridge.onFrameArgb?.invoke(intArrayOf(0, 0, 0, 0), 2, 2))
+        assertEquals(1, coordinator.uiState.value.framesSent)
+
+        // Mute forwards to WebRTC native track instead of local AudioEngine.
+        coordinator.toggleMicMute()
+        assertTrue(rtcClient.muted)
+        assertFalse(audioEngine.muted)
+
+        // Discrete text input is honestly rejected in WebRTC mode.
+        assertFalse(coordinator.sendLiveText("Halo"))
+        assertTrue(wsClient.sentTexts.isEmpty())
+
+        // Tool calls respond over WebRTC transport.
+        rtcClient.lastCallbacks?.onToolCalls(listOf(LiveToolCall("tc-1", "open_app", """{"app_name":"YouTube"}""")))
+        awaitCondition { rtcClient.toolResponses.isNotEmpty() }
+        assertEquals("tc-1", rtcClient.toolResponses.first().first)
+
+        // Stop screen share disables video track cleanly.
+        coordinator.stopScreenSharingOnly()
+        assertEquals(false, rtcClient.videoEnabled)
+
+        // WebRTC failure surfaces honestly WITHOUT silent fallback to WebSocket.
+        rtcClient.lastCallbacks?.onFailure("Koneksi media WebRTC (UDP/ICE) gagal.")
+        runCurrent()
+        assertEquals(LiveConnectionState.ERROR, coordinator.uiState.value.connectionState)
+        assertTrue(coordinator.uiState.value.errorMessage.orEmpty().contains("WebRTC"))
+        assertEquals(0, wsClient.connectCalls.size)
+
+        // User can switch explicitly to WebSocket in 1 tap.
+        coordinator.selectTransportMode(LiveTransportMode.WEBSOCKET)
+        assertEquals(LiveTransportMode.WEBSOCKET, coordinator.uiState.value.activeTransportMode)
+        assertEquals(LiveTransportMode.WEBSOCKET, host.settingsFlow.value.liveTransportMode)
+        assertNull(LiveScreenShareBridge.onFrameArgb)
+        assertNotNull(LiveScreenShareBridge.onFrameEncoded)
+
+        coordinator.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun `webrtc signaling handles blank inputs HTTP 200 error payloads raw SDP non-JSON 500 and IOException redaction`() = runTest(testDispatcher) {
+        val secretKey = "AIzaEdgeKey-777"
+        val secretToken = "auth_tokens/eph-edge+88"
+        var mode = "raw_sdp"
+
+        val fakeOkHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (mode) {
+                    "io_error" -> throw java.io.IOException("Socket reset key=$secretKey auth_token=$secretToken")
+                    "http_200_err" -> okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"error":{"message":"Quota exceeded for $secretKey"}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    "http_500_text" -> okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(500)
+                        .message("Internal Server Error")
+                        .body("upstream crash token=$secretToken key=$secretKey".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                    "sdp_field" -> okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"sdp":"v=0\r\ns=Fallback"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    else -> okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("v=0\r\ns=RawAnswer".toResponseBody("application/sdp".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        // Base URL with wss:// normalizes to https:// and omits tools when device control is disabled.
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            GeminiLiveWebRtcProtocol.buildCreateInteractionUrl("wss://generativelanguage.googleapis.com/v1beta/"),
+        )
+        val noToolsPayload = JSONObject(
+            GeminiLiveWebRtcProtocol.buildCreateInteractionPayloadJson(
+                LiveSessionConfig(modelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID, enableDeviceControl = false),
+            ),
+        )
+        assertFalse(noToolsPayload.has("tools"))
+
+        val client = GeminiLiveWebRtcSignalingClient(fakeOkHttp)
+        val baseUrl = "https://generativelanguage.googleapis.com/v1beta"
+
+        // Validation guards reject blank interactionId / authToken / offerSdp before network.
+        assertTrue(client.mintAuthToken(baseUrl, secretKey, "  ").isFailure)
+        assertTrue(client.exchangeSdpOffer(baseUrl, secretKey, "int-1", "  ", "v=0").isFailure)
+        assertTrue(client.exchangeSdpOffer(baseUrl, secretKey, "int-1", secretToken, "  ").isFailure)
+
+        // Raw SDP response starting with v=0 succeeds.
+        mode = "raw_sdp"
+        assertEquals(
+            "v=0\r\ns=RawAnswer",
+            client.exchangeSdpOffer(baseUrl, secretKey, "int-1", secretToken, "v=0\r\no=offer").getOrThrow(),
+        )
+
+        // JSON "sdp" fallback field succeeds.
+        mode = "sdp_field"
+        assertEquals(
+            "v=0\r\ns=Fallback",
+            client.exchangeSdpOffer(baseUrl, secretKey, "int-1", secretToken, "v=0\r\no=offer").getOrThrow(),
+        )
+
+        // HTTP 200 carrying JSON error payload fails honestly with secret redaction.
+        mode = "http_200_err"
+        val err200 = client.createInteraction(baseUrl, secretKey, LiveSessionConfig()).exceptionOrNull()
+        assertTrue(err200 is WebRtcSignalingError)
+        assertFalse(err200!!.message.orEmpty().contains(secretKey))
+
+        // HTTP 500 plain-text body fails honestly with status 500 and redacts both secrets.
+        mode = "http_500_text"
+        val err500 = client.exchangeSdpOffer(baseUrl, secretKey, "int-1", secretToken, "v=0\r\no=offer").exceptionOrNull() as WebRtcSignalingError
+        assertEquals(500, err500.statusCode)
+        assertFalse(err500.message.contains(secretKey))
+        assertFalse(err500.message.contains(secretToken))
+        assertTrue(err500.message.contains("***"))
+
+        // Network IOException redacts both secrets and leaves statusCode null.
+        mode = "io_error"
+        val errIo = client.exchangeSdpOffer(baseUrl, secretKey, "int-1", secretToken, "v=0\r\no=offer").exceptionOrNull() as WebRtcSignalingError
+        assertNull(errIo.statusCode)
+        assertFalse(errIo.message.contains(secretKey))
+        assertFalse(errIo.message.contains(secretToken))
+        assertTrue(errIo.message.contains("***"))
+    }
+
+    @Test
+    fun `webrtc client guards null context blank apiKey disconnected sends and invalid frame bounds honestly`() {
+        val signaling = GeminiLiveWebRtcSignalingClient(OkHttpClient())
+        var failedMsg: String? = null
+        val nullCtxClient = GeminiLiveWebRtcClient(context = null, signalingClient = signaling)
+        nullCtxClient.connect(
+            geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            apiKey = "AIzaAny",
+            config = LiveSessionConfig(),
+            callbacks = object : GeminiLiveCallbacks {
+                override fun onSocketOpened() {}
+                override fun onSetupComplete() {}
+                override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {}
+                override fun onTextPart(text: String) {}
+                override fun onInputTranscription(text: String, finished: Boolean) {}
+                override fun onOutputTranscription(text: String, finished: Boolean) {}
+                override fun onToolCalls(calls: List<LiveToolCall>) {}
+                override fun onToolCallsCancelled(ids: List<String>) {}
+                override fun onInterrupted() {}
+                override fun onTurnComplete() {}
+                override fun onGoAway(timeLeft: String?) {}
+                override fun onClosed(code: Int, reason: String) {}
+                override fun onFailure(message: String, statusCode: Int?) { failedMsg = message }
+            },
+        )
+        assertTrue(failedMsg.orEmpty().contains("Konteks Android"))
+        assertFalse(nullCtxClient.isConnected)
+        assertFalse(nullCtxClient.supportsTextInput)
+        assertTrue(nullCtxClient.ownsAudioPipeline)
+        assertTrue(nullCtxClient.supportsRawVideoTrack)
+        assertFalse(nullCtxClient.sendAudioChunk(ByteArray(160)))
+        assertFalse(nullCtxClient.sendTextMessage("halo"))
+        assertFalse(nullCtxClient.sendScreenFrameJpeg(byteArrayOf(1, 2, 3)))
+        assertFalse(nullCtxClient.sendScreenFrameArgb(IntArray(4), 0, 2, 1L))
+        assertFalse(nullCtxClient.sendScreenFrameArgb(IntArray(2), 2, 2, 1L))
+        assertFalse(nullCtxClient.sendToolResponse("id1", "open_app", JSONObject().put("ok", true)))
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        var blankKeyMsg: String? = null
+        val realCtxClient = GeminiLiveWebRtcClient(context = app, signalingClient = signaling)
+        realCtxClient.connect(
+            geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            apiKey = "   ",
+            config = LiveSessionConfig(),
+            callbacks = object : GeminiLiveCallbacks {
+                override fun onSocketOpened() {}
+                override fun onSetupComplete() {}
+                override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {}
+                override fun onTextPart(text: String) {}
+                override fun onInputTranscription(text: String, finished: Boolean) {}
+                override fun onOutputTranscription(text: String, finished: Boolean) {}
+                override fun onToolCalls(calls: List<LiveToolCall>) {}
+                override fun onToolCallsCancelled(ids: List<String>) {}
+                override fun onInterrupted() {}
+                override fun onTurnComplete() {}
+                override fun onGoAway(timeLeft: String?) {}
+                override fun onClosed(code: Int, reason: String) {}
+                override fun onFailure(message: String, statusCode: Int?) { blankKeyMsg = message }
+            },
+        )
+        assertTrue(blankKeyMsg.orEmpty().contains("API Key"))
+        realCtxClient.disconnect()
+    }
+
+    @Test
+    fun `coordinator WebRTC handles key-pool failover before setup disabled tool calls mid-call transport change and system projection stop`() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+        val host = FakeCoordinatorHost(
+            application = app,
+            scope = scope,
+            initialSettings = AppSettings(
+                apiKey = "AIzaKeyOne\nAIzaKeyTwo",
+                liveModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                liveTransportMode = LiveTransportMode.WEBRTC,
+                liveAutoOverlay = false,
+                liveDeviceControlEnabled = false,
+            ),
+        )
+        val wsClient = FakeLiveClient()
+        val rtcClient = FakeWebRtcTransport()
+        val audioEngine = FakeLiveAudioEngine()
+        val actionExec = FakeActionExecutor()
+        val coordinator = LiveSessionCoordinator(
+            host = host,
+            keyPoolManager = KeyPoolCooldownManager(SettingsStore(app)),
+            liveClient = wsClient,
+            audioEngine = audioEngine,
+            webRtcClient = rtcClient,
+            overlayController = FakeLiveOverlayController(app, overlayAllowed = false),
+            actionExecutor = actionExec,
+            navigateToHome = {},
+            startServiceVoiceOnly = {},
+            startServiceScreenShare = { _, _, _ -> },
+            stopServiceProjectionOnly = {},
+            stopServiceAll = {},
+        )
+
+        coordinator.startLiveSession()
+        advanceUntilIdle()
+        assertEquals(listOf("AIzaKeyOne"), rtcClient.connectCalls)
+        assertEquals(0, wsClient.connectCalls.size)
+
+        // HTTP 429 BEFORE setup retries key #2 strictly on WebRTC (never falling back to WebSocket).
+        rtcClient.lastCallbacks?.onFailure("Rate limit", statusCode = 429)
+        runCurrent()
+        assertEquals(listOf("AIzaKeyOne", "AIzaKeyTwo"), rtcClient.connectCalls)
+        assertEquals(0, wsClient.connectCalls.size)
+
+        rtcClient.markConnectedAndSetupComplete()
+        runCurrent()
+        assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
+        assertEquals(false, rtcClient.videoEnabled)
+
+        // onInterrupted / onAudioChunk must NOT touch local AudioEngine on WebRTC.
+        rtcClient.lastCallbacks?.onAudioChunk(ByteArray(320), 24_000)
+        rtcClient.lastCallbacks?.onInterrupted()
+        assertEquals(0, audioEngine.interruptCount)
+        assertEquals(1, coordinator.uiState.value.audioChunksReceived)
+
+        // Tool call while deviceControlEnabled = false replies ok=false over WebRTC without executing action.
+        rtcClient.lastCallbacks?.onToolCalls(listOf(LiveToolCall("tc-off", "tap_screen", """{"x":10,"y":10}""")))
+        awaitCondition { rtcClient.toolResponses.isNotEmpty() }
+        assertFalse(rtcClient.toolResponses.first().third.getBoolean("ok"))
+        assertTrue(actionExec.calls.isEmpty())
+
+        // Mid-call transport selection persists setting for next session WITHOUT mutating active WebRTC session.
+        coordinator.selectTransportMode(LiveTransportMode.WEBSOCKET)
+        assertEquals(LiveTransportMode.WEBSOCKET, host.settingsFlow.value.liveTransportMode)
+        assertEquals(LiveTransportMode.WEBRTC, coordinator.uiState.value.activeTransportMode)
+        assertNotNull(LiveScreenShareBridge.onFrameArgb)
+
+        // Late screen-share consent while LIVE enables video track without dropping WebRTC.
+        coordinator.startLiveSession(projectionResult = android.app.Activity.RESULT_OK to Intent())
+        assertEquals(true, rtcClient.videoEnabled)
+        assertEquals(2, rtcClient.connectCalls.size)
+
+        // System revoking projection disables WebRTC video track while keeping voice LIVE.
+        LiveScreenShareBridge.onProjectionStoppedBySystem?.invoke()
+        assertEquals(false, rtcClient.videoEnabled)
+        assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
+
+        // Failure AFTER setup does NOT retry another API key even with 429 status.
+        rtcClient.lastCallbacks?.onFailure("Quota exhausted", statusCode = 429)
+        runCurrent()
+        assertEquals(LiveConnectionState.ERROR, coordinator.uiState.value.connectionState)
+        assertEquals(2, rtcClient.connectCalls.size)
+        assertNull(LiveScreenShareBridge.onFrameArgb)
+
+        coordinator.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun `rowStride padded RGBA Image extraction feeds WebRTC I420 conversion accurately`() {
+        val width = 2
+        val height = 2
+        val pixelStride = 4
+        val rowPaddingBytes = 8 // 2 unused padding pixels per row
+        val rowStride = width * pixelStride + rowPaddingBytes
+        val buf = java.nio.ByteBuffer.allocateDirect(rowStride * height)
+
+        // Row 0: Red (255,0,0,255), Green (0,255,0,255) + 8 garbage padding bytes
+        buf.put(byteArrayOf(0xFF.toByte(), 0x00, 0x00, 0xFF.toByte()))
+        buf.put(byteArrayOf(0x00, 0xFF.toByte(), 0x00, 0xFF.toByte()))
+        buf.put(byteArrayOf(0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x00))
+        // Row 1: Blue (0,0,255,255), White (255,255,255,255) + 8 garbage padding bytes
+        buf.put(byteArrayOf(0x00, 0x00, 0xFF.toByte(), 0xFF.toByte()))
+        buf.put(byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))
+        buf.put(byteArrayOf(0x00, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11))
+        buf.rewind()
+
+        val scratch = LiveScreenFrameEncoder.FrameScratch()
+        try {
+            assertNull(LiveScreenFrameEncoder.extractArgbPixelsFromBuffer(buf, 0, height, pixelStride, rowStride, scratch))
+            assertNull(LiveScreenFrameEncoder.extractArgbPixelsFromBuffer(buf, width, height, pixelStride, 0, scratch))
+
+            val extracted = LiveScreenFrameEncoder.extractArgbPixelsFromBuffer(
+                buffer = buf,
+                width = width,
+                height = height,
+                pixelStride = pixelStride,
+                rowStride = rowStride,
+                scratch = scratch,
+            )
+            assertNotNull(extracted)
+            assertEquals(width, extracted!!.width)
+            assertEquals(height, extracted.height)
+            assertEquals(0xFFFF0000.toInt(), extracted.pixels[0]) // Red
+            assertEquals(0xFF00FF00.toInt(), extracted.pixels[1]) // Green
+            assertEquals(0xFF0000FF.toInt(), extracted.pixels[2]) // Blue
+            assertEquals(0xFFFFFFFF.toInt(), extracted.pixels[3]) // White
+
+            val yBuf = java.nio.ByteBuffer.allocate(4)
+            val uBuf = java.nio.ByteBuffer.allocate(1)
+            val vBuf = java.nio.ByteBuffer.allocate(1)
+            GeminiLiveWebRtcProtocol.fillI420Planes(
+                argbPixels = extracted.pixels,
+                width = extracted.width,
+                height = extracted.height,
+                yPlane = yBuf,
+                yStride = 2,
+                uPlane = uBuf,
+                uStride = 1,
+                vPlane = vBuf,
+                vStride = 1,
+            )
+            // BT.601 integer Y values: Red=82, Green=144, Blue=41, White=235
+            assertEquals(82, yBuf.get(0).toInt() and 0xFF)
+            assertEquals(144, yBuf.get(1).toInt() and 0xFF)
+            assertEquals(41, yBuf.get(2).toInt() and 0xFF)
+            assertEquals(235, yBuf.get(3).toInt() and 0xFF)
+        } finally {
+            scratch.release()
+        }
+    }
+
+    @Test
+    fun `odd-dimension padded I420 fill preserves stride padding and LiveSessionUiState matrix gates text input`() {
+        val red = 0xFFFF0000.toInt()
+        val blue = 0xFF0000FF.toInt()
+        val argb = IntArray(3 * 3) { idx -> if (idx % 2 == 0) red else blue }
+        val yStride = 6
+        val uStride = 4
+        val vStride = 4
+        val yBuf = java.nio.ByteBuffer.allocate(yStride * 3).apply {
+            for (i in 0 until capacity()) put(i, 0x55.toByte())
+        }
+        val uBuf = java.nio.ByteBuffer.allocate(uStride * 2).apply {
+            for (i in 0 until capacity()) put(i, 0x55.toByte())
+        }
+        val vBuf = java.nio.ByteBuffer.allocate(vStride * 2).apply {
+            for (i in 0 until capacity()) put(i, 0x55.toByte())
+        }
+
+        GeminiLiveWebRtcProtocol.fillI420Planes(
+            argbPixels = argb,
+            width = 3,
+            height = 3,
+            yPlane = yBuf,
+            yStride = yStride,
+            uPlane = uBuf,
+            uStride = uStride,
+            vPlane = vBuf,
+            vStride = vStride,
+        )
+
+        // Pixel (0,0) Red Y=82; padding bytes beyond width=3 remain untouched (0x55).
+        assertEquals(82, yBuf.get(0).toInt() and 0xFF)
+        assertEquals(0x55, yBuf.get(3).toInt() and 0xFF)
+        assertEquals(0x55, yBuf.get(yStride + 4).toInt() and 0xFF)
+        // Subsampled chroma padding bytes beyond uvWidth=2 remain untouched (0x55).
+        assertEquals(0x55, uBuf.get(2).toInt() and 0xFF)
+        assertEquals(0x55, vBuf.get(vStride + 3).toInt() and 0xFF)
+
+        // Full (transport x model) supportsTextInput matrix.
+        assertFalse(
+            com.adamstudio.workspace.data.model.LiveSessionUiState(
+                activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                activeTransportMode = LiveTransportMode.WEBRTC,
+            ).supportsTextInput,
+        )
+        assertFalse(
+            com.adamstudio.workspace.data.model.LiveSessionUiState(
+                activeModelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                activeTransportMode = LiveTransportMode.WEBRTC,
+            ).supportsTextInput,
+        )
+        assertTrue(
+            com.adamstudio.workspace.data.model.LiveSessionUiState(
+                activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                activeTransportMode = LiveTransportMode.WEBSOCKET,
+            ).supportsTextInput,
+        )
+        assertFalse(
+            com.adamstudio.workspace.data.model.LiveSessionUiState(
+                activeModelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                activeTransportMode = LiveTransportMode.WEBSOCKET,
+            ).supportsTextInput,
+        )
+    }
+
+    @Test
+    fun `coordinator handles clean vs unexpected WebRTC close and persists transport preference through SettingsStore`() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = SettingsStore(app)
+        val original = runBlocking(Dispatchers.IO) { store.settingsFlow.first() }
+        try {
+            runBlocking(Dispatchers.IO) {
+                store.saveSettings(original.copy(liveTransportMode = LiveTransportMode.WEBSOCKET))
+                assertEquals(LiveTransportMode.WEBSOCKET, store.settingsFlow.first().liveTransportMode)
+                store.saveSettings(original.copy(liveTransportMode = LiveTransportMode.WEBRTC))
+                assertEquals(LiveTransportMode.WEBRTC, store.settingsFlow.first().liveTransportMode)
+            }
+
+            val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+            val host = FakeCoordinatorHost(
+                application = app,
+                scope = scope,
+                initialSettings = AppSettings(
+                    apiKey = "AIzaCloseTestKey",
+                    liveModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                    liveTransportMode = LiveTransportMode.WEBRTC,
+                    liveAutoOverlay = false,
+                ),
+            )
+            val wsClient = FakeLiveClient()
+            val rtcClient = FakeWebRtcTransport()
+            val coordinator = LiveSessionCoordinator(
+                host = host,
+                keyPoolManager = KeyPoolCooldownManager(store),
+                liveClient = wsClient,
+                audioEngine = FakeLiveAudioEngine(),
+                webRtcClient = rtcClient,
+                overlayController = FakeLiveOverlayController(app, overlayAllowed = false),
+                actionExecutor = FakeActionExecutor(),
+                navigateToHome = {},
+                startServiceVoiceOnly = {},
+                startServiceScreenShare = { _, _, _ -> },
+                stopServiceProjectionOnly = {},
+                stopServiceAll = {},
+            )
+
+            // 1. Clean remote close (code 1000) after setup returns cleanly to IDLE without error.
+            coordinator.startLiveSession()
+            advanceUntilIdle()
+            rtcClient.markConnectedAndSetupComplete()
+            runCurrent()
+            assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
+
+            rtcClient.lastCallbacks?.onClosed(1000, "events_channel_closed")
+            runCurrent()
+            assertEquals(LiveConnectionState.IDLE, coordinator.uiState.value.connectionState)
+            assertNull(coordinator.uiState.value.errorMessage)
+
+            // 2. Unexpected remote close (1011) surfaces ERROR state cleanly.
+            coordinator.startLiveSession()
+            advanceUntilIdle()
+            rtcClient.markConnectedAndSetupComplete()
+            runCurrent()
+            rtcClient.lastCallbacks?.onClosed(1011, "ice_disconnected")
+            runCurrent()
+            assertEquals(LiveConnectionState.ERROR, coordinator.uiState.value.connectionState)
+            assertTrue(coordinator.uiState.value.errorMessage.orEmpty().contains("ice_disconnected"))
+
+            coordinator.release()
+            scope.cancel()
+        } finally {
+            runBlocking(Dispatchers.IO) { store.saveSettings(original) }
+        }
+    }
+
     private fun awaitCondition(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -1549,6 +2687,7 @@ class GeminiLiveScreenShareTest {
         val sentTexts = mutableListOf<String>()
         val toolResponses = mutableListOf<Triple<String, String, JSONObject>>()
         var lastCallbacks: GeminiLiveCallbacks? = null
+        var acceptScreenFrames: Boolean = true
         private var connected = false
 
         override val isConnected: Boolean
@@ -1571,7 +2710,7 @@ class GeminiLiveScreenShareTest {
         }
 
         override fun sendAudioChunk(pcm16kBytes: ByteArray): Boolean = connected
-        override fun sendScreenFrameJpeg(jpegBytes: ByteArray): Boolean = connected
+        override fun sendScreenFrameJpeg(jpegBytes: ByteArray): Boolean = connected && acceptScreenFrames
         override fun sendTextMessage(text: String): Boolean {
             if (!connected) return false
             sentTexts.add(text)
@@ -1589,8 +2728,56 @@ class GeminiLiveScreenShareTest {
         }
     }
 
+    private class FakeWebRtcTransport : LiveSessionTransport {
+        val connectCalls = mutableListOf<String>()
+        val toolResponses = mutableListOf<Triple<String, String, JSONObject>>()
+        var lastCallbacks: GeminiLiveCallbacks? = null
+        var acceptArgbFrames: Boolean = true
+        var muted: Boolean = false
+        var videoEnabled: Boolean = false
+        private var connected = false
+
+        override val isConnected: Boolean get() = connected
+        override val supportsTextInput: Boolean = false
+        override val ownsAudioPipeline: Boolean = true
+        override val supportsRawVideoTrack: Boolean = true
+
+        override fun connect(
+            geminiBaseUrl: String,
+            apiKey: String,
+            config: LiveSessionConfig,
+            callbacks: GeminiLiveCallbacks,
+        ) {
+            connectCalls.add(apiKey)
+            lastCallbacks = callbacks
+            connected = false
+        }
+
+        fun markConnectedAndSetupComplete() {
+            connected = true
+            lastCallbacks?.onSetupComplete()
+        }
+
+        override fun sendAudioChunk(pcm16kBytes: ByteArray): Boolean = connected
+        override fun sendScreenFrameJpeg(jpegBytes: ByteArray): Boolean = false
+        override fun sendScreenFrameArgb(argbPixels: IntArray, width: Int, height: Int, timestampNs: Long): Boolean =
+            connected && acceptArgbFrames
+        override fun sendTextMessage(text: String): Boolean = false
+        override fun sendToolResponse(id: String, name: String, responseObj: JSONObject): Boolean {
+            if (!connected) return false
+            toolResponses.add(Triple(id, name, responseObj))
+            return true
+        }
+        override fun setMicMuted(muted: Boolean) { this.muted = muted }
+        override fun setVideoTrackEnabled(enabled: Boolean) { this.videoEnabled = enabled }
+        override fun currentRouteLabel(): String = "Speaker"
+        override fun disconnect() { connected = false }
+    }
+
     private class FakeLiveAudioEngine : LiveDuplexAudioEngine() {
+        var startCount = 0
         var muted = false
+        var silenceWhenMutedEnabled = false
         var interruptCount = 0
         private var micCallback: ((ByteArray) -> Unit)? = null
 
@@ -1599,6 +2786,7 @@ class GeminiLiveScreenShareTest {
             onError: (String) -> Unit,
             onSpeakingChanged: (Boolean) -> Unit,
         ): Boolean {
+            startCount += 1
             micCallback = onMicChunk
             return true
         }
@@ -1609,6 +2797,10 @@ class GeminiLiveScreenShareTest {
 
         override fun setMicMuted(muted: Boolean) {
             this.muted = muted
+        }
+
+        override fun setSendSilenceWhenMuted(enabled: Boolean) {
+            this.silenceWhenMutedEnabled = enabled
         }
 
         override fun enqueueOutputPcm(pcmBytes: ByteArray, sampleRateHz: Int) {}

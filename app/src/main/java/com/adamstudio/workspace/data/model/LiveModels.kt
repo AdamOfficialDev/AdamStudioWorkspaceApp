@@ -11,6 +11,24 @@ enum class LiveConnectionState {
     ERROR,
 }
 
+enum class LiveProtocolMode {
+    BIDI_GENERATE_CONTENT,
+    LIVE_INTERACTIONS,
+}
+
+@Serializable
+enum class LiveTransportMode {
+    WEBSOCKET,
+    WEBRTC,
+}
+
+data class LiveTransportPreset(
+    val mode: LiveTransportMode,
+    val name: String,
+    val description: String,
+    val badge: String,
+)
+
 data class LiveModelPreset(
     val id: String,
     val name: String,
@@ -22,9 +40,11 @@ object LiveModelCatalog {
     const val DEFAULT_LIVE_MODEL_ID = "gemini-live-1"
     const val DUPLEX_LIVE_MODEL_ID = "gemini-live-duplex-1"
     const val DEFAULT_VOICE_NAME = "Zephyr"
-    const val DEFAULT_FPS = 1
-    const val DEFAULT_JPEG_QUALITY = 65
-    const val DEFAULT_MAX_FRAME_EDGE_PX = 1024
+    const val DEFAULT_FPS = 2
+    const val DEFAULT_JPEG_QUALITY = 60
+    const val DEFAULT_MAX_FRAME_EDGE_PX = 768
+    const val DEFAULT_MIN_CHANGE_INTERVAL_MS = 450L
+    const val DEFAULT_KEEPALIVE_INTERVAL_MS = 2_000L
 
     const val DEFAULT_SYSTEM_INSTRUCTION = LivePromptCatalog.DEFAULT_SYSTEM_INSTRUCTION
 
@@ -32,14 +52,29 @@ object LiveModelCatalog {
         LiveModelPreset(
             id = DEFAULT_LIVE_MODEL_ID,
             name = "Gemini Live 1",
-            description = "Model Live stabil (GA) untuk percakapan suara dua arah & pembacaan layar real-time.",
+            description = "Model Live stabil untuk suara dua arah, layar real-time, & teks cepat (mode WebSocket).",
             badge = "DEFAULT",
         ),
         LiveModelPreset(
             id = DUPLEX_LIVE_MODEL_ID,
             name = "Gemini Live Duplex 1",
-            description = "Full-duplex audio-visual (beta): mendengar, melihat layar, & merespons lebih natural saat disela.",
+            description = "Full-duplex audio-visual (Live Interactions API): mendengar & melihat layar terus-menerus tanpa input teks terpisah.",
             badge = "BETA",
+        ),
+    )
+
+    val PRESET_TRANSPORTS: List<LiveTransportPreset> = listOf(
+        LiveTransportPreset(
+            mode = LiveTransportMode.WEBRTC,
+            name = "WebRTC (UDP)",
+            description = "Latensi terendah untuk HP: audio & layar mengalir via RTP/UDP dengan AEC bawaan & event di DataChannel.",
+            badge = "LOW LATENCY",
+        ),
+        LiveTransportPreset(
+            mode = LiveTransportMode.WEBSOCKET,
+            name = "WebSocket (TCP)",
+            description = "Fallback stabil jika jaringan/firewall memblokir UDP. Mendukung teks terpisah pada Gemini Live 1.",
+            badge = "STABLE",
         ),
     )
 
@@ -63,6 +98,18 @@ object LiveModelCatalog {
         val cleaned = raw?.trim().orEmpty()
         return cleaned.ifBlank { DEFAULT_VOICE_NAME }
     }
+
+    fun protocolForModel(modelId: String?): LiveProtocolMode {
+        val normalized = normalizeLiveModelId(modelId)
+        return if (normalized.equals(DUPLEX_LIVE_MODEL_ID, ignoreCase = true)) {
+            LiveProtocolMode.LIVE_INTERACTIONS
+        } else {
+            LiveProtocolMode.BIDI_GENERATE_CONTENT
+        }
+    }
+
+    fun supportsTextInput(modelId: String?): Boolean =
+        protocolForModel(modelId) == LiveProtocolMode.BIDI_GENERATE_CONTENT
 }
 
 @Serializable
@@ -90,6 +137,7 @@ data class LiveSessionUiState(
     val isMicMuted: Boolean = false,
     val isModelSpeaking: Boolean = false,
     val activeModelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+    val activeTransportMode: LiveTransportMode = LiveTransportMode.WEBRTC,
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
     val framesSent: Int = 0,
     val audioChunksSent: Int = 0,
@@ -109,4 +157,8 @@ data class LiveSessionUiState(
     val statusMessage: String = "Siap memulai sesi Gemini Live",
     val errorMessage: String? = null,
     val transcripts: List<LiveTranscriptEntry> = emptyList(),
-)
+) {
+    val supportsTextInput: Boolean
+        get() = activeTransportMode == LiveTransportMode.WEBSOCKET &&
+            LiveModelCatalog.supportsTextInput(activeModelId)
+}

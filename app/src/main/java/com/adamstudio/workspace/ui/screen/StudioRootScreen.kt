@@ -784,6 +784,7 @@ internal fun AdamStudioRootScreen(
                     onToggleMute = viewModel::toggleLiveMicMute,
                     onSendText = viewModel::sendLiveText,
                     onSelectModel = viewModel::selectLiveModel,
+                    onSelectTransportMode = viewModel::selectLiveTransportMode,
                     onSelectVoice = viewModel::selectLiveVoice,
                     onClearTranscripts = viewModel::clearLiveTranscripts,
                     onOpenSettings = {
