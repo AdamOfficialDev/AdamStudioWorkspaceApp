@@ -2,6 +2,7 @@ package com.adamstudio.workspace.di
 
 import android.app.Application
 import com.adamstudio.workspace.audio.AndroidSpeechHelper
+import com.adamstudio.workspace.audio.LiveDuplexAudioEngine
 import com.adamstudio.workspace.audio.StudioTtsController
 import com.adamstudio.workspace.audio.WavAudioRecorder
 import com.adamstudio.workspace.data.local.McpConnectorStore
@@ -10,9 +11,12 @@ import com.adamstudio.workspace.data.local.StudioDatabase
 import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GeminiEngine
+import com.adamstudio.workspace.data.remote.GeminiLiveClient
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.McpStreamableHttpClient
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
  * Lightweight manual dependency-injection container for Adam Studio.
@@ -60,11 +64,32 @@ class AppContainer(val application: Application) {
         GeminiEngine(keyPoolManager, gitHubClient, daytonaClient, mcpClient = mcpClient)
     }
 
+    val liveOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket stays open indefinitely
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    val geminiLiveClient: GeminiLiveClient by lazy {
+        GeminiLiveClient(liveOkHttpClient)
+    }
+
     fun createWavRecorder(): WavAudioRecorder = WavAudioRecorder()
 
     fun createSpeechHelper(): AndroidSpeechHelper = AndroidSpeechHelper(application)
 
     fun createTtsController(): StudioTtsController = StudioTtsController(application)
+
+    fun createLiveAudioEngine(): LiveDuplexAudioEngine = LiveDuplexAudioEngine(application)
+
+    fun createLiveOverlayController(): com.adamstudio.workspace.service.LiveOverlayController =
+        com.adamstudio.workspace.service.LiveOverlayController(application)
+
+    fun createLiveActionExecutor(): com.adamstudio.workspace.service.LiveDeviceActionExecutor =
+        com.adamstudio.workspace.service.LiveDeviceActionExecutor(application)
 
     companion object {
         @Volatile

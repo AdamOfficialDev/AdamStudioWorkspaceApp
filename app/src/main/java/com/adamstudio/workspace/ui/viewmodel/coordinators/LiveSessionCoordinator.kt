@@ -1,0 +1,903 @@
+package com.adamstudio.workspace.ui.viewmodel.coordinators
+
+import android.app.Activity
+import android.content.Intent
+import com.adamstudio.workspace.audio.LiveDuplexAudioEngine
+import com.adamstudio.workspace.data.model.LiveConnectionState
+import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveSessionConfig
+import com.adamstudio.workspace.data.model.LiveSessionUiState
+import com.adamstudio.workspace.data.model.LiveTranscriptEntry
+import com.adamstudio.workspace.data.remote.CandidateKey
+import com.adamstudio.workspace.data.remote.GeminiLiveCallbacks
+import com.adamstudio.workspace.data.remote.GeminiLiveClient
+import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.LiveToolCall
+import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.service.AccessibilityBridgeStatus
+import com.adamstudio.workspace.service.LiveDeviceActionExecutor
+import com.adamstudio.workspace.service.LiveDeviceControlBridge
+import com.adamstudio.workspace.service.LiveOverlayController
+import com.adamstudio.workspace.service.LiveScreenShareBridge
+import com.adamstudio.workspace.service.LiveScreenShareService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/**
+ * Coordinates Gemini Live real-time audio + MediaProjection screen-sharing sessions.
+ * Handles key-pool failover before setup completes, barge-in audio interruption,
+ * incremental transcript merging, and clean teardown of stale session flags.
+ */
+internal class LiveSessionCoordinator(
+    private val host: StudioCoordinatorHost,
+    private val keyPoolManager: KeyPoolCooldownManager,
+    private val liveClient: GeminiLiveClient,
+    private val audioEngine: LiveDuplexAudioEngine,
+    private val overlayController: LiveOverlayController = LiveOverlayController(host.application),
+    private val actionExecutor: LiveDeviceActionExecutor = LiveDeviceActionExecutor(host.application),
+    private val navigateToHome: () -> Unit = {
+        LiveOverlayController.navigateToHome(host.application)
+    },
+    private val startServiceVoiceOnly: (String) -> Unit = { modelId ->
+        LiveScreenShareService.startVoiceOnly(host.application, modelId)
+    },
+    private val startServiceScreenShare: (Int, Intent, LiveSessionConfig) -> Unit = { resultCode, data, cfg ->
+        LiveScreenShareService.startScreenShare(
+            context = host.application,
+            resultCode = resultCode,
+            data = data,
+            modelId = cfg.modelId,
+            fps = cfg.fps,
+            jpegQuality = cfg.jpegQuality,
+            maxEdgePx = cfg.maxFrameEdgePx,
+        )
+    },
+    private val stopServiceProjectionOnly: () -> Unit = {
+        LiveScreenShareService.stopProjectionKeepVoice(host.application)
+    },
+    private val stopServiceAll: () -> Unit = {
+        LiveScreenShareService.stopAll(host.application)
+    },
+) {
+    private val initialAccessibilityStatus = LiveDeviceControlBridge.getAccessibilityStatus(host.application)
+
+    private val _uiState = MutableStateFlow(
+        LiveSessionUiState(
+            activeModelId = LiveModelCatalog.normalizeLiveModelId(host.settings.value.liveModelId),
+            voiceName = LiveModelCatalog.normalizeVoiceName(host.settings.value.liveVoiceName),
+            deviceControlEnabled = host.settings.value.liveDeviceControlEnabled,
+            isAccessibilityActive = initialAccessibilityStatus == AccessibilityBridgeStatus.CONNECTED,
+            isAccessibilitySettingOnButUnbound = initialAccessibilityStatus == AccessibilityBridgeStatus.ENABLED_BUT_DISCONNECTED,
+        ),
+    )
+    val uiState: StateFlow<LiveSessionUiState> = _uiState.asStateFlow()
+
+    private val _sheetOpen = MutableStateFlow(false)
+    val sheetOpen: StateFlow<Boolean> = _sheetOpen.asStateFlow()
+
+    private var timerJob: Job? = null
+    private var autoHomeJob: Job? = null
+    private var bridgeObserverJob: Job? = null
+    private val activeToolJobs = ConcurrentHashMap<String, Job>()
+    private val activeToolCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private var pendingProjection: Pair<Int, Intent>? = null
+    private var candidateKeys: List<CandidateKey> = emptyList()
+    private var candidateIndex = 0
+    private var currentSetupSucceeded = false
+    private var activeSessionConfig: LiveSessionConfig = LiveSessionConfig()
+
+    // Track in-progress transcript bubble IDs so incremental deltas merge cleanly.
+    private var activeUserTranscriptId: String? = null
+    private var activeAssistantTranscriptId: String? = null
+    private var usedOutputTranscriptionInTurn = false
+
+    init {
+        attachBridgeHooks()
+        attachOverlayHooks()
+        observeSettingsAndBridge()
+    }
+
+    private fun observeSettingsAndBridge() {
+        bridgeObserverJob = host.scope.launch {
+            launch {
+                host.settings.collect { cfg ->
+                    val state = _uiState.value.connectionState
+                    if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
+                        _uiState.update {
+                            it.copy(
+                                activeModelId = LiveModelCatalog.normalizeLiveModelId(cfg.liveModelId),
+                                voiceName = LiveModelCatalog.normalizeVoiceName(cfg.liveVoiceName),
+                                deviceControlEnabled = cfg.liveDeviceControlEnabled,
+                            )
+                        }
+                    }
+                }
+            }
+            launch {
+                LiveDeviceControlBridge.isConnected.collect {
+                    syncAccessibilityStatus()
+                }
+            }
+            launch {
+                LiveScreenShareBridge.isScreenSharing.collect { sharing ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            isScreenSharing = sharing,
+                            screenResolutionLabel = if (sharing) LiveScreenShareBridge.resolutionLabel.value else "",
+                        )
+                    }
+                }
+            }
+            launch {
+                LiveScreenShareBridge.resolutionLabel.collect { label ->
+                    if (_uiState.value.isScreenSharing) {
+                        _uiState.update { it.copy(screenResolutionLabel = label) }
+                    }
+                }
+            }
+            launch {
+                _uiState.collect { state ->
+                    if (state.isOverlayVisible && state.connectionState != LiveConnectionState.IDLE) {
+                        overlayController.showOrUpdate(state)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun attachOverlayHooks() {
+        overlayController.onToggleMute = { toggleMicMute() }
+        overlayController.onOpenApp = { openSheet() }
+        overlayController.onStopSession = { stopLiveSession() }
+    }
+
+    private fun attachBridgeHooks() {
+        LiveScreenShareBridge.onFrameEncoded = { jpegBytes ->
+            val sent = liveClient.sendScreenFrameJpeg(jpegBytes)
+            if (sent) {
+                _uiState.update {
+                    it.copy(
+                        framesSent = it.framesSent + 1,
+                        lastFrameTimestampMs = System.currentTimeMillis(),
+                    )
+                }
+            }
+        }
+        LiveScreenShareBridge.onProjectionStoppedBySystem = {
+            _uiState.update {
+                it.copy(
+                    isScreenSharing = false,
+                    screenResolutionLabel = "",
+                    statusMessage = if (it.connectionState == LiveConnectionState.LIVE) {
+                        "Berbagi layar berhenti · sesi suara tetap aktif"
+                    } else {
+                        it.statusMessage
+                    },
+                )
+            }
+            appendSystemTranscript("Berbagi layar dihentikan oleh sistem.")
+        }
+        LiveScreenShareBridge.onStopRequestedFromNotification = {
+            stopLiveSession()
+        }
+        LiveScreenShareBridge.onCaptureError = { msg ->
+            _uiState.update { it.copy(isScreenSharing = false, screenResolutionLabel = "") }
+            appendSystemTranscript(msg)
+            host.showToast(msg)
+        }
+    }
+
+    fun openSheet() {
+        _sheetOpen.value = true
+    }
+
+    fun closeSheet() {
+        _sheetOpen.value = false
+    }
+
+    fun selectLiveModel(modelId: String) {
+        val clean = LiveModelCatalog.normalizeLiveModelId(modelId)
+        val curSettings = host.settings.value
+        if (clean != curSettings.liveModelId) {
+            host.updateSettings(curSettings.copy(liveModelId = clean))
+        }
+        _uiState.update { it.copy(activeModelId = clean) }
+        host.showToast("Model Live diatur ke $clean")
+    }
+
+    fun selectLiveVoice(voiceName: String) {
+        val clean = LiveModelCatalog.normalizeVoiceName(voiceName)
+        val curSettings = host.settings.value
+        if (clean != curSettings.liveVoiceName) {
+            host.updateSettings(curSettings.copy(liveVoiceName = clean))
+        }
+        _uiState.update { it.copy(voiceName = clean) }
+    }
+
+    fun setAutoOverlayEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveAutoOverlay != enabled) {
+            host.updateSettings(curSettings.copy(liveAutoOverlay = enabled))
+        }
+    }
+
+    fun setDeviceControlEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveDeviceControlEnabled != enabled) {
+            host.updateSettings(curSettings.copy(liveDeviceControlEnabled = enabled))
+        }
+        _uiState.update { it.copy(deviceControlEnabled = enabled) }
+    }
+
+    private fun syncAccessibilityStatus(): AccessibilityBridgeStatus {
+        val status = LiveDeviceControlBridge.getAccessibilityStatus(host.application)
+        _uiState.update {
+            it.copy(
+                isAccessibilityActive = status == AccessibilityBridgeStatus.CONNECTED,
+                isAccessibilitySettingOnButUnbound = status == AccessibilityBridgeStatus.ENABLED_BUT_DISCONNECTED,
+            )
+        }
+        return status
+    }
+
+    fun refreshAccessibilityStatus(): Boolean {
+        return syncAccessibilityStatus() == AccessibilityBridgeStatus.CONNECTED
+    }
+
+    fun canDrawOverlay(): Boolean = overlayController.canDrawOverlays()
+
+    fun enterOverlayHomeMode(delayMs: Long = 0L) {
+        val curState = _uiState.value
+        if (curState.connectionState != LiveConnectionState.LIVE &&
+            curState.connectionState != LiveConnectionState.CONNECTING
+        ) {
+            return
+        }
+        val canShow = overlayController.canDrawOverlays()
+        if (canShow) {
+            _uiState.update { it.copy(isOverlayVisible = true) }
+            overlayController.showOrUpdate(_uiState.value)
+        }
+        _sheetOpen.value = false
+        autoHomeJob?.cancel()
+        if (delayMs <= 0L) {
+            navigateToHome()
+        } else {
+            autoHomeJob = host.scope.launch {
+                delay(delayMs)
+                if (_uiState.value.connectionState == LiveConnectionState.LIVE) {
+                    navigateToHome()
+                }
+            }
+        }
+    }
+
+    fun clearTranscripts() {
+        activeUserTranscriptId = null
+        activeAssistantTranscriptId = null
+        usedOutputTranscriptionInTurn = false
+        _uiState.update { it.copy(transcripts = emptyList()) }
+    }
+
+    fun toggleMicMute() {
+        val nextMuted = !_uiState.value.isMicMuted
+        audioEngine.setMicMuted(nextMuted)
+        _uiState.update {
+            it.copy(
+                isMicMuted = nextMuted,
+                statusMessage = when {
+                    it.connectionState != LiveConnectionState.LIVE -> it.statusMessage
+                    nextMuted -> "Mikrofon dibisukan · layar tetap dibaca"
+                    else -> if (it.isScreenSharing) "LIVE · Suara & layar aktif" else "LIVE · Mendengarkan suara"
+                },
+            )
+        }
+    }
+
+    fun startLiveSession(projectionResult: Pair<Int, Intent>? = null) {
+        if (projectionResult != null) {
+            pendingProjection = projectionResult
+        }
+
+        // If already live and user just granted screen share, start projection immediately without dropping socket.
+        if (_uiState.value.connectionState == LiveConnectionState.LIVE && liveClient.isConnected) {
+            val proj = pendingProjection
+            if (proj != null) {
+                pendingProjection = null
+                startServiceScreenShare(proj.first, proj.second, activeSessionConfig)
+                _uiState.update {
+                    it.copy(
+                        isScreenSharing = true,
+                        statusMessage = "LIVE · Suara & layar aktif",
+                        errorMessage = null,
+                    )
+                }
+                appendSystemTranscript("Berbagi layar dimulai — Gemini Live sekarang melihat layar kamu.")
+                if (host.settings.value.liveAutoOverlay) {
+                    enterOverlayHomeMode(delayMs = 250L)
+                }
+            }
+            return
+        }
+
+        val settings = host.settings.value
+        val modelId = LiveModelCatalog.normalizeLiveModelId(settings.liveModelId)
+        val voiceName = LiveModelCatalog.normalizeVoiceName(settings.liveVoiceName)
+        val keys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
+        if (keys.isEmpty()) {
+            val msg = "Tambahkan Gemini API Key di Pengaturan terlebih dahulu."
+            _uiState.update {
+                it.copy(
+                    connectionState = LiveConnectionState.ERROR,
+                    activeModelId = modelId,
+                    voiceName = voiceName,
+                    statusMessage = "API Key belum diisi",
+                    errorMessage = msg,
+                )
+            }
+            host.showToast(msg)
+            return
+        }
+
+        // Reset stale flags cleanly before initiating a new session.
+        resetRunCountersOnly()
+        activeUserTranscriptId = null
+        activeAssistantTranscriptId = null
+        usedOutputTranscriptionInTurn = false
+        currentSetupSucceeded = false
+        host.cancelRecording()
+
+        activeSessionConfig = LiveSessionConfig(
+            modelId = modelId,
+            voiceName = voiceName,
+            enableDeviceControl = settings.liveDeviceControlEnabled,
+        )
+
+        _uiState.update {
+            it.copy(
+                connectionState = LiveConnectionState.CONNECTING,
+                activeModelId = modelId,
+                voiceName = voiceName,
+                deviceControlEnabled = settings.liveDeviceControlEnabled,
+                isAccessibilityActive = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.CONNECTED,
+                isAccessibilitySettingOnButUnbound = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.ENABLED_BUT_DISCONNECTED,
+                isMicMuted = false,
+                isModelSpeaking = false,
+                errorMessage = null,
+                statusMessage = "Menghubungkan ke $modelId…",
+            )
+        }
+
+        host.scope.launch {
+            candidateKeys = keyPoolManager.buildOrderedCandidates(keys, targetModel = modelId)
+            candidateIndex = 0
+            if (candidateKeys.isEmpty()) {
+                failSession("Tidak ada Gemini API Key yang tersedia.")
+                return@launch
+            }
+            connectCurrentCandidate()
+        }
+    }
+
+    fun onMediaProjectionResult(resultCode: Int, data: Intent?) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            host.showToast("Izin berbagi layar dibatalkan")
+            return
+        }
+        startLiveSession(projectionResult = resultCode to data)
+    }
+
+    fun stopScreenSharingOnly() {
+        pendingProjection = null
+        if (!_uiState.value.isScreenSharing) return
+        stopServiceProjectionOnly()
+        _uiState.update {
+            it.copy(
+                isScreenSharing = false,
+                screenResolutionLabel = "",
+                statusMessage = if (it.connectionState == LiveConnectionState.LIVE) {
+                    "LIVE · Berbagi layar dijeda (suara aktif)"
+                } else {
+                    it.statusMessage
+                },
+            )
+        }
+        appendSystemTranscript("Berbagi layar dihentikan.")
+    }
+
+    fun sendLiveText(rawText: String): Boolean {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return false
+        if (_uiState.value.connectionState != LiveConnectionState.LIVE || !liveClient.isConnected) {
+            host.showToast("Mulai sesi Gemini Live terlebih dahulu.")
+            return false
+        }
+        val sent = liveClient.sendTextMessage(clean)
+        if (sent) {
+            activeUserTranscriptId = null
+            activeAssistantTranscriptId = null
+            usedOutputTranscriptionInTurn = false
+            appendNewTranscript(role = "user", text = clean, isFinal = true)
+        } else {
+            host.showToast("Gagal mengirim teks ke sesi Live.")
+        }
+        return sent
+    }
+
+    fun stopLiveSession(preserveErrorMessage: String? = null) {
+        timerJob?.cancel()
+        timerJob = null
+        autoHomeJob?.cancel()
+        autoHomeJob = null
+        cancelAllToolJobs()
+        pendingProjection = null
+        currentSetupSucceeded = false
+        activeUserTranscriptId = null
+        activeAssistantTranscriptId = null
+        usedOutputTranscriptionInTurn = false
+
+        liveClient.disconnect()
+        audioEngine.stop()
+        overlayController.hide()
+        stopServiceAll()
+
+        _uiState.update {
+            it.copy(
+                connectionState = if (preserveErrorMessage != null) LiveConnectionState.ERROR else LiveConnectionState.IDLE,
+                isScreenSharing = false,
+                isMicMuted = false,
+                isModelSpeaking = false,
+                isOverlayVisible = false,
+                screenResolutionLabel = "",
+                audioOutputLabel = "",
+                isExecutingAction = false,
+                foregroundPackage = "",
+                lastDeviceAction = "",
+                errorMessage = preserveErrorMessage,
+                statusMessage = preserveErrorMessage ?: "Sesi Gemini Live selesai",
+            )
+        }
+    }
+
+    fun release() {
+        stopLiveSession()
+        bridgeObserverJob?.cancel()
+        bridgeObserverJob = null
+        overlayController.onToggleMute = null
+        overlayController.onOpenApp = null
+        overlayController.onStopSession = null
+        LiveScreenShareBridge.onFrameEncoded = null
+        LiveScreenShareBridge.onProjectionStoppedBySystem = null
+        LiveScreenShareBridge.onStopRequestedFromNotification = null
+        LiveScreenShareBridge.onCaptureError = null
+    }
+
+    private fun connectCurrentCandidate() {
+        val candidate = candidateKeys.getOrNull(candidateIndex)
+        if (candidate == null) {
+            failSession("Semua Gemini API Key gagal terhubung ke sesi Live.")
+            return
+        }
+        val baseUrl = host.settings.value.geminiBaseUrl
+        val config = activeSessionConfig
+
+        liveClient.connect(
+            geminiBaseUrl = baseUrl,
+            apiKey = candidate.key,
+            config = config,
+            callbacks = object : GeminiLiveCallbacks {
+                override fun onSocketOpened() {
+                    _uiState.update {
+                        it.copy(statusMessage = "Mengirim konfigurasi ${config.modelId}…")
+                    }
+                }
+
+                override fun onSetupComplete() {
+                    currentSetupSucceeded = true
+                    onLiveReady(config)
+                }
+
+                override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {
+                    audioEngine.enqueueOutputPcm(pcmBytes, sampleRateHz)
+                    _uiState.update {
+                        it.copy(audioChunksReceived = it.audioChunksReceived + 1)
+                    }
+                }
+
+                override fun onTextPart(text: String) {
+                    if (!usedOutputTranscriptionInTurn) {
+                        appendAssistantDelta(text, finished = false)
+                    }
+                }
+
+                override fun onInputTranscription(text: String, finished: Boolean) {
+                    if (text.isNotEmpty() || finished) {
+                        appendUserDelta(text, finished)
+                    }
+                }
+
+                override fun onOutputTranscription(text: String, finished: Boolean) {
+                    usedOutputTranscriptionInTurn = true
+                    if (text.isNotEmpty() || finished) {
+                        appendAssistantDelta(text, finished)
+                    }
+                }
+
+                override fun onToolCalls(calls: List<LiveToolCall>) {
+                    handleIncomingToolCalls(calls)
+                }
+
+                override fun onToolCallsCancelled(ids: List<String>) {
+                    ids.forEach { id ->
+                        activeToolJobs.remove(id)?.cancel()
+                    }
+                }
+
+                override fun onInterrupted() {
+                    audioEngine.interruptPlayback()
+                    finalizeActiveAssistantTranscript()
+                    _uiState.update { it.copy(isModelSpeaking = false) }
+                }
+
+                override fun onTurnComplete() {
+                    finalizeActiveUserTranscript()
+                    finalizeActiveAssistantTranscript()
+                    usedOutputTranscriptionInTurn = false
+                }
+
+                override fun onGoAway(timeLeft: String?) {
+                    val note = if (timeLeft != null) {
+                        "Server akan memutus sesi Live dalam $timeLeft."
+                    } else {
+                        "Server meminta menyambung ulang sesi Live."
+                    }
+                    appendSystemTranscript(note)
+                }
+
+                override fun onClosed(code: Int, reason: String) {
+                    if (code == 1000 && currentSetupSucceeded) {
+                        stopLiveSession()
+                        return
+                    }
+                    if (!currentSetupSucceeded && candidateIndex + 1 < candidateKeys.size) {
+                        candidateIndex += 1
+                        _uiState.update {
+                            it.copy(
+                                connectionState = LiveConnectionState.RECONNECTING,
+                                statusMessage = "Mencoba API Key cadangan (${candidateIndex + 1}/${candidateKeys.size})…",
+                            )
+                        }
+                        connectCurrentCandidate()
+                        return
+                    }
+                    val cleanReason = reason.ifBlank { "kode $code" }
+                    val msg = "Koneksi Gemini Live ditutup ($cleanReason)."
+                    if (_uiState.value.connectionState != LiveConnectionState.IDLE) {
+                        failSession(msg)
+                    }
+                }
+
+                override fun onFailure(message: String, statusCode: Int?) {
+                    val shouldRetryNextKey = !currentSetupSucceeded &&
+                        candidateIndex + 1 < candidateKeys.size &&
+                        (statusCode == 401 || statusCode == 403 || statusCode == 429 ||
+                            message.contains("quota", ignoreCase = true) ||
+                            message.contains("api key", ignoreCase = true))
+
+                    if (shouldRetryNextKey) {
+                        candidateIndex += 1
+                        _uiState.update {
+                            it.copy(
+                                connectionState = LiveConnectionState.RECONNECTING,
+                                statusMessage = "Mencoba API Key cadangan (${candidateIndex + 1}/${candidateKeys.size})…",
+                            )
+                        }
+                        connectCurrentCandidate()
+                        return
+                    }
+
+                    val display = if (statusCode != null) "$message (HTTP $statusCode)" else message
+                    failSession(display)
+                }
+            },
+        )
+    }
+
+    private fun onLiveReady(config: LiveSessionConfig) {
+        val proj = pendingProjection
+        pendingProjection = null
+
+        val micOk = audioEngine.start(
+            onMicChunk = { pcm ->
+                val sent = liveClient.sendAudioChunk(pcm)
+                if (sent) {
+                    _uiState.update { it.copy(audioChunksSent = it.audioChunksSent + 1) }
+                }
+            },
+            onError = { err ->
+                appendSystemTranscript(err)
+                host.showToast(err)
+            },
+            onSpeakingChanged = { speaking ->
+                _uiState.update { it.copy(isModelSpeaking = speaking) }
+            },
+        )
+
+        if (proj != null) {
+            startServiceScreenShare(proj.first, proj.second, config)
+        } else {
+            startServiceVoiceOnly(config.modelId)
+        }
+
+        val routeLabel = audioEngine.currentRouteLabel()
+        _uiState.update {
+            it.copy(
+                connectionState = LiveConnectionState.LIVE,
+                isScreenSharing = proj != null || it.isScreenSharing,
+                audioOutputLabel = routeLabel,
+                errorMessage = null,
+                statusMessage = when {
+                    proj != null -> "LIVE · Suara ($routeLabel) & layar aktif"
+                    !micOk -> "LIVE · Mode teks/layar (mikrofon nonaktif)"
+                    else -> "LIVE · Mendengarkan suara ($routeLabel)"
+                },
+            )
+        }
+
+        appendSystemTranscript(
+            if (proj != null) {
+                "Terhubung ke ${config.modelId} — berbagi layar & suara ($routeLabel) aktif."
+            } else {
+                "Terhubung ke ${config.modelId} — ketuk Bagikan Layar agar Gemini bisa melihat layar HP kamu."
+            },
+        )
+        startElapsedTimer()
+        if (proj != null && host.settings.value.liveAutoOverlay) {
+            enterOverlayHomeMode(delayMs = 250L)
+        }
+    }
+
+    private fun startElapsedTimer() {
+        timerJob?.cancel()
+        timerJob = host.scope.launch {
+            while (isActive && _uiState.value.connectionState == LiveConnectionState.LIVE) {
+                delay(1000L)
+                if (_uiState.value.connectionState == LiveConnectionState.LIVE) {
+                    _uiState.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+                }
+            }
+        }
+    }
+
+    private fun handleIncomingToolCalls(calls: List<LiveToolCall>) {
+        if (calls.isEmpty()) return
+        for (call in calls) {
+            val jobKey = call.id.ifBlank { "${call.name}_${UUID.randomUUID()}" }
+            val job = host.scope.launch(Dispatchers.IO) {
+                activeToolCount.incrementAndGet()
+                try {
+                    if (!_uiState.value.deviceControlEnabled) {
+                        val disabled = org.json.JSONObject()
+                            .put("ok", false)
+                            .put("error", "Mode Kontrol Perangkat sedang dimatikan oleh pengguna.")
+                        liveClient.sendToolResponse(call.id, call.name, disabled)
+                        return@launch
+                    }
+
+                    val runningLabel = humanizeRunningAction(call.name)
+                    _uiState.update {
+                        it.copy(
+                            isExecutingAction = true,
+                            lastDeviceAction = runningLabel,
+                        )
+                    }
+                    val result = actionExecutor.execute(call.name, call.argsJson)
+                    val ok = result.responseJson.optBoolean("ok", false)
+                    val detectedPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: result.responseJson.optString("package")
+                            .takeIf { it.isNotBlank() }
+                        ?: result.responseJson.optString("packageName")
+                            .takeIf { it.isNotBlank() }
+
+                    _uiState.update { cur ->
+                        cur.copy(
+                            lastDeviceAction = result.summaryLabel,
+                            foregroundPackage = detectedPkg ?: cur.foregroundPackage,
+                            deviceActionsExecuted = cur.deviceActionsExecuted + if (ok) 1 else 0,
+                        )
+                    }
+                    appendNewTranscript(
+                        role = "action",
+                        text = if (ok) result.summaryLabel else "Gagal: ${result.summaryLabel}",
+                        isFinal = true,
+                    )
+                    liveClient.sendToolResponse(call.id, call.name, result.responseJson)
+                } finally {
+                    val remaining = activeToolCount.decrementAndGet().coerceAtLeast(0)
+                    if (remaining == 0) {
+                        _uiState.update { it.copy(isExecutingAction = false) }
+                    }
+                    activeToolJobs.remove(jobKey)
+                }
+            }
+            activeToolJobs[jobKey] = job
+        }
+    }
+
+    private fun humanizeRunningAction(toolName: String): String = when (toolName) {
+        "observe_screen", "get_screen_elements" -> "Membaca layar…"
+        "tap_node", "tap_element", "tap_screen" -> "Mengetuk layar…"
+        "long_press" -> "Menahan layar…"
+        "double_tap" -> "Ketuk dua kali…"
+        "swipe_scroll", "drag_swipe" -> "Menggulir layar…"
+        "type_text" -> "Mengetik teks…"
+        "press_key" -> "Menekan tombol…"
+        "global_action" -> "Aksi sistem…"
+        "open_app" -> "Membuka aplikasi…"
+        "open_settings" -> "Membuka Pengaturan…"
+        "get_device_state" -> "Membaca status HP…"
+        "media_control" -> "Mengatur media…"
+        "adjust_volume" -> "Mengatur volume…"
+        "set_flashlight" -> "Mengatur senter…"
+        "set_alarm" -> "Mengatur alarm…"
+        "set_timer" -> "Mengatur timer…"
+        "dial_number" -> "Membuka telepon…"
+        "clipboard_action" -> "Mengakses clipboard…"
+        "wait_ms" -> "Menunggu layar…"
+        else -> "Menjalankan $toolName…"
+    }
+
+    private fun cancelAllToolJobs() {
+        val snapshot = activeToolJobs.values.toList()
+        activeToolJobs.clear()
+        snapshot.forEach { it.cancel() }
+        activeToolCount.set(0)
+    }
+
+    private fun resetRunCountersOnly() {
+        _uiState.update {
+            it.copy(
+                framesSent = 0,
+                audioChunksSent = 0,
+                audioChunksReceived = 0,
+                elapsedSeconds = 0,
+                lastFrameTimestampMs = 0L,
+                isExecutingAction = false,
+                foregroundPackage = "",
+                lastDeviceAction = "",
+                deviceActionsExecuted = 0,
+                screenResolutionLabel = "",
+            )
+        }
+    }
+
+    private fun failSession(message: String) {
+        stopLiveSession(preserveErrorMessage = message)
+        appendSystemTranscript("Error: $message")
+        host.showToast(message)
+    }
+
+    private fun appendUserDelta(text: String, finished: Boolean) {
+        _uiState.update { state ->
+            val currentId = activeUserTranscriptId
+            val existingIdx = if (currentId != null) {
+                state.transcripts.indexOfLast { it.id == currentId }
+            } else {
+                -1
+            }
+            val updatedList = if (existingIdx >= 0) {
+                state.transcripts.toMutableList().apply {
+                    val prev = this[existingIdx]
+                    this[existingIdx] = prev.copy(
+                        text = mergeTranscriptText(prev.text, text),
+                        isFinal = finished,
+                    )
+                }
+            } else if (text.isNotBlank()) {
+                val id = UUID.randomUUID().toString()
+                activeUserTranscriptId = if (finished) null else id
+                activeAssistantTranscriptId = null
+                (state.transcripts + LiveTranscriptEntry(id = id, role = "user", text = text.trimStart(), isFinal = finished)).takeLast(80)
+            } else {
+                state.transcripts
+            }
+            if (finished) activeUserTranscriptId = null
+            state.copy(transcripts = updatedList)
+        }
+    }
+
+    private fun appendAssistantDelta(text: String, finished: Boolean) {
+        _uiState.update { state ->
+            val currentId = activeAssistantTranscriptId
+            val existingIdx = if (currentId != null) {
+                state.transcripts.indexOfLast { it.id == currentId }
+            } else {
+                -1
+            }
+            val updatedList = if (existingIdx >= 0) {
+                state.transcripts.toMutableList().apply {
+                    val prev = this[existingIdx]
+                    this[existingIdx] = prev.copy(
+                        text = mergeTranscriptText(prev.text, text),
+                        isFinal = finished,
+                    )
+                }
+            } else if (text.isNotBlank()) {
+                val id = UUID.randomUUID().toString()
+                activeAssistantTranscriptId = if (finished) null else id
+                activeUserTranscriptId = null
+                (state.transcripts + LiveTranscriptEntry(id = id, role = "assistant", text = text.trimStart(), isFinal = finished)).takeLast(80)
+            } else {
+                state.transcripts
+            }
+            if (finished) activeAssistantTranscriptId = null
+            state.copy(transcripts = updatedList)
+        }
+    }
+
+    private fun finalizeActiveUserTranscript() {
+        val id = activeUserTranscriptId ?: return
+        activeUserTranscriptId = null
+        _uiState.update { state ->
+            state.copy(
+                transcripts = state.transcripts.map { entry ->
+                    if (entry.id == id && !entry.isFinal) entry.copy(isFinal = true) else entry
+                },
+            )
+        }
+    }
+
+    private fun finalizeActiveAssistantTranscript() {
+        val id = activeAssistantTranscriptId ?: return
+        activeAssistantTranscriptId = null
+        _uiState.update { state ->
+            state.copy(
+                transcripts = state.transcripts.map { entry ->
+                    if (entry.id == id && !entry.isFinal) entry.copy(isFinal = true) else entry
+                },
+            )
+        }
+    }
+
+    private fun appendSystemTranscript(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        appendNewTranscript(role = "system", text = clean, isFinal = true)
+    }
+
+    private fun appendNewTranscript(role: String, text: String, isFinal: Boolean) {
+        val entry = LiveTranscriptEntry(
+            id = UUID.randomUUID().toString(),
+            role = role,
+            text = text,
+            isFinal = isFinal,
+        )
+        _uiState.update { state ->
+            state.copy(transcripts = (state.transcripts + entry).takeLast(80))
+        }
+    }
+
+    private fun mergeTranscriptText(existing: String, chunk: String): String {
+        if (chunk.isEmpty()) return existing
+        if (existing.isEmpty()) return chunk.trimStart()
+        val needsSpace = !existing.endsWith(' ') && !chunk.startsWith(' ') &&
+            !chunk.first().let { it == '.' || it == ',' || it == '!' || it == '?' || it == ':' || it == ';' }
+        return if (existing.endsWith(' ') || chunk.startsWith(' ')) {
+            existing + chunk
+        } else if (needsSpace && chunk.length > 2 && existing.length > 2 && !existing.last().isLetterOrDigit()) {
+            "$existing $chunk"
+        } else {
+            existing + chunk
+        }
+    }
+}

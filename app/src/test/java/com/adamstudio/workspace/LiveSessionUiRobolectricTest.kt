@@ -1,0 +1,359 @@
+package com.adamstudio.workspace
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import com.adamstudio.workspace.data.model.LiveConnectionState
+import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveSessionUiState
+import com.adamstudio.workspace.data.model.LiveTranscriptEntry
+import com.adamstudio.workspace.ui.sheets.ActiveLiveMiniBanner
+import com.adamstudio.workspace.ui.sheets.LiveSessionSheet
+import com.adamstudio.workspace.ui.theme.AdamStudioTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h915dp-xxhdpi")
+class LiveSessionUiRobolectricTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `idle sheet shows missing key banner and lets user choose model and voice`() {
+        var selectedModel = ""
+        var selectedVoice = ""
+        var openedSettings = false
+        var requestedScreenShare = false
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.IDLE,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        voiceName = LiveModelCatalog.DEFAULT_VOICE_NAME,
+                    ),
+                    hasApiKey = false,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = { requestedScreenShare = true },
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { true },
+                    onSelectModel = { selectedModel = it },
+                    onSelectVoice = { selectedVoice = it },
+                    onClearTranscripts = {},
+                    onOpenSettings = { openedSettings = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_missing_key_banner").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertTrue(openedSettings)
+
+        composeRule.onNodeWithTag("live_readiness_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_quick_command_observe").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_quick_command_youtube").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("25 TOOL").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_model_option_${LiveModelCatalog.DUPLEX_LIVE_MODEL_ID}").performClick()
+        composeRule.onNodeWithTag("live_voice_option_Puck").performClick()
+        composeRule.waitForIdle()
+        assertEquals(LiveModelCatalog.DUPLEX_LIVE_MODEL_ID, selectedModel)
+        assertEquals("Puck", selectedVoice)
+
+        composeRule.onNodeWithTag("live_screen_share_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(requestedScreenShare)
+    }
+
+    @Test
+    fun `live sheet renders transcripts sends steering text toggles mute and stops session`() {
+        var mutedToggled = false
+        var stoppedScreen = false
+        var stoppedSession = false
+        val sentMessages = mutableListOf<String>()
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        isScreenSharing = true,
+                        screenResolutionLabel = "540×1024",
+                        framesSent = 12,
+                        elapsedSeconds = 42,
+                        isExecutingAction = true,
+                        lastDeviceAction = "Tap elemen #4",
+                        foregroundPackage = "com.google.android.youtube",
+                        statusMessage = "LIVE · Suara & layar aktif",
+                        transcripts = listOf(
+                            LiveTranscriptEntry("u1", "user", "Lagi ada tombol apa ini?"),
+                            LiveTranscriptEntry("act1", "action", "Membaca layar…"),
+                            LiveTranscriptEntry("a1", "assistant", "Ada tombol Bagikan Layar di bagian bawah."),
+                        ),
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = { stoppedSession = true },
+                    onRequestScreenShare = {},
+                    onStopScreenShare = { stoppedScreen = true },
+                    onToggleMute = { mutedToggled = true },
+                    onSendText = {
+                        sentMessages.add(it)
+                        true
+                    },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Lagi ada tombol apa ini?").assertIsDisplayed()
+        composeRule.onNodeWithText("Ada tombol Bagikan Layar di bagian bawah.").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_action_ticker").assertIsDisplayed()
+        composeRule.onNodeWithText("Tap elemen #4").assertIsDisplayed()
+        composeRule.onNodeWithText("Youtube").assertIsDisplayed()
+        composeRule.onNodeWithText("Membaca layar…").assertIsDisplayed()
+        composeRule.onNodeWithText("12 frame").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("live_text_input").performTextReplacement("Jelaskan ikon kiri")
+        composeRule.onNodeWithTag("live_send_text_button").performClick()
+        composeRule.onNodeWithTag("live_mute_button").performClick()
+        composeRule.onNodeWithTag("live_screen_share_button").performClick()
+        composeRule.onNodeWithTag("live_start_stop_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("Jelaskan ikon kiri"), sentMessages)
+        assertTrue(mutedToggled)
+        assertTrue(stoppedScreen)
+        assertTrue(stoppedSession)
+    }
+
+    @Test
+    fun `mini banner opens sheet on tap and stops on close button`() {
+        var opened = false
+        var stopped = false
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                ActiveLiveMiniBanner(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        isScreenSharing = true,
+                        elapsedSeconds = 15,
+                    ),
+                    onOpenSheet = { opened = true },
+                    onStop = { stopped = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("active_live_mini_banner").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("active_live_mini_stop_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(opened)
+        assertTrue(stopped)
+    }
+
+    @Test
+    fun `overlay config toggle permission button and live home overlay button work`() {
+        var toggledAutoOverlay: Boolean? = null
+        var requestedOverlayPermission = false
+        var enteredOverlayHome = false
+        var toggledDeviceControl: Boolean? = null
+        var requestedAccessibilityCount = 0
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        isScreenSharing = true,
+                        audioChunksSent = 9,
+                        audioChunksReceived = 4,
+                        audioOutputLabel = "Speaker",
+                        deviceControlEnabled = true,
+                        isAccessibilityActive = false,
+                        deviceActionsExecuted = 3,
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { true },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                    autoOverlayEnabled = true,
+                    hasOverlayPermission = false,
+                    onToggleAutoOverlay = { toggledAutoOverlay = it },
+                    onRequestOverlayPermission = { requestedOverlayPermission = true },
+                    onEnterOverlayHomeMode = { enteredOverlayHome = true },
+                    onToggleDeviceControl = { toggledDeviceControl = it },
+                    onRequestAccessibilityPermission = { requestedAccessibilityCount += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_audio_telemetry_pill").assertIsDisplayed()
+        composeRule.onNodeWithText("Speaker · mic 9 · suara 4").assertIsDisplayed()
+        composeRule.onNodeWithText("3 aksi").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_accessibility_status_pill").assertIsDisplayed().performClick()
+
+        composeRule.onNodeWithTag("live_overlay_home_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_auto_overlay_switch").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_overlay_permission_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_device_control_switch").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_accessibility_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(enteredOverlayHome)
+        assertEquals(false, toggledAutoOverlay)
+        assertEquals(false, toggledDeviceControl)
+        assertTrue(requestedOverlayPermission)
+        assertEquals(2, requestedAccessibilityCount)
+    }
+
+    @Test
+    fun `live sheet swallows taps on non-interactive areas so underlying screen never receives clicks`() {
+        var underlyingHeaderClicks = 0
+        var underlyingCenterClicks = 0
+        var minimized = false
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Simulate StudioRootScreen header pill + model selector underneath LiveSessionSheet
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp)
+                            .align(Alignment.TopCenter)
+                            .clickable { underlyingHeaderClicks += 1 }
+                            .testTag("underlying_header_button"),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(240.dp)
+                            .align(Alignment.Center)
+                            .clickable { underlyingCenterClicks += 1 }
+                            .testTag("underlying_center_button"),
+                    )
+
+                    LiveSessionSheet(
+                        state = LiveSessionUiState(
+                            connectionState = LiveConnectionState.IDLE,
+                            activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                            voiceName = LiveModelCatalog.DEFAULT_VOICE_NAME,
+                        ),
+                        hasApiKey = true,
+                        onMinimize = { minimized = true },
+                        onStartLive = {},
+                        onStopLive = {},
+                        onRequestScreenShare = {},
+                        onStopScreenShare = {},
+                        onToggleMute = {},
+                        onSendText = { true },
+                        onSelectModel = {},
+                        onSelectVoice = {},
+                        onClearTranscripts = {},
+                        onOpenSettings = {},
+                    )
+                }
+            }
+        }
+
+        // Tap directly over non-clickable top header title area and middle empty area
+        composeRule.onNodeWithTag("live_session_sheet").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(centerX, 40f))
+            click(center)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, underlyingHeaderClicks)
+        assertEquals(0, underlyingCenterClicks)
+
+        // Internal controls inside LiveSessionSheet must remain clickable
+        composeRule.onNodeWithTag("live_minimize_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(minimized)
+        assertEquals(0, underlyingHeaderClicks)
+    }
+
+    @Test
+    fun `unbound accessibility setting displays honest Re-bind state and opens settings callback`() {
+        var requestedAccessibility = 0
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.IDLE,
+                        deviceControlEnabled = true,
+                        isAccessibilityActive = false,
+                        isAccessibilitySettingOnButUnbound = true,
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { true },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                    onRequestAccessibilityPermission = { requestedAccessibility += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Re-bind").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_accessibility_status_pill").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Koneksi Aksesibilitas putus — ketuk untuk matikan & nyalakan ulang").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Re-bind Aksesibilitas (OFF → ON)").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(2, requestedAccessibility)
+    }
+}

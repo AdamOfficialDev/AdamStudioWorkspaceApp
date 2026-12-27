@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
@@ -81,6 +82,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
@@ -173,6 +175,8 @@ fun ChatComposer(
     onOpenDialog: (StudioDialog) -> Unit,
     onVoicePermissionDenied: () -> Unit,
     onSteer: (() -> Unit)? = null,
+    liveSessionActive: Boolean = false,
+    onOpenLiveSession: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
@@ -1042,6 +1046,22 @@ fun ChatComposer(
                                 },
                                 testTag = "composer_mic_button",
                             )
+
+                            if (onOpenLiveSession != null) {
+                                ComposerIconPill(
+                                    icon = if (liveSessionActive) Icons.Filled.ScreenShare else Icons.Filled.GraphicEq,
+                                    contentDescription = stringResource(R.string.action_live_screen_share),
+                                    active = liveSessionActive,
+                                    activeColor = colors.emerald,
+                                    badgeDotColor = if (liveSessionActive) colors.emerald else null,
+                                    tint = if (liveSessionActive) colors.emerald else colors.mutedForeground,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenLiveSession()
+                                    },
+                                    testTag = "composer_live_button",
+                                )
+                            }
 
                             AnimatedVisibility(
                                 visible = isLiveSteerMode,

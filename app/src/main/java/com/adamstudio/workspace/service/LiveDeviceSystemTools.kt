@@ -1,0 +1,463 @@
+package com.adamstudio.workspace.service
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.provider.AlarmClock
+import android.provider.Settings
+import android.view.KeyEvent
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+/**
+ * Handles standard Android system intents, hardware controls, telemetry, and clipboard tools
+ * invoked by [LiveDeviceActionExecutor]. Split cleanly from Accessibility UI gestures so every
+ * tool remains independently testable and modular.
+ */
+internal object LiveDeviceSystemTools {
+
+    fun openSettings(context: Context?, pageRaw: String): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Pengaturan gagal")
+        val action = resolveSettingsAction(pageRaw)
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "Halaman pengaturan tidak dikenal",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put(
+                        "error",
+                        "Halaman '$pageRaw' tidak didukung. Gunakan: main, wifi, bluetooth, display, sound, battery, apps, accessibility, location, airplane, date, storage, atau network.",
+                    ),
+            )
+        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val ok = runCatching {
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        val label = pageRaw.trim().ifBlank { "main" }
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) "Buka Pengaturan ($label)" else "Gagal buka Pengaturan",
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("page", label)
+                .apply { if (!ok) put("error", "Sistem menolak membuka halaman pengaturan '$label'.") },
+        )
+    }
+
+    fun shareText(context: Context?, text: String, title: String = "Bagikan"): LiveActionExecutionResult {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Teks kosong",
+                responseJson = JSONObject().put("ok", false).put("error", "Parameter text wajib diisi."),
+            )
+        }
+        val ctx = context ?: return missingContext("Gagal berbagi teks")
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, clean)
+        }
+        val chooser = Intent.createChooser(sendIntent, title.ifBlank { "Bagikan" }).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching {
+            ctx.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) "Membagikan teks" else "Gagal membagikan teks",
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("length", clean.length)
+                .apply { if (!ok) put("error", "Tidak ada aplikasi yang bisa menerima teks.") },
+        )
+    }
+
+    fun dialNumber(context: Context?, rawNumber: String): LiveActionExecutionResult {
+        val sanitized = sanitizePhoneNumber(rawNumber)
+        if (sanitized == null) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Nomor tidak valid",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Nomor telepon tidak valid. Gunakan angka (opsional diawali +)."),
+            )
+        }
+        val ctx = context ?: return missingContext("Gagal membuka telepon")
+        // Safety rule: ALWAYS use ACTION_DIAL (opens dialer for user confirmation), never silent ACTION_CALL.
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$sanitized")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching {
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) "Buka dialer $sanitized" else "Gagal buka dialer",
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("number", sanitized)
+                .put("mode", "dialer_confirmation")
+                .apply { if (!ok) put("error", "Aplikasi telepon tidak tersedia.") },
+        )
+    }
+
+    fun setAlarm(
+        context: Context?,
+        hour: Int,
+        minute: Int,
+        label: String,
+    ): LiveActionExecutionResult {
+        if (hour !in 0..23 || minute !in 0..59) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Jam alarm tidak valid",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Jam harus 0–23 dan menit 0–59."),
+            )
+        }
+        val ctx = context ?: return missingContext("Gagal memasang alarm")
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label.trim())
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching {
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        val formatted = "%02d:%02d".format(hour, minute)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) "Alarm $formatted" else "Gagal pasang alarm",
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("time", formatted)
+                .put("label", label.trim())
+                .apply { if (!ok) put("error", "Aplikasi jam/alarm tidak merespons.") },
+        )
+    }
+
+    fun setTimer(
+        context: Context?,
+        seconds: Int,
+        label: String,
+    ): LiveActionExecutionResult {
+        if (seconds !in 1..86_400) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Durasi timer tidak valid",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Durasi timer harus antara 1 sampai 86400 detik."),
+            )
+        }
+        val ctx = context ?: return missingContext("Gagal memasang timer")
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label.trim())
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching {
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) "Timer ${seconds}d" else "Gagal pasang timer",
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("seconds", seconds)
+                .put("label", label.trim())
+                .apply { if (!ok) put("error", "Aplikasi jam/timer tidak merespons.") },
+        )
+    }
+
+    fun getDeviceState(context: Context?): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Status perangkat gagal")
+        val json = JSONObject().put("ok", true)
+
+        runCatching {
+            val batteryIntent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            if (level >= 0 && scale > 0) {
+                json.put("batteryPercent", ((level * 100f) / scale).roundToInt())
+            }
+            json.put(
+                "charging",
+                status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL,
+            )
+        }
+
+        runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val network = cm?.activeNetwork
+            val caps = cm?.getNetworkCapabilities(network)
+            val netType = when {
+                caps == null -> "offline"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "connected"
+            }
+            json.put("network", netType)
+        }
+
+        runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null) {
+                json.put("mediaVolumePercent", streamPercent(am, AudioManager.STREAM_MUSIC))
+                json.put("ringVolumePercent", streamPercent(am, AudioManager.STREAM_RING))
+                json.put("alarmVolumePercent", streamPercent(am, AudioManager.STREAM_ALARM))
+                json.put(
+                    "ringerMode",
+                    when (am.ringerMode) {
+                        AudioManager.RINGER_MODE_SILENT -> "silent"
+                        AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+                        else -> "normal"
+                    },
+                )
+            }
+        }
+
+        runCatching {
+            val brightness = Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            json.put("brightnessPercent", ((brightness / 255f) * 100f).roundToInt().coerceIn(0, 100))
+        }
+
+        json.put("accessibilityActive", LiveDeviceControlBridge.activeService != null)
+        json.put("keyboardOpen", LiveDeviceControlBridge.activeService?.isKeyboardOpen() == true)
+        json.put("androidSdk", Build.VERSION.SDK_INT)
+
+        return LiveActionExecutionResult(
+            summaryLabel = "Cek status HP",
+            responseJson = json,
+        )
+    }
+
+    fun mediaControl(context: Context?, actionRaw: String): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Kontrol media gagal")
+        val clean = actionRaw.trim().lowercase()
+        val keyCode = when (clean) {
+            "play_pause", "toggle" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return LiveActionExecutionResult(
+                summaryLabel = "Aksi media tidak valid",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Aksi media tidak dikenal. Gunakan play_pause, play, pause, next, previous, atau stop."),
+            )
+        }
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "AudioManager tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "Layanan audio tidak tersedia."),
+            )
+        val ok = runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            true
+        }.getOrDefault(false)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) "Media: $clean" else "Gagal kontrol media",
+            responseJson = JSONObject().put("ok", ok).put("action", clean),
+        )
+    }
+
+    fun adjustVolume(
+        context: Context?,
+        streamRaw: String,
+        actionRaw: String,
+        percent: Int?,
+    ): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Atur volume gagal")
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "AudioManager tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "Layanan audio tidak tersedia."),
+            )
+        val streamName = streamRaw.trim().lowercase().ifBlank { "media" }
+        val stream = when (streamName) {
+            "media", "music" -> AudioManager.STREAM_MUSIC
+            "ring", "ringer" -> AudioManager.STREAM_RING
+            "alarm" -> AudioManager.STREAM_ALARM
+            "call", "voice" -> AudioManager.STREAM_VOICE_CALL
+            else -> return LiveActionExecutionResult(
+                summaryLabel = "Stream volume tidak valid",
+                responseJson = JSONObject().put("ok", false).put("error", "Gunakan stream: media, ring, alarm, atau call."),
+            )
+        }
+        val action = actionRaw.trim().lowercase()
+        val ok = runCatching {
+            when (action) {
+                "up" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                "down" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                "mute" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                "unmute" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                "set" -> {
+                    val targetPct = (percent ?: 50).coerceIn(0, 100)
+                    val maxVol = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+                    val targetIdx = ((targetPct / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
+                    am.setStreamVolume(stream, targetIdx, AudioManager.FLAG_SHOW_UI)
+                }
+                else -> return LiveActionExecutionResult(
+                    summaryLabel = "Aksi volume tidak valid",
+                    responseJson = JSONObject().put("ok", false).put("error", "Gunakan action: up, down, mute, unmute, atau set."),
+                )
+            }
+            true
+        }.getOrDefault(false)
+
+        val currentPct = streamPercent(am, stream)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) "Volume $streamName $currentPct%" else "Gagal atur volume",
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("stream", streamName)
+                .put("action", action)
+                .put("volumePercent", currentPct),
+        )
+    }
+
+    fun setFlashlight(context: Context?, enabled: Boolean): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Senter gagal")
+        val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "Kamera tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "Layanan kamera/senter tidak tersedia."),
+            )
+        val torchId = runCatching {
+            cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val facingBack = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+                hasFlash && facingBack
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrNull() ?: return LiveActionExecutionResult(
+            summaryLabel = "Tidak ada lampu flash",
+            responseJson = JSONObject().put("ok", false).put("error", "Perangkat ini tidak memiliki lampu flash/senter."),
+        )
+
+        val ok = runCatching {
+            cm.setTorchMode(torchId, enabled)
+            true
+        }.getOrDefault(false)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) {
+                if (enabled) "Senter dinyalakan" else "Senter dimatikan"
+            } else {
+                "Gagal mengatur senter"
+            },
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("enabled", enabled)
+                .apply { if (!ok) put("error", "Sistem menolak akses lampu senter (mungkin kamera sedang dipakai).") },
+        )
+    }
+
+    fun clipboardAction(context: Context?, actionRaw: String, text: String): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Clipboard gagal")
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "Clipboard tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "ClipboardManager tidak tersedia."),
+            )
+        return when (actionRaw.trim().lowercase()) {
+            "read", "get" -> {
+                val content = runCatching {
+                    cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                }.getOrDefault("")
+                LiveActionExecutionResult(
+                    summaryLabel = "Baca clipboard",
+                    responseJson = JSONObject()
+                        .put("ok", true)
+                        .put("text", content.take(500))
+                        .put("isEmpty", content.isEmpty()),
+                )
+            }
+            "write", "set", "copy" -> {
+                val ok = runCatching {
+                    cm.setPrimaryClip(ClipData.newPlainText("adam_live", text))
+                    true
+                }.getOrDefault(false)
+                LiveActionExecutionResult(
+                    summaryLabel = if (ok) "Salin ke clipboard" else "Gagal salin",
+                    responseJson = JSONObject().put("ok", ok).put("length", text.length),
+                )
+            }
+            "clear" -> {
+                val ok = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        cm.clearPrimaryClip()
+                    } else {
+                        cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                    }
+                    true
+                }.getOrDefault(false)
+                LiveActionExecutionResult(
+                    summaryLabel = "Bersihkan clipboard",
+                    responseJson = JSONObject().put("ok", ok),
+                )
+            }
+            else -> LiveActionExecutionResult(
+                summaryLabel = "Aksi clipboard tidak valid",
+                responseJson = JSONObject().put("ok", false).put("error", "Gunakan action: read, write, atau clear."),
+            )
+        }
+    }
+
+    private fun streamPercent(am: AudioManager, stream: Int): Int {
+        val max = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+        val cur = am.getStreamVolume(stream).coerceIn(0, max)
+        return ((cur.toFloat() / max.toFloat()) * 100f).roundToInt()
+    }
+
+    private fun missingContext(label: String) = LiveActionExecutionResult(
+        summaryLabel = label,
+        responseJson = JSONObject().put("ok", false).put("error", "Context Android tidak tersedia."),
+    )
+
+    fun resolveSettingsAction(pageRaw: String): String? {
+        return when (pageRaw.trim().lowercase().ifBlank { "main" }) {
+            "main", "settings", "pengaturan" -> Settings.ACTION_SETTINGS
+            "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "display", "layar", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound", "audio", "suara", "volume" -> Settings.ACTION_SOUND_SETTINGS
+            "battery", "baterai" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "apps", "applications", "aplikasi" -> Settings.ACTION_APPLICATION_SETTINGS
+            "accessibility", "aksesibilitas" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "location", "gps", "lokasi" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "airplane", "flight" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+            "date", "time", "tanggal", "waktu" -> Settings.ACTION_DATE_SETTINGS
+            "storage", "penyimpanan" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+            "network", "data", "seluler" -> Settings.ACTION_WIRELESS_SETTINGS
+            else -> null
+        }
+    }
+
+    fun sanitizePhoneNumber(raw: String): String? {
+        val cleaned = raw.trim().replace(Regex("""[\s\-().]"""), "")
+        if (cleaned.isEmpty()) return null
+        val valid = cleaned.matches(Regex("""^\+?[0-9*#]{3,20}$"""))
+        return if (valid) cleaned else null
+    }
+}

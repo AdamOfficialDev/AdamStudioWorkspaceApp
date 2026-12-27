@@ -20,4 +20,14 @@
     <string name="background_run_title_stopped">Proses latar belakang terjeda</string>
     <string name="background_run_inspect_cta">Lihat Proses</string>
     <string name="run_inspector_title">Aktivitas Latar Belakang</string>
+    <string name="action_live_screen_share">Gemini Live Layar</string>
+    <string name="live_screen_share_title">Gemini Live · Layar Langsung</string>
+    <string name="live_screen_share_channel_name">Gemini Live &amp; Berbagi Layar</string>
+    <string name="live_screen_share_channel_desc">Menjaga sesi suara dua arah dan tangkapan layar real-time tetap berjalan saat berpindah aplikasi.</string>
+    <string name="live_overlay_permission_title">Aktifkan Overlay Melayang</string>
+    <string name="live_overlay_permission_desc">Izinkan Adam Studio tampil di atas aplikasi lain agar gelembung Gemini Live tetap melayang di layar utama dan bisa kamu geser, bisukan, atau hentikan kapan saja.</string>
+    <string name="live_accessibility_service_label">Adam Studio · Kontrol Live</string>
+    <string name="live_accessibility_service_description">Digunakan hanya saat mode Gemini Live aktif atas perintah suaramu untuk membaca elemen layar dan menjalankan aksi tap, scroll, ketik, serta navigasi lintas aplikasi.</string>
+    <string name="live_accessibility_dialog_title">Aktifkan Kontrol Perangkat</string>
+    <string name="live_accessibility_dialog_desc">Mode ini memakai Layanan Aksesibilitas Android agar Gemini Live bisa mengetuk tombol, scroll, mengetik, dan menekan Back/Home sesuai perintah suaramu.\n\nCatatan: fitur ini ditujukan untuk penggunaan pribadi (sideload) dan tidak sesuai kebijakan Play Store untuk agen otonom. Kamu selalu bisa menghentikannya kapan saja dari overlay atau Pengaturan Aksesibilitas.</string>
 </resources>

@@ -2,7 +2,9 @@ package com.adamstudio.workspace.ui.screen
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -16,16 +18,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -37,17 +43,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
+import com.adamstudio.workspace.R
 import com.adamstudio.workspace.data.model.ActiveStreamState
+import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.ModelInfo
 import com.adamstudio.workspace.data.model.ThemeSkin
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.service.LiveDeviceControlBridge
+import com.adamstudio.workspace.service.LiveOverlayController
 import com.adamstudio.workspace.ui.components.ChatComposer
 import com.adamstudio.workspace.ui.components.ChatMessageList
 import com.adamstudio.workspace.ui.components.SidebarContent
@@ -56,8 +70,10 @@ import com.adamstudio.workspace.ui.components.StudioPremiumLaunchSplash
 import com.adamstudio.workspace.ui.components.WelcomeScreen
 import com.adamstudio.workspace.ui.dialogs.McpApprovalDialog
 import com.adamstudio.workspace.ui.dialogs.StudioDialogHost
+import com.adamstudio.workspace.ui.sheets.ActiveLiveMiniBanner
 import com.adamstudio.workspace.ui.sheets.AgentRunInspectorSheet
 import com.adamstudio.workspace.ui.sheets.ArtifactPanelSheet
+import com.adamstudio.workspace.ui.sheets.LiveSessionSheet
 import com.adamstudio.workspace.ui.sheets.WorkspacePanelSheet
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.viewmodel.ContextTelemetry
@@ -136,9 +152,103 @@ internal fun AdamStudioRootScreen(
     val mcpConnectors by viewModel.mcpConnectors.collectAsStateWithLifecycle()
     val mcpTestingConnectorId by viewModel.mcpTestingConnectorId.collectAsStateWithLifecycle()
     val mcpPendingApproval by viewModel.mcpPendingApproval.collectAsStateWithLifecycle()
+    val liveSessionState by viewModel.liveSessionState.collectAsStateWithLifecycle()
+    val liveSessionSheetOpen by viewModel.liveSessionSheetOpen.collectAsStateWithLifecycle()
+    val isLiveActiveOrConnecting = liveSessionState.connectionState == LiveConnectionState.LIVE ||
+        liveSessionState.connectionState == LiveConnectionState.CONNECTING ||
+        liveSessionState.connectionState == LiveConnectionState.RECONNECTING
     val activeMcpCount = remember(mcpConnectors) { mcpConnectors.count { it.enabled } }
     val jumpToMessageId by viewModel.jumpToMessageId.collectAsStateWithLifecycle()
     val highlightedMessageId by viewModel.highlightedMessageId.collectAsStateWithLifecycle()
+
+    var pendingLiveActionAfterMic by remember { mutableStateOf<String?>(null) }
+    var overlayPermissionGranted by remember {
+        mutableStateOf(runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false))
+    }
+    var showOverlayPermissionDialog by remember { mutableStateOf(false) }
+    var showAccessibilityDisclosureDialog by remember { mutableStateOf(false) }
+    var continueScreenShareAfterOverlay by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                overlayPermissionGranted = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+                viewModel.refreshLiveAccessibilityStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(liveSessionSheetOpen) {
+        if (liveSessionSheetOpen) {
+            overlayPermissionGranted = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+            viewModel.refreshLiveAccessibilityStatus()
+        }
+    }
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.onLiveMediaProjectionResult(result.resultCode, result.data)
+    }
+
+    val launchScreenShareConsent: () -> Unit = {
+        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+        if (mgr == null) {
+            viewModel.showToast("MediaProjection tidak tersedia pada perangkat ini.")
+        } else {
+            runCatching {
+                mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+            }.onFailure { err ->
+                viewModel.showToast(err.message ?: "Gagal membuka dialog berbagi layar")
+            }
+        }
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        overlayPermissionGranted = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+        val shouldContinue = continueScreenShareAfterOverlay
+        continueScreenShareAfterOverlay = false
+        if (shouldContinue) {
+            if (!overlayPermissionGranted) {
+                viewModel.showToast("Overlay belum diizinkan — berbagi layar tetap berjalan lewat notifikasi.")
+            }
+            launchScreenShareConsent()
+        } else if (overlayPermissionGranted) {
+            viewModel.showToast("Overlay melayang aktif!")
+        }
+    }
+
+    val startScreenShareWithOverlayCheck: () -> Unit = {
+        val canDraw = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+        overlayPermissionGranted = canDraw
+        if (settings.liveAutoOverlay && !canDraw) {
+            continueScreenShareAfterOverlay = true
+            showOverlayPermissionDialog = true
+        } else {
+            launchScreenShareConsent()
+        }
+    }
+
+    val liveMicPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingLiveActionAfterMic
+        pendingLiveActionAfterMic = null
+        if (!granted) {
+            viewModel.showToast("Izin mikrofon diperlukan untuk Gemini Live")
+            return@rememberLauncherForActivityResult
+        }
+        if (action == "screen") {
+            startScreenShareWithOverlayCheck()
+        } else {
+            viewModel.startLiveSession()
+        }
+    }
 
     var askedNotificationPermissionThisSession by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -156,6 +266,17 @@ internal fun AdamStudioRootScreen(
         ) {
             askedNotificationPermissionThisSession = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val startLiveWithPermissions: (Boolean) -> Unit = { withScreenShare ->
+        requestNotificationPermissionIfNeeded()
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            if (withScreenShare) startScreenShareWithOverlayCheck() else viewModel.startLiveSession()
+        } else {
+            pendingLiveActionAfterMic = if (withScreenShare) "screen" else "voice"
+            liveMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -284,6 +405,14 @@ internal fun AdamStudioRootScreen(
                             onOpenDialog = viewModel::openDialog,
                         )
 
+                        if (isLiveActiveOrConnecting && !liveSessionSheetOpen) {
+                            ActiveLiveMiniBanner(
+                                state = liveSessionState,
+                                onOpenSheet = viewModel::openLiveSessionSheet,
+                                onStop = viewModel::stopLiveSession,
+                            )
+                        }
+
                         Box(modifier = Modifier.weight(1f)) {
                             val conv = activeConversation
                             if (conv == null || conv.messages.isEmpty()) {
@@ -369,6 +498,8 @@ internal fun AdamStudioRootScreen(
                                 onSelectPersona = viewModel::selectPersona,
                                 onOpenDialog = viewModel::openDialog,
                                 onVoicePermissionDenied = { viewModel.showToast("Izin mikrofon ditolak") },
+                                liveSessionActive = isLiveActiveOrConnecting,
+                                onOpenLiveSession = viewModel::openLiveSessionSheet,
                             )
                         }
                     }
@@ -388,7 +519,7 @@ internal fun AdamStudioRootScreen(
             } else {
                 ModalNavigationDrawer(
                     drawerState = drawerState,
-                    gesturesEnabled = !zenMode && activeArtifact == null && !workspaceSheetOpen && activeRunInspectorMessageId == null,
+                    gesturesEnabled = !zenMode && activeArtifact == null && !workspaceSheetOpen && activeRunInspectorMessageId == null && !liveSessionSheetOpen,
                     drawerContent = {
                         ModalDrawerSheet(
                             drawerContainerColor = colors.card,
@@ -638,6 +769,134 @@ internal fun AdamStudioRootScreen(
                 McpApprovalDialog(
                     approval = approval,
                     onDecision = viewModel::resolveMcpApproval,
+                )
+            }
+
+            if (liveSessionSheetOpen) {
+                LiveSessionSheet(
+                    state = liveSessionState,
+                    hasApiKey = activeKeyCount > 0,
+                    onMinimize = viewModel::closeLiveSessionSheet,
+                    onStartLive = { startLiveWithPermissions(false) },
+                    onStopLive = viewModel::stopLiveSession,
+                    onRequestScreenShare = { startLiveWithPermissions(true) },
+                    onStopScreenShare = viewModel::stopLiveScreenSharingOnly,
+                    onToggleMute = viewModel::toggleLiveMicMute,
+                    onSendText = viewModel::sendLiveText,
+                    onSelectModel = viewModel::selectLiveModel,
+                    onSelectVoice = viewModel::selectLiveVoice,
+                    onClearTranscripts = viewModel::clearLiveTranscripts,
+                    onOpenSettings = {
+                        viewModel.closeLiveSessionSheet()
+                        viewModel.openDialog(StudioDialog.Settings(0))
+                    },
+                    autoOverlayEnabled = settings.liveAutoOverlay,
+                    hasOverlayPermission = overlayPermissionGranted,
+                    onToggleAutoOverlay = viewModel::setLiveAutoOverlay,
+                    onRequestOverlayPermission = {
+                        continueScreenShareAfterOverlay = false
+                        runCatching {
+                            overlayPermissionLauncher.launch(LiveOverlayController.buildOverlayPermissionIntent(context))
+                        }.onFailure {
+                            viewModel.showToast("Tidak dapat membuka pengaturan overlay perangkat.")
+                        }
+                    },
+                    onEnterOverlayHomeMode = {
+                        val canDraw = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+                        overlayPermissionGranted = canDraw
+                        if (!canDraw) {
+                            continueScreenShareAfterOverlay = false
+                            showOverlayPermissionDialog = true
+                        } else {
+                            viewModel.enterLiveOverlayHomeMode()
+                        }
+                    },
+                    onToggleDeviceControl = viewModel::setLiveDeviceControlEnabled,
+                    onRequestAccessibilityPermission = {
+                        showAccessibilityDisclosureDialog = true
+                    },
+                )
+            }
+
+            if (showAccessibilityDisclosureDialog) {
+                AlertDialog(
+                    onDismissRequest = { showAccessibilityDisclosureDialog = false },
+                    title = {
+                        Text(
+                            if (liveSessionState.isAccessibilitySettingOnButUnbound) {
+                                "Hubungkan Ulang Aksesibilitas"
+                            } else {
+                                stringResource(R.string.live_accessibility_dialog_title)
+                            },
+                        )
+                    },
+                    text = {
+                        Text(
+                            if (liveSessionState.isAccessibilitySettingOnButUnbound) {
+                                "Toggle 'Adam Studio · Kontrol Live' terlihat masih aktif di Pengaturan, tetapi koneksi layanannya diputus oleh sistem Android (sering terjadi di HyperOS/MIUI, penghemat baterai, atau setelah update aplikasi).\n\nSolusi:\n1. Buka Pengaturan Aksesibilitas.\n2. Matikan lalu nyalakan ulang 'Adam Studio · Kontrol Live'.\n3. Atur baterai Adam Studio ke 'Tidak ada pembatasan' & aktifkan Autostart bila tersedia."
+                            } else {
+                                stringResource(R.string.live_accessibility_dialog_desc)
+                            },
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showAccessibilityDisclosureDialog = false
+                                runCatching {
+                                    context.startActivity(LiveDeviceControlBridge.buildAccessibilitySettingsIntent())
+                                }.onFailure {
+                                    viewModel.showToast("Tidak dapat membuka Pengaturan Aksesibilitas.")
+                                }
+                            },
+                        ) {
+                            Text("Buka Pengaturan")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showAccessibilityDisclosureDialog = false }) {
+                            Text("Batal")
+                        }
+                    },
+                )
+            }
+
+            if (showOverlayPermissionDialog) {
+                AlertDialog(
+                    onDismissRequest = {
+                        showOverlayPermissionDialog = false
+                        continueScreenShareAfterOverlay = false
+                    },
+                    title = { Text(stringResource(R.string.live_overlay_permission_title)) },
+                    text = { Text(stringResource(R.string.live_overlay_permission_desc)) },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showOverlayPermissionDialog = false
+                                runCatching {
+                                    overlayPermissionLauncher.launch(LiveOverlayController.buildOverlayPermissionIntent(context))
+                                }.onFailure {
+                                    val cont = continueScreenShareAfterOverlay
+                                    continueScreenShareAfterOverlay = false
+                                    if (cont) launchScreenShareConsent()
+                                }
+                            },
+                        ) {
+                            Text("Izinkan Overlay")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                showOverlayPermissionDialog = false
+                                val cont = continueScreenShareAfterOverlay
+                                continueScreenShareAfterOverlay = false
+                                if (cont) launchScreenShareConsent()
+                            },
+                        ) {
+                            Text(if (continueScreenShareAfterOverlay) "Lanjut Tanpa Overlay" else "Batal")
+                        }
+                    },
                 )
             }
         }

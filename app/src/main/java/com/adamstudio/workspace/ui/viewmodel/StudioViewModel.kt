@@ -17,6 +17,7 @@ import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.ConversationContextConfig
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
+import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.McpApprovalDecision
 import com.adamstudio.workspace.data.model.McpConnectorConfig
 import com.adamstudio.workspace.data.model.McpConnectorTestResult
@@ -50,6 +51,7 @@ import com.adamstudio.workspace.ui.viewmodel.coordinators.DaytonaHostingCoordina
 import com.adamstudio.workspace.ui.viewmodel.coordinators.DaytonaSessionStateHolder
 import com.adamstudio.workspace.ui.viewmodel.coordinators.DaytonaWorkspaceCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.GitAndContextCoordinator
+import com.adamstudio.workspace.ui.viewmodel.coordinators.LiveSessionCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.McpConnectorCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.MediaAttachmentCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.StudioCoordinatorHost
@@ -98,6 +100,9 @@ class StudioViewModel(
     private val wavRecorder = container.createWavRecorder()
     private val speechHelper = container.createSpeechHelper()
     private val ttsController = container.createTtsController()
+    private val liveAudioEngine = container.createLiveAudioEngine()
+    private val liveOverlayController = container.createLiveOverlayController()
+    private val liveActionExecutor = container.createLiveActionExecutor()
 
     internal val sessionRegistry = StudioSessionRegistry()
     internal val convMutationLocks = ConcurrentHashMap<String, Mutex>()
@@ -486,6 +491,14 @@ class StudioViewModel(
     private val daytonaState: DaytonaSessionStateHolder = DaytonaSessionStateHolder(coordinatorHost)
     private val mediaCoordinator: MediaAttachmentCoordinator = MediaAttachmentCoordinator(coordinatorHost, geminiEngine, wavRecorder, speechHelper, ttsController)
     private val mcpConnectorCoordinator: McpConnectorCoordinator = McpConnectorCoordinator(coordinatorHost, mcpConnectorStore, mcpClient)
+    private val liveSessionCoordinator: LiveSessionCoordinator = LiveSessionCoordinator(
+        host = coordinatorHost,
+        keyPoolManager = keyPoolManager,
+        liveClient = container.geminiLiveClient,
+        audioEngine = liveAudioEngine,
+        overlayController = liveOverlayController,
+        actionExecutor = liveActionExecutor,
+    )
 
     private lateinit var daytonaWorkspaceCoordinator: DaytonaWorkspaceCoordinator
     private lateinit var daytonaFleetCoordinator: DaytonaFleetCoordinator
@@ -586,6 +599,9 @@ class StudioViewModel(
     val mcpTestingConnectorId: StateFlow<String?> get() = mcpConnectorCoordinator.testingConnectorId
     val mcpPendingApproval: StateFlow<McpPendingApproval?> get() = mcpConnectorCoordinator.pendingApproval
 
+    val liveSessionState: StateFlow<LiveSessionUiState> get() = liveSessionCoordinator.uiState
+    val liveSessionSheetOpen: StateFlow<Boolean> get() = liveSessionCoordinator.sheetOpen
+
     internal fun currentSessionKey(): String = sessionRegistry.currentSessionKey()
 
     internal fun syncActiveSessionUiState() {
@@ -654,6 +670,7 @@ class StudioViewModel(
         AgentForegroundService.stopStreamHandler = null
         stopAllStreaming()
         mcpConnectorCoordinator.cancelPendingApprovals()
+        liveSessionCoordinator.release()
         mediaCoordinator.release()
     }
 
@@ -1113,6 +1130,25 @@ class StudioViewModel(
 
     fun resolveMcpApproval(approvalId: String, decision: McpApprovalDecision) =
         mcpConnectorCoordinator.resolveApproval(approvalId, decision)
+
+    // Gemini Live Real-Time Screen Share & Duplex Voice
+    fun openLiveSessionSheet() = liveSessionCoordinator.openSheet()
+    fun closeLiveSessionSheet() = liveSessionCoordinator.closeSheet()
+    fun startLiveSession() = liveSessionCoordinator.startLiveSession()
+    fun onLiveMediaProjectionResult(resultCode: Int, data: Intent?) =
+        liveSessionCoordinator.onMediaProjectionResult(resultCode, data)
+    fun stopLiveScreenSharingOnly() = liveSessionCoordinator.stopScreenSharingOnly()
+    fun stopLiveSession() = liveSessionCoordinator.stopLiveSession()
+    fun toggleLiveMicMute() = liveSessionCoordinator.toggleMicMute()
+    fun sendLiveText(text: String): Boolean = liveSessionCoordinator.sendLiveText(text)
+    fun selectLiveModel(modelId: String) = liveSessionCoordinator.selectLiveModel(modelId)
+    fun selectLiveVoice(voiceName: String) = liveSessionCoordinator.selectLiveVoice(voiceName)
+    fun setLiveAutoOverlay(enabled: Boolean) = liveSessionCoordinator.setAutoOverlayEnabled(enabled)
+    fun setLiveDeviceControlEnabled(enabled: Boolean) = liveSessionCoordinator.setDeviceControlEnabled(enabled)
+    fun refreshLiveAccessibilityStatus(): Boolean = liveSessionCoordinator.refreshAccessibilityStatus()
+    fun canDrawLiveOverlay(): Boolean = liveSessionCoordinator.canDrawOverlay()
+    fun enterLiveOverlayHomeMode() = liveSessionCoordinator.enterOverlayHomeMode(delayMs = 0L)
+    fun clearLiveTranscripts() = liveSessionCoordinator.clearTranscripts()
 
     suspend fun analyzeGitHubPushDiff(owner: String, repo: String, branch: String, includeWorkflows: Boolean, createBranch: Boolean): Result<GitHubDiffSummary> =
         gitAndContextCoordinator.analyzeGitHubPushDiff(owner, repo, branch, includeWorkflows, createBranch)
