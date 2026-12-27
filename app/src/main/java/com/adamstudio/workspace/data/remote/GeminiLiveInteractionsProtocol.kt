@@ -128,104 +128,436 @@ object GeminiLiveInteractionsProtocol {
             .toString()
     }
 
-    fun parseServerMessage(rawJson: String): List<LiveServerEvent> {
-        val trimmed = rawJson.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        val root = runCatching { JSONObject(trimmed) }.getOrElse { err ->
-            return listOf(LiveServerEvent.Error("Payload Interactions Live tidak valid: ${err.message ?: "JSON error"}"))
+    fun parseServerMessage(rawJson: String): List<LiveServerEvent> =
+        InteractionsEventParser().parse(rawJson)
+
+    /**
+     * Stateful per-session parser for Live Interactions API streams.
+     *
+     * Accumulates streaming tool calls split across `step.start` -> `step.delta`
+     * (`arguments` / `arguments_delta` / `partial_arguments`) -> `step.stop`, while
+     * still handling one-shot `function_call` / `step.stop` / complete `step.delta` payloads.
+     */
+    class InteractionsEventParser {
+        private data class PendingToolStep(
+            val key: String,
+            var id: String,
+            var name: String,
+            val argsChunks: StringBuilder = StringBuilder(),
+            var completeArgsObj: JSONObject? = null,
+        )
+
+        private val lock = Any()
+        private val pendingCalls = LinkedHashMap<String, PendingToolStep>()
+        private val cancelledStepKeys = HashSet<String>()
+
+        fun reset() {
+            synchronized(lock) {
+                pendingCalls.clear()
+                cancelledStepKeys.clear()
+            }
         }
 
-        val eventType = root.optString("event_type").trim()
-        val events = mutableListOf<LiveServerEvent>()
-
-        when (eventType) {
-            "interaction.created" -> events.add(LiveServerEvent.SetupComplete)
-
-            "output.audio.append" -> {
-                val data = root.optString("data")
-                    .ifBlank { root.optJSONObject("delta")?.optString("data").orEmpty() }
-                val mime = root.optString("mime_type")
-                    .ifBlank { root.optString("mimeType") }
-                    .ifBlank { root.optJSONObject("delta")?.optString("mime_type").orEmpty() }
-                if (data.isNotEmpty()) {
-                    events.add(
-                        LiveServerEvent.AudioChunk(
-                            base64Pcm = data,
-                            sampleRateHz = GeminiLiveProtocol.parseSampleRateFromMime(mime),
-                        ),
-                    )
-                }
+        fun parse(rawJson: String): List<LiveServerEvent> {
+            val trimmed = rawJson.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val root = runCatching { JSONObject(trimmed) }.getOrElse { err ->
+                return listOf(LiveServerEvent.Error("Payload Interactions Live tidak valid: ${err.message ?: "JSON error"}"))
             }
 
-            "input.transcript.delta", "input.transcript.stop" -> {
-                val text = extractTranscriptText(root)
-                val finished = eventType.endsWith(".stop") || root.optBoolean("finished", false)
-                if (text.isNotEmpty() || finished) {
-                    events.add(LiveServerEvent.InputTranscription(text, finished))
-                }
-            }
+            val eventType = root.optString("event_type").trim()
+            val events = mutableListOf<LiveServerEvent>()
 
-            "output.transcript.delta", "output.transcript.stop" -> {
-                val text = extractTranscriptText(root)
-                val finished = eventType.endsWith(".stop") || root.optBoolean("finished", false)
-                if (text.isNotEmpty() || finished) {
-                    events.add(LiveServerEvent.OutputTranscription(text, finished))
-                }
-            }
+            when (eventType) {
+                "interaction.created" -> events.add(LiveServerEvent.SetupComplete)
 
-            "output.interrupted" -> events.add(LiveServerEvent.Interrupted)
-
-            "output.stop", "turn.completed" -> events.add(LiveServerEvent.TurnComplete)
-
-            "function_call" -> {
-                parseFunctionCallObject(root)?.let { events.add(LiveServerEvent.ToolCall(listOf(it))) }
-            }
-
-            "step.start", "step.delta" -> {
-                parseWrappedStepPayload(root, events)
-            }
-
-            "interaction.requires_reconnection" -> {
-                val timeLeft = root.optString("time_left")
-                    .ifBlank { root.optString("timeLeft") }
-                    .takeIf { it.isNotBlank() }
-                events.add(LiveServerEvent.GoAway(timeLeft))
-            }
-
-            "error" -> {
-                val errObj = root.optJSONObject("error")
-                val msg = errObj?.optString("message")?.takeIf { it.isNotBlank() }
-                    ?: root.optString("message").takeIf { it.isNotBlank() }
-                    ?: "Error Gemini Live Interactions (${errObj?.optInt("code", -1) ?: -1})"
-                events.add(LiveServerEvent.Error(msg))
-            }
-
-            "interaction.completed" -> {
-                // Lifecycle end acknowledgement; socket close handles teardown.
-            }
-
-            else -> {
-                // Defensively parse raw error objects even if event_type is omitted.
-                root.optJSONObject("error")?.let { errObj ->
-                    val msg = errObj.optString("message").ifBlank {
-                        "Error Gemini Live Interactions (${errObj.optInt("code", -1)})"
+                "output.audio.append" -> {
+                    val data = root.optString("data")
+                        .ifBlank { root.optJSONObject("delta")?.optString("data").orEmpty() }
+                    val mime = root.optString("mime_type")
+                        .ifBlank { root.optString("mimeType") }
+                        .ifBlank { root.optJSONObject("delta")?.optString("mime_type").orEmpty() }
+                    if (data.isNotEmpty()) {
+                        events.add(
+                            LiveServerEvent.AudioChunk(
+                                base64Pcm = data,
+                                sampleRateHz = GeminiLiveProtocol.parseSampleRateFromMime(mime),
+                            ),
+                        )
                     }
+                }
+
+                "input.transcript.delta", "input.transcript.stop" -> {
+                    val text = extractTranscriptText(root)
+                    val finished = eventType.endsWith(".stop") || root.optBoolean("finished", false)
+                    if (text.isNotEmpty() || finished) {
+                        events.add(LiveServerEvent.InputTranscription(text, finished))
+                    }
+                }
+
+                "output.transcript.delta", "output.transcript.stop" -> {
+                    val text = extractTranscriptText(root)
+                    val finished = eventType.endsWith(".stop") || root.optBoolean("finished", false)
+                    if (text.isNotEmpty() || finished) {
+                        events.add(LiveServerEvent.OutputTranscription(text, finished))
+                    }
+                }
+
+                "output.interrupted" -> events.add(LiveServerEvent.Interrupted)
+
+                "output.stop", "turn.completed" -> {
+                    flushAllPendingCalls(events)
+                    events.add(LiveServerEvent.TurnComplete)
+                }
+
+                "function_call", "output.function_call", "tool_call" -> {
+                    val directCalls = extractFunctionCallsFromContainer(root)
+                    if (directCalls.isNotEmpty()) {
+                        events.add(LiveServerEvent.ToolCall(directCalls))
+                    }
+                }
+
+                "function_call.cancelled", "tool_call.cancelled", "step.cancelled" -> {
+                    handleStepCancelled(root, events)
+                }
+
+                "step.start" -> handleStepStart(root, events)
+
+                "step.delta" -> handleStepDelta(root, events)
+
+                "step.stop" -> handleStepStop(root, events)
+
+                "interaction.requires_reconnection" -> {
+                    val timeLeft = root.optString("time_left")
+                        .ifBlank { root.optString("timeLeft") }
+                        .takeIf { it.isNotBlank() }
+                    events.add(LiveServerEvent.GoAway(timeLeft))
+                }
+
+                "error" -> {
+                    val errObj = root.optJSONObject("error")
+                    val msg = errObj?.optString("message")?.takeIf { it.isNotBlank() }
+                        ?: root.optString("message").takeIf { it.isNotBlank() }
+                        ?: "Error Gemini Live Interactions (${errObj?.optInt("code", -1) ?: -1})"
                     events.add(LiveServerEvent.Error(msg))
                 }
+
+                "interaction.completed" -> {
+                    flushAllPendingCalls(events)
+                }
+
+                else -> {
+                    // Defensively parse raw error objects or direct function calls even if event_type differs.
+                    root.optJSONObject("error")?.let { errObj ->
+                        val msg = errObj.optString("message").ifBlank {
+                            "Error Gemini Live Interactions (${errObj.optInt("code", -1)})"
+                        }
+                        events.add(LiveServerEvent.Error(msg))
+                    }
+                    val directCalls = extractFunctionCallsFromContainer(root)
+                    if (directCalls.isNotEmpty()) {
+                        events.add(LiveServerEvent.ToolCall(directCalls))
+                    }
+                }
+            }
+
+            return events
+        }
+
+        private fun handleStepStart(root: JSONObject, out: MutableList<LiveServerEvent>) {
+            val candidate = root.optJSONObject("step") ?: root.optJSONObject("delta") ?: return
+            val stepType = candidate.optString("type").trim().lowercase(Locale.ROOT)
+            if (isFunctionCallType(stepType)) {
+                val fnObj = unwrapFunctionCallCandidate(candidate)
+                val name = fnObj.optString("name").trim()
+                val id = extractCallId(fnObj).ifBlank { extractCallId(candidate) }.ifBlank { extractCallId(root) }
+                val key = resolveStepKey(root, candidate, id)
+                synchronized(lock) {
+                    cancelledStepKeys.remove(key)
+                    val pending = PendingToolStep(key = key, id = id, name = name)
+                    seedInitialArguments(fnObj, pending)
+                    pendingCalls[key] = pending
+                }
+                return
+            }
+            parseNonToolStepPayload(candidate, out)
+        }
+
+        private fun handleStepDelta(root: JSONObject, out: MutableList<LiveServerEvent>) {
+            val candidate = root.optJSONObject("delta") ?: root.optJSONObject("step") ?: return
+            val deltaType = candidate.optString("type").trim().lowercase(Locale.ROOT)
+            val id = extractCallId(candidate).ifBlank { extractCallId(root) }
+            val key = resolveStepKey(root, candidate, id)
+
+            if (isArgumentsDeltaType(deltaType) ||
+                (deltaType.isEmpty() && hasArgumentsDeltaField(candidate) && hasPendingStep(key, id))
+            ) {
+                synchronized(lock) {
+                    val pending = findPendingStepLocked(key, id)
+                    if (pending != null) {
+                        appendDeltaArguments(candidate, pending)
+                    }
+                }
+                return
+            }
+
+            if (isFunctionCallType(deltaType)) {
+                val fnObj = unwrapFunctionCallCandidate(candidate)
+                val callId = extractCallId(fnObj).ifBlank { id }
+                val callName = fnObj.optString("name").trim()
+                val hasArgs = hasAnyArgumentsField(fnObj)
+                synchronized(lock) {
+                    val existing = findPendingStepLocked(key, callId)
+                    if (existing != null) {
+                        if (callId.isNotBlank() && existing.id.isBlank()) existing.id = callId
+                        if (callName.isNotBlank() && existing.name.isBlank()) existing.name = callName
+                        appendDeltaArguments(fnObj, existing)
+                        return
+                    }
+                }
+                if (hasArgs) {
+                    parseFunctionCallObject(fnObj, fallbackId = callId)?.let {
+                        out.add(LiveServerEvent.ToolCall(listOf(it)))
+                    }
+                } else if (callName.isNotBlank()) {
+                    synchronized(lock) {
+                        pendingCalls[key] = PendingToolStep(key = key, id = callId, name = callName)
+                    }
+                }
+                return
+            }
+
+            parseNonToolStepPayload(candidate, out)
+        }
+
+        private fun handleStepStop(root: JSONObject, out: MutableList<LiveServerEvent>) {
+            val stepObj = root.optJSONObject("step") ?: root.optJSONObject("delta")
+            val id = stepObj?.let { extractCallId(it) }.orEmpty().ifBlank { extractCallId(root) }
+            val key = resolveStepKey(root, stepObj, id)
+
+            val finalizedCall: LiveToolCall? = synchronized(lock) {
+                if (cancelledStepKeys.remove(key) || (id.isNotBlank() && cancelledStepKeys.remove(id))) {
+                    pendingCalls.remove(key)
+                    return@synchronized null
+                }
+                val pending = removePendingStepLocked(key, id)
+                if (pending != null) {
+                    if (stepObj != null) {
+                        val fnObj = unwrapFunctionCallCandidate(stepObj)
+                        val stepName = fnObj.optString("name").trim()
+                        val stepId = extractCallId(fnObj).ifBlank { id }
+                        if (pending.name.isBlank() && stepName.isNotBlank()) pending.name = stepName
+                        if (pending.id.isBlank() && stepId.isNotBlank()) pending.id = stepId
+                        if (pending.completeArgsObj == null && pending.argsChunks.isEmpty()) {
+                            seedInitialArguments(fnObj, pending)
+                        }
+                    }
+                    buildFinalizedToolCall(pending)
+                } else if (stepObj != null && isFunctionCallType(stepObj.optString("type").trim().lowercase(Locale.ROOT))) {
+                    val fnObj = unwrapFunctionCallCandidate(stepObj)
+                    parseFunctionCallObject(fnObj, fallbackId = id)
+                } else {
+                    null
+                }
+            }
+
+            if (finalizedCall != null) {
+                out.add(LiveServerEvent.ToolCall(listOf(finalizedCall)))
+                return
+            }
+
+            if (stepObj != null) {
+                val stepType = stepObj.optString("type").trim().lowercase(Locale.ROOT)
+                if (stepType == "output_transcript" || stepType == "transcript") {
+                    val text = extractTranscriptText(stepObj)
+                    out.add(LiveServerEvent.OutputTranscription(text, finished = true))
+                } else if (stepType == "input_transcript") {
+                    val text = extractTranscriptText(stepObj)
+                    out.add(LiveServerEvent.InputTranscription(text, finished = true))
+                }
             }
         }
 
-        return events
+        private fun handleStepCancelled(root: JSONObject, out: MutableList<LiveServerEvent>) {
+            val stepObj = root.optJSONObject("step") ?: root.optJSONObject("delta")
+            val id = stepObj?.let { extractCallId(it) }.orEmpty().ifBlank { extractCallId(root) }
+            val key = resolveStepKey(root, stepObj, id)
+            val cancelledIds = mutableListOf<String>()
+            synchronized(lock) {
+                cancelledStepKeys.add(key)
+                if (id.isNotBlank()) cancelledStepKeys.add(id)
+                val removed = removePendingStepLocked(key, id)
+                val resolvedId = removed?.id?.takeIf { it.isNotBlank() } ?: id
+                if (resolvedId.isNotBlank()) cancelledIds.add(resolvedId)
+            }
+            if (cancelledIds.isNotEmpty()) {
+                out.add(LiveServerEvent.ToolCallCancelled(cancelledIds))
+            }
+        }
+
+        private fun flushAllPendingCalls(out: MutableList<LiveServerEvent>) {
+            val ready = synchronized(lock) {
+                if (pendingCalls.isEmpty()) return@synchronized emptyList()
+                val items = pendingCalls.values.mapNotNull { buildFinalizedToolCall(it) }
+                pendingCalls.clear()
+                cancelledStepKeys.clear()
+                items
+            }
+            if (ready.isNotEmpty()) {
+                out.add(LiveServerEvent.ToolCall(ready))
+            }
+        }
+
+        private fun hasPendingStep(key: String, id: String): Boolean = synchronized(lock) {
+            pendingCalls.containsKey(key) ||
+                (id.isNotBlank() && pendingCalls.values.any { it.id == id }) ||
+                pendingCalls.size == 1
+        }
+
+        private fun findPendingStepLocked(key: String, id: String): PendingToolStep? {
+            pendingCalls[key]?.let { return it }
+            if (id.isNotBlank()) {
+                pendingCalls.values.firstOrNull { it.id == id }?.let { return it }
+            }
+            return if (pendingCalls.size == 1) pendingCalls.values.first() else null
+        }
+
+        private fun removePendingStepLocked(key: String, id: String): PendingToolStep? {
+            pendingCalls.remove(key)?.let { return it }
+            if (id.isNotBlank()) {
+                val matchKey = pendingCalls.entries.firstOrNull { it.value.id == id }?.key
+                if (matchKey != null) return pendingCalls.remove(matchKey)
+            }
+            if (pendingCalls.size == 1) {
+                val onlyKey = pendingCalls.keys.first()
+                return pendingCalls.remove(onlyKey)
+            }
+            return null
+        }
+
+        private fun resolveStepKey(root: JSONObject, child: JSONObject?, callId: String): String {
+            if (root.has("index") && !root.isNull("index")) {
+                return "idx:${root.optInt("index")}"
+            }
+            if (root.has("step_index") && !root.isNull("step_index")) {
+                return "idx:${root.optInt("step_index")}"
+            }
+            val stepId = root.optString("step_id").trim()
+                .ifBlank { child?.optString("step_id")?.trim().orEmpty() }
+            if (stepId.isNotEmpty()) return "step:$stepId"
+            if (callId.isNotBlank()) return "id:$callId"
+            return "default"
+        }
+
+        private fun seedInitialArguments(obj: JSONObject, pending: PendingToolStep) {
+            val raw = when {
+                obj.has("arguments") && !obj.isNull("arguments") -> obj.opt("arguments")
+                obj.has("args") && !obj.isNull("args") -> obj.opt("args")
+                obj.has("partial_arguments") && !obj.isNull("partial_arguments") -> obj.opt("partial_arguments")
+                obj.has("arguments_delta") && !obj.isNull("arguments_delta") -> obj.opt("arguments_delta")
+                else -> null
+            } ?: return
+            when (raw) {
+                is JSONObject -> if (raw.length() > 0) pending.completeArgsObj = raw
+                is String -> {
+                    val trimmed = raw.trim()
+                    if (trimmed.isNotEmpty() && trimmed != "{}") {
+                        pending.argsChunks.append(raw)
+                    }
+                }
+            }
+        }
+
+        private fun appendDeltaArguments(obj: JSONObject, pending: PendingToolStep) {
+            val raw = when {
+                obj.has("partial_arguments") && !obj.isNull("partial_arguments") -> obj.opt("partial_arguments")
+                obj.has("arguments_delta") && !obj.isNull("arguments_delta") -> obj.opt("arguments_delta")
+                obj.has("arguments") && !obj.isNull("arguments") -> obj.opt("arguments")
+                obj.has("args") && !obj.isNull("args") -> obj.opt("args")
+                obj.has("delta") && !obj.isNull("delta") -> obj.opt("delta")
+                else -> null
+            } ?: return
+            when (raw) {
+                is JSONObject -> {
+                    if (raw.length() > 0 || pending.argsChunks.isEmpty()) {
+                        pending.completeArgsObj = raw
+                    }
+                }
+                is String -> pending.argsChunks.append(raw)
+            }
+        }
+
+        private fun buildFinalizedToolCall(pending: PendingToolStep): LiveToolCall? {
+            val cleanName = pending.name.trim()
+            if (cleanName.isEmpty()) return null
+            val streamed = pending.argsChunks.toString().trim()
+            val argsJson = when {
+                streamed.isNotEmpty() -> streamed
+                pending.completeArgsObj != null -> pending.completeArgsObj.toString()
+                else -> "{}"
+            }
+            return LiveToolCall(
+                id = pending.id,
+                name = cleanName,
+                argsJson = argsJson,
+            )
+        }
     }
 
-    private fun parseWrappedStepPayload(root: JSONObject, out: MutableList<LiveServerEvent>) {
-        val candidate = root.optJSONObject("delta")
-            ?: root.optJSONObject("step")
-            ?: return
-        when (candidate.optString("type").trim().lowercase(Locale.ROOT)) {
-            "function_call" -> parseFunctionCallObject(candidate)?.let {
-                out.add(LiveServerEvent.ToolCall(listOf(it)))
+    private fun isFunctionCallType(type: String): Boolean =
+        type == "function_call" || type == "tool_call" || type == "tool_use"
+
+    private fun isArgumentsDeltaType(type: String): Boolean =
+        type == "arguments" ||
+            type == "arguments_delta" ||
+            type == "function_call_arguments" ||
+            type == "partial_arguments"
+
+    private fun hasArgumentsDeltaField(obj: JSONObject): Boolean =
+        obj.has("partial_arguments") ||
+            obj.has("arguments_delta") ||
+            (obj.has("arguments") && !obj.has("name")) ||
+            (obj.has("delta") && obj.opt("delta") is String)
+
+    private fun hasAnyArgumentsField(obj: JSONObject): Boolean =
+        obj.has("arguments") || obj.has("args") || obj.has("partial_arguments") || obj.has("arguments_delta")
+
+    private fun unwrapFunctionCallCandidate(obj: JSONObject): JSONObject =
+        obj.optJSONObject("function_call")
+            ?: obj.optJSONObject("call")
+            ?: obj
+
+    private fun extractCallId(obj: JSONObject): String =
+        obj.optString("call_id").trim()
+            .ifBlank { obj.optString("id").trim() }
+
+    private fun extractFunctionCallsFromContainer(root: JSONObject): List<LiveToolCall> {
+        val calls = mutableListOf<LiveToolCall>()
+        root.optJSONArray("function_calls")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                parseFunctionCallObject(unwrapFunctionCallCandidate(item))?.let { calls.add(it) }
             }
+        }
+        root.optJSONArray("outputs")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (isFunctionCallType(item.optString("type").trim().lowercase(Locale.ROOT))) {
+                    parseFunctionCallObject(unwrapFunctionCallCandidate(item))?.let { calls.add(it) }
+                }
+            }
+        }
+        if (calls.isEmpty()) {
+            val singleCandidate = root.optJSONObject("function_call")
+                ?: root.optJSONObject("call")
+                ?: root
+            parseFunctionCallObject(singleCandidate)?.let { calls.add(it) }
+        }
+        return calls
+    }
+
+    private fun parseNonToolStepPayload(candidate: JSONObject, out: MutableList<LiveServerEvent>) {
+        when (candidate.optString("type").trim().lowercase(Locale.ROOT)) {
             "audio", "output_audio" -> {
                 val data = candidate.optString("data")
                 val mime = candidate.optString("mime_type").ifBlank { candidate.optString("mimeType") }
@@ -273,13 +605,14 @@ object GeminiLiveInteractionsProtocol {
         return obj.optString("transcript")
     }
 
-    private fun parseFunctionCallObject(obj: JSONObject): LiveToolCall? {
+    private fun parseFunctionCallObject(obj: JSONObject, fallbackId: String = ""): LiveToolCall? {
         val name = obj.optString("name").trim()
         if (name.isEmpty()) return null
-        val id = obj.optString("call_id").ifBlank { obj.optString("id") }
+        val id = extractCallId(obj).ifBlank { fallbackId.trim() }
         val argsRaw = when {
             obj.has("arguments") -> normalizeArgsToJsonString(obj.opt("arguments"))
             obj.has("args") -> normalizeArgsToJsonString(obj.opt("args"))
+            obj.has("partial_arguments") -> normalizeArgsToJsonString(obj.opt("partial_arguments"))
             else -> "{}"
         }
         return LiveToolCall(id = id, name = name, argsJson = argsRaw)

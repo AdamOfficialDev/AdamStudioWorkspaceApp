@@ -51,6 +51,7 @@ open class GeminiLiveClient(
     private var activeApiKey: String = ""
     @Volatile
     private var activeProtocol: LiveProtocolMode = LiveProtocolMode.BIDI_GENERATE_CONTENT
+    private val interactionsParser = GeminiLiveInteractionsProtocol.InteractionsEventParser()
 
     override val isConnected: Boolean
         get() = activeWebSocket != null && setupReady.get()
@@ -90,6 +91,7 @@ open class GeminiLiveClient(
         activeApiKey = cleanKey
         activeProtocol = protocol
         setupReady.set(false)
+        interactionsParser.reset()
 
         val reqBuilder = Request.Builder().url(url)
         if (protocol == LiveProtocolMode.LIVE_INTERACTIONS) {
@@ -165,7 +167,7 @@ open class GeminiLiveClient(
     ) {
         val events = when (protocol) {
             LiveProtocolMode.LIVE_INTERACTIONS ->
-                GeminiLiveInteractionsProtocol.parseServerMessage(rawJson)
+                interactionsParser.parse(rawJson)
             LiveProtocolMode.BIDI_GENERATE_CONTENT ->
                 GeminiLiveProtocol.parseServerMessage(rawJson)
         }
@@ -250,6 +252,7 @@ open class GeminiLiveClient(
         val protocol = activeProtocol
         activeWebSocket = null
         activeApiKey = ""
+        interactionsParser.reset()
         if (ws != null) {
             if (wasReady && protocol == LiveProtocolMode.LIVE_INTERACTIONS) {
                 runCatching { ws.send(GeminiLiveInteractionsProtocol.buildInteractionCompleteJson()) }

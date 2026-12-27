@@ -80,6 +80,7 @@ open class GeminiLiveWebRtcClient(
     private var previousAudioMode: Int? = null
     private var previousSpeakerphone: Boolean? = null
     private var focusRequest: AudioFocusRequest? = null
+    private val interactionsParser = GeminiLiveInteractionsProtocol.InteractionsEventParser()
 
     override val isConnected: Boolean
         get() = setupCompleteDispatched.get() && peerConnection != null && eventsChannelOpen.get()
@@ -116,6 +117,7 @@ open class GeminiLiveWebRtcClient(
         eventsChannelOpen.set(false)
         micMuted.set(false)
         videoEnabled.set(false)
+        interactionsParser.reset()
 
         ioScope.launch {
             try {
@@ -142,9 +144,9 @@ open class GeminiLiveWebRtcClient(
 
                 callbacks.onSocketOpened()
 
-                configureAudioRouting()
+                val audioAttrs = configureAudioRouting()
                 val iceGatheringDone = CompletableDeferred<Unit>()
-                val pc = createPeerConnectionAndTracks(ctx, myGen, callbacks, iceGatheringDone)
+                val pc = createPeerConnectionAndTracks(ctx, myGen, audioAttrs, callbacks, iceGatheringDone)
                 if (pc == null || !isCurrent(myGen)) {
                     if (isCurrent(myGen)) {
                         disconnect()
@@ -205,6 +207,7 @@ open class GeminiLiveWebRtcClient(
     private fun createPeerConnectionAndTracks(
         ctx: Context,
         myGen: Long,
+        audioAttrs: AudioAttributes,
         callbacks: GeminiLiveCallbacks,
         iceGatheringDone: CompletableDeferred<Unit>,
     ): PeerConnection? = synchronized(resourceLock) {
@@ -213,6 +216,7 @@ open class GeminiLiveWebRtcClient(
 
         val egl = EglBase.create().also { eglBase = it }
         val adm = JavaAudioDeviceModule.builder(ctx)
+            .setAudioAttributes(audioAttrs)
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
             .createAudioDeviceModule()
@@ -274,12 +278,7 @@ open class GeminiLiveWebRtcClient(
             },
         ) ?: return null
 
-        val audioConstraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
-        }
+        val audioConstraints = buildAudioMediaConstraints()
         val aSource = factory.createAudioSource(audioConstraints).also { audioSource = it }
         val aTrack = factory.createAudioTrack("adam_live_audio", aSource).apply {
             setEnabled(!micMuted.get())
@@ -353,8 +352,8 @@ open class GeminiLiveWebRtcClient(
         }
     }
 
-    private fun handleServerEventJson(rawJson: String, callbacks: GeminiLiveCallbacks) {
-        val events = GeminiLiveInteractionsProtocol.parseServerMessage(rawJson)
+    internal fun handleServerEventJson(rawJson: String, callbacks: GeminiLiveCallbacks) {
+        val events = interactionsParser.parse(rawJson)
         for (event in events) {
             when (event) {
                 LiveServerEvent.SetupComplete -> eventsChannelOpen.set(true)
@@ -552,6 +551,7 @@ open class GeminiLiveWebRtcClient(
         videoEnabled.set(false)
         activeApiKey = ""
         activeAuthToken = ""
+        interactionsParser.reset()
 
         synchronized(resourceLock) {
             val dc = eventsChannel
@@ -596,15 +596,63 @@ open class GeminiLiveWebRtcClient(
         }.getOrDefault(false)
     }
 
-    private fun configureAudioRouting() {
-        val am = audioManager ?: return
-        runCatching {
+    private fun configureAudioRouting(): AudioAttributes {
+        val defaultAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val am = audioManager ?: run {
+            routeLabel = "Speaker"
+            return defaultAttrs
+        }
+        return runCatching {
             if (previousAudioMode == null) previousAudioMode = am.mode
             @Suppress("DEPRECATION")
             if (previousSpeakerphone == null) previousSpeakerphone = am.isSpeakerphoneOn
 
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            var communicationRouteOk = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val headset = devices.firstOrNull { isExternalHeadsetType(it.type) }
+                val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                val target = headset ?: speaker
+                if (target != null) {
+                    val ok = am.setCommunicationDevice(target)
+                    communicationRouteOk = ok
+                    routeLabel = when {
+                        !ok -> "Media"
+                        headset != null -> headsetLabelForType(headset.type)
+                        else -> "Speaker"
+                    }
+                    if (!ok) {
+                        am.mode = AudioManager.MODE_NORMAL
+                    }
+                } else {
+                    communicationRouteOk = false
+                    am.mode = AudioManager.MODE_NORMAL
+                    routeLabel = "Media"
+                }
+            } else {
+                val hasExternal = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .any { isExternalHeadsetType(it.type) }
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = !hasExternal
+                routeLabel = if (hasExternal) "Headset" else "Speaker"
+            }
+
+            val voiceCallVol = runCatching { am.getStreamVolume(AudioManager.STREAM_VOICE_CALL) }.getOrDefault(1)
+            val resolvedUsage = resolveAudioUsage(communicationRouteOk, voiceCallVol)
+            if (resolvedUsage == AudioAttributes.USAGE_MEDIA && communicationRouteOk) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                }
+                am.mode = AudioManager.MODE_NORMAL
+                routeLabel = "Media"
+            }
+
             val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setUsage(resolvedUsage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
@@ -613,30 +661,13 @@ open class GeminiLiveWebRtcClient(
                 .build()
             focusRequest = req
             am.requestAudioFocus(req)
-
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val devices = am.availableCommunicationDevices
-                val headset = devices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                }
-                val target = headset ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                if (target != null) {
-                    am.setCommunicationDevice(target)
-                    routeLabel = if (headset != null) "Headset" else "Speaker"
-                } else {
-                    routeLabel = "Default"
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                val hasWired = am.isWiredHeadsetOn || am.isBluetoothScoOn
-                @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = !hasWired
-                routeLabel = if (hasWired) "Headset" else "Speaker"
-            }
+            attrs
+        }.getOrElse {
+            routeLabel = "Media"
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
         }
     }
 
@@ -687,6 +718,42 @@ open class GeminiLiveWebRtcClient(
                         .createInitializationOptions(),
                 )
             }
+        }
+
+        internal fun buildAudioMediaConstraints(): MediaConstraints = MediaConstraints().apply {
+            // Keep AEC/NS/HPF enabled, but disable AGC so speaker bleed during quiet pauses
+            // is not amplified into false VAD interruptions / initial-word AEC clipping.
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+        }
+
+        internal fun resolveAudioUsage(communicationRouteOk: Boolean, voiceCallStreamVolume: Int): Int {
+            return if (!communicationRouteOk || voiceCallStreamVolume <= 0) {
+                AudioAttributes.USAGE_MEDIA
+            } else {
+                AudioAttributes.USAGE_VOICE_COMMUNICATION
+            }
+        }
+
+        internal fun isExternalHeadsetType(type: Int): Boolean = when (type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            -> true
+            else -> false
+        }
+
+        internal fun headsetLabelForType(type: Int): String = when (type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            -> "Bluetooth"
+            else -> "Headset"
         }
     }
 }

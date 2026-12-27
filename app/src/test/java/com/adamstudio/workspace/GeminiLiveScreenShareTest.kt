@@ -2782,6 +2782,315 @@ class GeminiLiveScreenShareTest {
         client.disconnect()
     }
 
+    @Test
+    fun `interactions stateful parser assembles chunked step start delta stop parallel calls cancellations and turn flushes`() {
+        val parser = GeminiLiveInteractionsProtocol.InteractionsEventParser()
+
+        // 1. Streaming single call across step.start -> 2x step.delta -> step.stop (never emits empty {} early).
+        assertTrue(
+            parser.parse(
+                """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_tt","name":"open_app","arguments":{}}}""",
+            ).isEmpty(),
+        )
+        assertTrue(
+            parser.parse(
+                """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"{\"app_"}}""",
+            ).isEmpty(),
+        )
+        assertTrue(
+            parser.parse(
+                """{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments_delta":"name\":\"TikTok\"}"}}""",
+            ).isEmpty(),
+        )
+        val stopEvents = parser.parse("""{"event_type":"step.stop","index":0}""")
+        assertEquals(1, stopEvents.size)
+        val ttCall = (stopEvents.single() as LiveServerEvent.ToolCall).calls.single()
+        assertEquals("call_tt", ttCall.id)
+        assertEquals("open_app", ttCall.name)
+        assertEquals("""{"app_name":"TikTok"}""", ttCall.argsJson)
+
+        // 2. Concurrent interleaved calls resolved by index & id fallback (even when delta omits type/index), plus zero-arg tool & cancellation.
+        assertTrue(
+            parser.parse("""{"event_type":"step.start","index":1,"step":{"type":"function_call","id":"c_obs","name":"observe_screen"}}""").isEmpty(),
+        )
+        assertTrue(
+            parser.parse("""{"event_type":"step.start","index":2,"step":{"type":"function_call","id":"c_yt","name":"open_app"}}""").isEmpty(),
+        )
+        assertTrue(
+            parser.parse("""{"event_type":"step.start","index":3,"step":{"type":"function_call","id":"c_cancel","name":"tap_node"}}""").isEmpty(),
+        )
+        // Untyped delta matched by call_id while multiple steps are pending.
+        assertTrue(
+            parser.parse("""{"event_type":"step.delta","delta":{"id":"c_yt","partial_arguments":"{\"app_name\":\"YouTube\"}"}}""").isEmpty(),
+        )
+        val cancelled = parser.parse("""{"event_type":"step.cancelled","index":3,"id":"c_cancel"}""")
+        assertEquals(listOf(LiveServerEvent.ToolCallCancelled(listOf("c_cancel"))), cancelled)
+        assertTrue(parser.parse("""{"event_type":"step.stop","index":3}""").isEmpty())
+
+        val obsDone = parser.parse("""{"event_type":"step.stop","index":1}""")
+        val obsCall = (obsDone.single() as LiveServerEvent.ToolCall).calls.single()
+        assertEquals("c_obs", obsCall.id)
+        assertEquals("observe_screen", obsCall.name)
+        assertEquals("{}", obsCall.argsJson)
+
+        // Turn completion flushes un-stopped call before TurnComplete.
+        val turnEvents = parser.parse("""{"event_type":"output.stop"}""")
+        assertEquals(2, turnEvents.size)
+        val flushedCall = (turnEvents[0] as LiveServerEvent.ToolCall).calls.single()
+        assertEquals("c_yt", flushedCall.id)
+        assertEquals("""{"app_name":"YouTube"}""", flushedCall.argsJson)
+        assertEquals(LiveServerEvent.TurnComplete, turnEvents[1])
+
+        // 3. Alternative direct envelopes (output.function_call / tool_call / outputs array) + step.stop carrying full step payload.
+        val outputsDirect = parser.parse(
+            """{"event_type":"response.done","outputs":[{"type":"function_call","call":{"id":"c_out","name":"open_app","arguments":{"app_name":"Chrome"}}}]}""",
+        )
+        assertEquals("c_out", (outputsDirect.single() as LiveServerEvent.ToolCall).calls.single().id)
+        val stepStopOnly = parser.parse(
+            """{"event_type":"step.stop","index":5,"step":{"type":"function_call","id":"c_s5","name":"open_app","arguments":{"app_name":"WhatsApp"}}}""",
+        )
+        assertEquals("c_s5", (stepStopOnly.single() as LiveServerEvent.ToolCall).calls.single().id)
+    }
+
+    @Test
+    fun `real GeminiLiveClient and GeminiLiveWebRtcClient assemble streaming duplex tool calls and reset stale parser state`() {
+        data class RecordedWs(
+            val request: okhttp3.Request,
+            val listener: okhttp3.WebSocketListener,
+            val sent: MutableList<String> = mutableListOf(),
+        ) {
+            val socket: okhttp3.WebSocket = object : okhttp3.WebSocket {
+                override fun request(): okhttp3.Request = this@RecordedWs.request
+                override fun queueSize(): Long = 0L
+                override fun send(text: String): Boolean { sent.add(text); return true }
+                override fun send(bytes: okio.ByteString): Boolean = true
+                override fun close(code: Int, reason: String?): Boolean = true
+                override fun cancel() {}
+            }
+        }
+        val sockets = mutableListOf<RecordedWs>()
+        val wsClient = GeminiLiveClient(
+            object : OkHttpClient() {
+                override fun newWebSocket(req: okhttp3.Request, listener: okhttp3.WebSocketListener): okhttp3.WebSocket {
+                    return RecordedWs(req, listener).also { sockets.add(it) }.socket
+                }
+            },
+        )
+        val receivedCalls = mutableListOf<LiveToolCall>()
+        val callbacks = object : GeminiLiveCallbacks {
+            override fun onSocketOpened() {}
+            override fun onSetupComplete() {}
+            override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {}
+            override fun onTextPart(text: String) {}
+            override fun onInputTranscription(text: String, finished: Boolean) {}
+            override fun onOutputTranscription(text: String, finished: Boolean) {}
+            override fun onToolCalls(calls: List<LiveToolCall>) { receivedCalls.addAll(calls) }
+            override fun onToolCallsCancelled(ids: List<String>) {}
+            override fun onInterrupted() {}
+            override fun onTurnComplete() {}
+            override fun onGoAway(timeLeft: String?) {}
+            override fun onClosed(code: Int, reason: String) {}
+            override fun onFailure(message: String, statusCode: Int?) {}
+        }
+
+        // 1. WebSocket (gemini-live-duplex-1): incomplete step on disconnect must NOT leak after reconnect.
+        wsClient.connect(
+            "https://generativelanguage.googleapis.com/v1beta",
+            "AIzaDuplexTestKey123",
+            LiveSessionConfig(modelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID),
+            callbacks,
+        )
+        val ws1 = sockets.last()
+        val okResp = okhttp3.Response.Builder()
+            .request(ws1.request)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(101)
+            .message("Switching Protocols")
+            .build()
+        ws1.listener.onOpen(ws1.socket, okResp)
+        ws1.listener.onMessage(ws1.socket, """{"event_type":"interaction.created"}""")
+        ws1.listener.onMessage(ws1.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"stale_call","name":"open_app"}}""")
+        assertTrue(receivedCalls.isEmpty())
+        wsClient.disconnect()
+
+        wsClient.connect(
+            "https://generativelanguage.googleapis.com/v1beta",
+            "AIzaDuplexTestKey123",
+            LiveSessionConfig(modelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID),
+            callbacks,
+        )
+        val ws2 = sockets.last()
+        ws2.listener.onOpen(ws2.socket, okResp)
+        ws2.listener.onMessage(ws2.socket, """{"event_type":"interaction.created"}""")
+        // Stale step.stop without new step.start must NOT resurrect stale_call from previous session.
+        ws2.listener.onMessage(ws2.socket, """{"event_type":"step.stop","index":0}""")
+        assertTrue(receivedCalls.isEmpty())
+
+        ws2.listener.onMessage(ws2.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"live_tt","name":"open_app"}}""")
+        ws2.listener.onMessage(ws2.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"{\"app_name\":\"TikTok\"}"}}""")
+        assertTrue(receivedCalls.isEmpty())
+        ws2.listener.onMessage(ws2.socket, """{"event_type":"step.stop","index":0}""")
+        assertEquals(1, receivedCalls.size)
+        assertEquals("live_tt", receivedCalls.single().id)
+        assertEquals("""{"app_name":"TikTok"}""", receivedCalls.single().argsJson)
+        assertTrue(wsClient.sendToolResponse("live_tt", "open_app", JSONObject().put("ok", true)))
+        assertEquals("function_result", JSONObject(ws2.sent.last()).getString("event_type"))
+        wsClient.disconnect()
+
+        // 2. WebRTC DataChannel parser path also assembles chunked step.start -> step.delta -> step.stop & resets on disconnect.
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val rtcClient = GeminiLiveWebRtcClient(app, GeminiLiveWebRtcSignalingClient(OkHttpClient()))
+        receivedCalls.clear()
+        rtcClient.handleServerEventJson("""{"event_type":"step.start","index":4,"step":{"type":"function_call","id":"rtc_yt","name":"open_app"}}""", callbacks)
+        rtcClient.handleServerEventJson("""{"event_type":"step.delta","index":4,"delta":{"type":"arguments","partial_arguments":"{\"app_name\":\"YouTube\"}"}}""", callbacks)
+        assertTrue(receivedCalls.isEmpty())
+        rtcClient.handleServerEventJson("""{"event_type":"step.stop","index":4}""", callbacks)
+        assertEquals(1, receivedCalls.size)
+        assertEquals("rtc_yt", receivedCalls.single().id)
+        assertEquals("""{"app_name":"YouTube"}""", receivedCalls.single().argsJson)
+
+        // Unclosed step cleared on disconnect().
+        receivedCalls.clear()
+        rtcClient.handleServerEventJson("""{"event_type":"step.start","index":7,"step":{"type":"function_call","id":"rtc_stale","name":"open_app"}}""", callbacks)
+        rtcClient.disconnect()
+        rtcClient.handleServerEventJson("""{"event_type":"step.stop","index":7}""", callbacks)
+        assertTrue(receivedCalls.isEmpty())
+    }
+
+    @Test
+    fun `webrtc audio constraints disable AGC gain pumping audio routing falls back cleanly and prompt enforces tool honesty`() {
+        val constraints = GeminiLiveWebRtcClient.buildAudioMediaConstraints().mandatory
+            .associate { it.key to it.value }
+        assertEquals("true", constraints["googEchoCancellation"])
+        assertEquals("false", constraints["googAutoGainControl"])
+        assertEquals("true", constraints["googNoiseSuppression"])
+        assertEquals("true", constraints["googHighpassFilter"])
+
+        assertEquals(
+            android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION,
+            GeminiLiveWebRtcClient.resolveAudioUsage(communicationRouteOk = true, voiceCallStreamVolume = 4),
+        )
+        assertEquals(
+            android.media.AudioAttributes.USAGE_MEDIA,
+            GeminiLiveWebRtcClient.resolveAudioUsage(communicationRouteOk = false, voiceCallStreamVolume = 4),
+        )
+        assertEquals(
+            android.media.AudioAttributes.USAGE_MEDIA,
+            GeminiLiveWebRtcClient.resolveAudioUsage(communicationRouteOk = true, voiceCallStreamVolume = 0),
+        )
+
+        assertTrue(GeminiLiveWebRtcClient.isExternalHeadsetType(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP))
+        assertTrue(GeminiLiveWebRtcClient.isExternalHeadsetType(android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES))
+        assertEquals("Bluetooth", GeminiLiveWebRtcClient.headsetLabelForType(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP))
+        assertEquals("Headset", GeminiLiveWebRtcClient.headsetLabelForType(android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES))
+
+        assertTrue(LivePromptCatalog.DEFAULT_SYSTEM_INSTRUCTION.contains("KEJUJURAN EKSEKUSI TOOL"))
+        assertTrue(LivePromptCatalog.DEFAULT_SYSTEM_INSTRUCTION.contains("ok=true"))
+    }
+
+    @Test
+    fun `coordinator end-to-end duplex streaming step start delta stop executes open_app and sends function_result`() = runTest(testDispatcher) {
+        data class RecordedSocket(
+            val request: okhttp3.Request,
+            val listener: okhttp3.WebSocketListener,
+            val sent: java.util.concurrent.CopyOnWriteArrayList<String> = java.util.concurrent.CopyOnWriteArrayList(),
+        ) {
+            val socket: okhttp3.WebSocket = object : okhttp3.WebSocket {
+                override fun request(): okhttp3.Request = this@RecordedSocket.request
+                override fun queueSize(): Long = 0L
+                override fun send(text: String): Boolean { sent.add(text); return true }
+                override fun send(bytes: okio.ByteString): Boolean = true
+                override fun close(code: Int, reason: String?): Boolean = true
+                override fun cancel() {}
+            }
+        }
+        val sockets = mutableListOf<RecordedSocket>()
+        val realLiveClient = GeminiLiveClient(
+            object : OkHttpClient() {
+                override fun newWebSocket(request: okhttp3.Request, listener: okhttp3.WebSocketListener): okhttp3.WebSocket {
+                    return RecordedSocket(request, listener).also { sockets.add(it) }.socket
+                }
+            },
+        )
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+        val host = FakeCoordinatorHost(
+            application = app,
+            scope = scope,
+            initialSettings = AppSettings(
+                apiKey = "AIzaDuplexE2EKey",
+                liveModelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                liveTransportMode = LiveTransportMode.WEBSOCKET,
+                liveAutoOverlay = false,
+                liveDeviceControlEnabled = true,
+            ),
+        )
+        val actionExec = FakeActionExecutor()
+        val coordinator = LiveSessionCoordinator(
+            host = host,
+            keyPoolManager = KeyPoolCooldownManager(SettingsStore(app)),
+            liveClient = realLiveClient,
+            audioEngine = FakeLiveAudioEngine(),
+            overlayController = FakeLiveOverlayController(app, overlayAllowed = false),
+            actionExecutor = actionExec,
+            navigateToHome = {},
+            startServiceVoiceOnly = {},
+            startServiceScreenShare = { _, _, _ -> },
+            stopServiceProjectionOnly = {},
+            stopServiceAll = {},
+        )
+
+        coordinator.startLiveSession()
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            sockets.isNotEmpty()
+        }
+        val ws = sockets.single()
+        val okResp = okhttp3.Response.Builder()
+            .request(ws.request)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(101)
+            .message("Switching Protocols")
+            .build()
+        ws.listener.onOpen(ws.socket, okResp)
+        ws.listener.onMessage(ws.socket, """{"event_type":"interaction.created"}""")
+        runCurrent()
+        assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
+
+        // Verify interaction.create contains tool declarations + anti-hallucination rule.
+        val setupPayload = JSONObject(ws.sent.first())
+        assertEquals("interaction.create", setupPayload.getString("event_type"))
+        assertTrue(setupPayload.getString("system_instruction").contains("KEJUJURAN EKSEKUSI TOOL"))
+        assertEquals(25, setupPayload.getJSONArray("tools").length())
+
+        // Stream open_app("TikTok") across step.start -> 2x step.delta -> step.stop.
+        ws.listener.onMessage(ws.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_tt_e2e","name":"open_app"}}""")
+        ws.listener.onMessage(ws.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"{\"app_"}}""")
+        ws.listener.onMessage(ws.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"name\":\"TikTok\"}"}}""")
+        assertTrue("Action must wait until step.stop completes args", actionExec.calls.isEmpty())
+
+        ws.listener.onMessage(ws.socket, """{"event_type":"step.stop","index":0}""")
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            ws.sent.any { it.contains("function_result") }
+        }
+
+        assertEquals(1, actionExec.calls.size)
+        assertEquals("open_app", actionExec.calls.single().first)
+        assertEquals("""{"app_name":"TikTok"}""", actionExec.calls.single().second)
+        assertEquals(1, coordinator.uiState.value.deviceActionsExecuted)
+
+        val toolRespJson = JSONObject(ws.sent.last { it.contains("function_result") })
+        assertEquals("function_result", toolRespJson.getString("event_type"))
+        assertEquals("call_tt_e2e", toolRespJson.getString("call_id"))
+        assertEquals("open_app", toolRespJson.getString("name"))
+        assertFalse(toolRespJson.getBoolean("is_error"))
+        assertTrue(toolRespJson.getJSONObject("result").getBoolean("ok"))
+
+        coordinator.release()
+        scope.cancel()
+    }
+
     private fun awaitCondition(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {

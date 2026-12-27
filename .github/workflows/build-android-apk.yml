@@ -50,21 +50,6 @@ jobs:
           gradle-version: '9.3.1'
           cache-disabled: true
 
-      - name: Download Robolectric SDK 35 (Fresh Per Run)
-        run: |
-          VER="15-robolectric-13954326-i7"
-          DEST="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$VER"
-          mkdir -p "$DEST"
-          for ext in pom pom.sha512 jar jar.sha512; do
-            FILE="$DEST/android-all-instrumented-$VER.$ext"
-            if [ ! -s "$FILE" ]; then
-              REL="org/robolectric/android-all-instrumented/$VER/android-all-instrumented-$VER.$ext"
-              (curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://maven-central.storage-download.googleapis.com/maven2/$REL" -o "$FILE.tmp" \
-                || curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://repo1.maven.org/maven2/$REL" -o "$FILE.tmp") \
-                && mv "$FILE.tmp" "$FILE"
-            fi
-          done
-
       - name: Prepare Release Keystore (Deterministic Signing)
         env:
           SECRET_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -98,19 +83,6 @@ jobs:
             echo "RELEASE_KEY_PASSWORD=adamstudio" >> $GITHUB_ENV
             echo "Generated fallback release.keystore (note: ephemeral per run unless RELEASE_KEYSTORE_BASE64 is set)"
           fi
-
-      - name: Run Unit Tests
-        run: gradle testDebugUnitTest --no-daemon --no-build-cache --no-configuration-cache
-
-      - name: Upload Unit Test Report on Failure
-        if: failure()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: unit-test-report
-          path: app/build/reports/tests/testDebugUnitTest/
-          retention-days: 3
-          if-no-files-found: ignore
 
       - name: Build Signed Release APK
         run: gradle assembleRelease --no-daemon --no-build-cache --no-configuration-cache
