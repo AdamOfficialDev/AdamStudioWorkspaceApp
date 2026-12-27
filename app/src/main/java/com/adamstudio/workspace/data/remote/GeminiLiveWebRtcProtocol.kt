@@ -118,10 +118,31 @@ object GeminiLiveWebRtcProtocol {
         }
     }
 
+    fun normalizeSdp(rawSdp: String): String {
+        val trimmed = rawSdp.trim()
+        if (trimmed.isEmpty()) return ""
+        val unescaped = if (!trimmed.contains('\n') && trimmed.contains("\\n")) {
+            trimmed
+                .replace("\\r\\n", "\n")
+                .replace("\\n", "\n")
+                .replace("\\r", "\n")
+        } else {
+            trimmed
+        }
+        val lines = unescaped
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .split('\n')
+            .map { it.trimEnd() }
+            .filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return ""
+        return lines.joinToString(separator = "\r\n", postfix = "\r\n")
+    }
+
     fun buildOfferPayloadJson(offerSdp: String): String {
-        val clean = offerSdp.trim()
+        val clean = normalizeSdp(offerSdp)
         require(clean.isNotEmpty()) { "SDP offer tidak boleh kosong." }
-        return JSONObject().put("offer_sdp", offerSdp).toString()
+        return JSONObject().put("offer_sdp", clean).toString()
     }
 
     fun parseAnswerSdp(rawBody: String): Result<String> {
@@ -130,7 +151,7 @@ object GeminiLiveWebRtcProtocol {
             return Result.failure(IllegalStateException("Server mengembalikan SDP answer kosong."))
         }
         if (trimmed.startsWith("v=0")) {
-            return Result.success(trimmed)
+            return Result.success(normalizeSdp(trimmed))
         }
         val root = runCatching { JSONObject(trimmed) }.getOrElse { err ->
             return Result.failure(IllegalStateException("Respons WebRTC SDP tidak valid: ${err.message}"))
@@ -139,11 +160,12 @@ object GeminiLiveWebRtcProtocol {
             val msg = errObj.optString("message").ifBlank { "Negosiasi SDP WebRTC ditolak server." }
             return Result.failure(IllegalStateException(msg))
         }
-        val sdp = root.optString("answer_sdp")
+        val rawSdp = root.optString("answer_sdp")
             .ifBlank { root.optString("sdp") }
-            .trim()
-        return if (sdp.startsWith("v=0")) {
-            Result.success(sdp)
+            .ifBlank { root.optJSONObject("answer")?.optString("sdp").orEmpty() }
+        val normalized = normalizeSdp(rawSdp)
+        return if (normalized.startsWith("v=0")) {
+            Result.success(normalized)
         } else {
             Result.failure(IllegalStateException("Server tidak mengembalikan answer_sdp yang valid."))
         }

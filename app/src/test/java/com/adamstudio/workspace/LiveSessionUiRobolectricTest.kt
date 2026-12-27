@@ -547,4 +547,55 @@ class LiveSessionUiRobolectricTest {
         assertTrue(screenShareClicked)
         assertTrue(startClicked)
     }
+
+    @Test
+    fun `error sheet renders detailed WebRTC SDP failure while keeping settings switch and retry clickable`() {
+        var retried = false
+        var selectedMode: LiveTransportMode? = null
+        val detailedErr = "Gagal menerapkan SDP answer dari server (Failed to parse SessionDescription)."
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.ERROR,
+                        activeModelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        voiceName = "Kore",
+                        errorMessage = detailedErr,
+                        statusMessage = detailedErr,
+                        transcripts = listOf(
+                            LiveTranscriptEntry("err1", "system", "Error: $detailedErr"),
+                        ),
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = { retried = true },
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onSelectTransportMode = { selectedMode = it },
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("ERROR").assertIsDisplayed()
+        composeRule.onNodeWithText(detailedErr).assertIsDisplayed()
+        composeRule.onNodeWithText("Error: $detailedErr").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_transport_option_websocket").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_start_stop_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(LiveTransportMode.WEBSOCKET, selectedMode)
+        assertTrue(retried)
+    }
 }

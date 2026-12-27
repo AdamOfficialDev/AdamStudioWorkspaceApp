@@ -153,11 +153,10 @@ open class GeminiLiveWebRtcClient(
                     return@launch
                 }
 
-                val offerSdp = createAndSetLocalOffer(pc, iceGatheringDone)
-                if (offerSdp.isNullOrBlank()) {
+                val offerSdp = createAndSetLocalOffer(myGen, pc, iceGatheringDone).getOrElse { err ->
                     if (isCurrent(myGen)) {
                         disconnect()
-                        callbacks.onFailure("Gagal membuat SDP offer WebRTC.")
+                        callbacks.onFailure(err.message ?: "Gagal membuat SDP offer WebRTC.")
                     }
                     return@launch
                 }
@@ -179,11 +178,10 @@ open class GeminiLiveWebRtcClient(
                 }
                 if (!isCurrent(myGen)) return@launch
 
-                val applied = setRemoteAnswer(pc, answerSdp)
-                if (!applied) {
+                setRemoteAnswer(myGen, pc, answerSdp).getOrElse { err ->
                     if (isCurrent(myGen)) {
                         disconnect()
-                        callbacks.onFailure("Gagal menerapkan SDP answer dari server.")
+                        callbacks.onFailure(err.message ?: "Gagal menerapkan SDP answer dari server.")
                     }
                     return@launch
                 }
@@ -377,49 +375,97 @@ open class GeminiLiveWebRtcClient(
     }
 
     private suspend fun createAndSetLocalOffer(
+        myGen: Long,
         pc: PeerConnection,
         iceGatheringDone: CompletableDeferred<Unit>,
-    ): String? {
-        val offerDeferred = CompletableDeferred<SessionDescription?>()
-        val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
-        }
+    ): Result<String> {
+        if (!isCurrent(myGen)) return Result.failure(IllegalStateException("Sesi WebRTC dibatalkan."))
+        val offerDeferred = CompletableDeferred<Result<SessionDescription>>()
+        // Empty constraints under Unified Plan let pc.addTrack() negotiate sendrecv cleanly,
+        // accepting recvonly, sendrecv, sendonly, or inactive answers without direction mismatch.
+        val constraints = MediaConstraints()
         pc.createOffer(
             object : SimpleSdpObserver() {
-                override fun onCreateSuccess(sdp: SessionDescription?) { offerDeferred.complete(sdp) }
-                override fun onCreateFailure(error: String?) { offerDeferred.complete(null) }
+                override fun onCreateSuccess(sdp: SessionDescription?) {
+                    if (sdp != null) {
+                        offerDeferred.complete(Result.success(sdp))
+                    } else {
+                        offerDeferred.complete(Result.failure(IllegalStateException("SDP offer kosong.")))
+                    }
+                }
+
+                override fun onCreateFailure(error: String?) {
+                    val detail = error?.trim().orEmpty()
+                    val msg = if (detail.isNotEmpty()) "Gagal membuat SDP offer WebRTC ($detail)." else "Gagal membuat SDP offer WebRTC."
+                    offerDeferred.complete(Result.failure(IllegalStateException(msg)))
+                }
             },
             constraints,
         )
-        val offer = withTimeoutOrNull(8_000L) { offerDeferred.await() } ?: return null
+        val offerResult = withTimeoutOrNull(8_000L) { offerDeferred.await() }
+            ?: return Result.failure(IllegalStateException("Timeout membuat SDP offer WebRTC."))
+        val offer = offerResult.getOrElse { return Result.failure(it) }
+        if (!isCurrent(myGen)) return Result.failure(IllegalStateException("Sesi WebRTC dibatalkan."))
 
-        val setLocalDeferred = CompletableDeferred<Boolean>()
+        val setLocalDeferred = CompletableDeferred<Result<Unit>>()
         pc.setLocalDescription(
             object : SimpleSdpObserver() {
-                override fun onSetSuccess() { setLocalDeferred.complete(true) }
-                override fun onSetFailure(error: String?) { setLocalDeferred.complete(false) }
+                override fun onSetSuccess() { setLocalDeferred.complete(Result.success(Unit)) }
+                override fun onSetFailure(error: String?) {
+                    val detail = error?.trim().orEmpty()
+                    val msg = if (detail.isNotEmpty()) "Gagal menerapkan SDP offer lokal ($detail)." else "Gagal menerapkan SDP offer lokal."
+                    setLocalDeferred.complete(Result.failure(IllegalStateException(msg)))
+                }
             },
             offer,
         )
-        val localOk = withTimeoutOrNull(5_000L) { setLocalDeferred.await() } ?: false
-        if (!localOk) return null
+        val localResult = withTimeoutOrNull(5_000L) { setLocalDeferred.await() }
+            ?: return Result.failure(IllegalStateException("Timeout menerapkan SDP offer lokal."))
+        localResult.getOrElse { return Result.failure(it) }
 
         withTimeoutOrNull(ICE_GATHER_TIMEOUT_MS) { iceGatheringDone.await() }
-        return pc.localDescription?.description ?: offer.description
+        if (!isCurrent(myGen)) return Result.failure(IllegalStateException("Sesi WebRTC dibatalkan."))
+        val finalOffer = GeminiLiveWebRtcProtocol.normalizeSdp(pc.localDescription?.description ?: offer.description)
+        return if (finalOffer.isNotBlank()) {
+            Result.success(finalOffer)
+        } else {
+            Result.failure(IllegalStateException("SDP offer lokal kosong."))
+        }
     }
 
-    private suspend fun setRemoteAnswer(pc: PeerConnection, answerSdp: String): Boolean {
-        val deferred = CompletableDeferred<Boolean>()
-        val desc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
+    private suspend fun setRemoteAnswer(
+        myGen: Long,
+        pc: PeerConnection,
+        answerSdp: String,
+    ): Result<Unit> {
+        if (!isCurrent(myGen)) return Result.failure(IllegalStateException("Sesi WebRTC dibatalkan."))
+        val normalizedSdp = GeminiLiveWebRtcProtocol.normalizeSdp(answerSdp)
+        if (!normalizedSdp.startsWith("v=0")) {
+            return Result.failure(IllegalStateException("SDP answer dari server tidak valid."))
+        }
+        val deferred = CompletableDeferred<Result<Unit>>()
+        val desc = SessionDescription(SessionDescription.Type.ANSWER, normalizedSdp)
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
-                override fun onSetSuccess() { deferred.complete(true) }
-                override fun onSetFailure(error: String?) { deferred.complete(false) }
+                override fun onSetSuccess() { deferred.complete(Result.success(Unit)) }
+                override fun onSetFailure(error: String?) {
+                    val detail = GeminiLiveWebRtcProtocol.redactSecrets(
+                        error?.trim().orEmpty(),
+                        activeApiKey,
+                        activeAuthToken,
+                    )
+                    val msg = if (detail.isNotEmpty()) {
+                        "Gagal menerapkan SDP answer dari server ($detail)."
+                    } else {
+                        "Gagal menerapkan SDP answer dari server."
+                    }
+                    deferred.complete(Result.failure(IllegalStateException(msg)))
+                }
             },
             desc,
         )
-        return withTimeoutOrNull(8_000L) { deferred.await() } ?: false
+        return withTimeoutOrNull(8_000L) { deferred.await() }
+            ?: Result.failure(IllegalStateException("Timeout menerapkan SDP answer dari server."))
     }
 
     override fun sendAudioChunk(pcm16kBytes: ByteArray): Boolean = isConnected

@@ -2028,10 +2028,14 @@ class GeminiLiveScreenShareTest {
         assertEquals("int-42", GeminiLiveWebRtcProtocol.parseInteractionId("""{"id":"int-42"}""").getOrThrow())
         assertEquals("auth_tokens/abc", GeminiLiveWebRtcProtocol.parseAuthToken("""{"auth_token":"auth_tokens/abc"}""").getOrThrow())
 
-        val jsonAnswer = GeminiLiveWebRtcProtocol.parseAnswerSdp("""{"answer_sdp":"v=0\r\no=- 1 1 IN IP4 0.0.0.0"}""").getOrThrow()
-        assertTrue(jsonAnswer.startsWith("v=0"))
+        val jsonAnswer = GeminiLiveWebRtcProtocol.parseAnswerSdp("""{"answer_sdp":"v=0\no=- 1 1 IN IP4 0.0.0.0\n\n"}""").getOrThrow()
+        assertEquals("v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\n", jsonAnswer)
+        val nestedAnswer = GeminiLiveWebRtcProtocol.parseAnswerSdp("""{"answer":{"sdp":"v=0\\r\\ns=Nested\\r\\n"}}""").getOrThrow()
+        assertEquals("v=0\r\ns=Nested\r\n", nestedAnswer)
         val rawAnswer = GeminiLiveWebRtcProtocol.parseAnswerSdp("v=0\r\ns=Gemini").getOrThrow()
-        assertEquals("v=0\r\ns=Gemini", rawAnswer)
+        assertEquals("v=0\r\ns=Gemini\r\n", rawAnswer)
+        val normalizedOffer = JSONObject(GeminiLiveWebRtcProtocol.buildOfferPayloadJson("v=0\ns=Offer")).getString("offer_sdp")
+        assertEquals("v=0\r\ns=Offer\r\n", normalizedOffer)
         assertTrue(GeminiLiveWebRtcProtocol.parseAnswerSdp("""{"answer_sdp":"not-sdp"}""").isFailure)
 
         val redacted = GeminiLiveWebRtcProtocol.redactSecrets(
@@ -2284,17 +2288,17 @@ class GeminiLiveScreenShareTest {
         assertTrue(client.exchangeSdpOffer(baseUrl, secretKey, "int-1", "  ", "v=0").isFailure)
         assertTrue(client.exchangeSdpOffer(baseUrl, secretKey, "int-1", secretToken, "  ").isFailure)
 
-        // Raw SDP response starting with v=0 succeeds.
+        // Raw SDP response starting with v=0 succeeds and preserves RFC 4566 trailing CRLF.
         mode = "raw_sdp"
         assertEquals(
-            "v=0\r\ns=RawAnswer",
+            "v=0\r\ns=RawAnswer\r\n",
             client.exchangeSdpOffer(baseUrl, secretKey, "int-1", secretToken, "v=0\r\no=offer").getOrThrow(),
         )
 
-        // JSON "sdp" fallback field succeeds.
+        // JSON "sdp" fallback field succeeds and preserves RFC 4566 trailing CRLF.
         mode = "sdp_field"
         assertEquals(
-            "v=0\r\ns=Fallback",
+            "v=0\r\ns=Fallback\r\n",
             client.exchangeSdpOffer(baseUrl, secretKey, "int-1", secretToken, "v=0\r\no=offer").getOrThrow(),
         )
 
@@ -2671,6 +2675,111 @@ class GeminiLiveScreenShareTest {
         } finally {
             runBlocking(Dispatchers.IO) { store.saveSettings(original) }
         }
+    }
+
+    @Test
+    fun `webrtc SDP normalization handles CR whitespace blank answers and client async failure redacts secrets`() {
+        // 1. Bare CR, trailing horizontal whitespace, intermediate blank lines, and blank inputs.
+        assertEquals(
+            "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+            GeminiLiveWebRtcProtocol.normalizeSdp("v=0  \ro=- 1 1 IN IP4 0.0.0.0\t\r\r  \rm=audio 9 UDP/TLS/RTP/SAVPF 111\r"),
+        )
+        assertEquals("", GeminiLiveWebRtcProtocol.normalizeSdp("  \r\n\t  "))
+        assertTrue(GeminiLiveWebRtcProtocol.parseAnswerSdp("""{"answer":{"sdp":"   "}}""").isFailure)
+        assertTrue(GeminiLiveWebRtcProtocol.parseAnswerSdp("""{"sdp":"not-an-sdp"}""").isFailure)
+
+        // 2. Real GeminiLiveWebRtcClient async signaling failures redact API key and ignore stale disconnects.
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val secretKey = "AIzaAsyncSecret-555"
+        val secretToken = "auth_tokens/async-eph+99"
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var observedMsg: String? = null
+        var observedCode: Int? = null
+
+        var stage = "fail_mint"
+        val httpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val (code, body) = when {
+                    stage == "fail_create" ->
+                        401 to """{"error":{"message":"Unauthorized key=$secretKey"}}"""
+                    req.url.encodedPath.endsWith("/interactions") ->
+                        200 to """{"id":"int-async-1"}"""
+                    req.url.encodedPath.endsWith("/auth_tokens") && stage == "fail_mint" ->
+                        403 to """{"error":{"message":"Forbidden key=$secretKey"}}"""
+                    else ->
+                        200 to """{"auth_token":"$secretToken"}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 200) "OK" else "Error")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = GeminiLiveWebRtcClient(
+            context = app,
+            signalingClient = GeminiLiveWebRtcSignalingClient(httpClient),
+        )
+        val callbacks = object : GeminiLiveCallbacks {
+            override fun onSocketOpened() {}
+            override fun onSetupComplete() {}
+            override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {}
+            override fun onTextPart(text: String) {}
+            override fun onInputTranscription(text: String, finished: Boolean) {}
+            override fun onOutputTranscription(text: String, finished: Boolean) {}
+            override fun onToolCalls(calls: List<LiveToolCall>) {}
+            override fun onToolCallsCancelled(ids: List<String>) {}
+            override fun onInterrupted() {}
+            override fun onTurnComplete() {}
+            override fun onGoAway(timeLeft: String?) {}
+            override fun onClosed(code: Int, reason: String) {}
+            override fun onFailure(message: String, statusCode: Int?) {
+                observedMsg = message
+                observedCode = statusCode
+                latch.countDown()
+            }
+        }
+
+        client.connect("https://generativelanguage.googleapis.com/v1beta", secretKey, LiveSessionConfig(), callbacks)
+        assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(403, observedCode)
+        assertFalse(observedMsg.orEmpty().contains(secretKey))
+        assertTrue(observedMsg.orEmpty().contains("***"))
+
+        // Immediate disconnect after connect invalidates stale generation so delayed failures never fire.
+        stage = "fail_create"
+        var staleFired = false
+        val slowHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Thread.sleep(150L)
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(500)
+                    .message("Error")
+                    .body("""{"error":{"message":"late error $secretKey"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val staleClient = GeminiLiveWebRtcClient(app, GeminiLiveWebRtcSignalingClient(slowHttp))
+        staleClient.connect(
+            "https://generativelanguage.googleapis.com/v1beta",
+            secretKey,
+            LiveSessionConfig(),
+            object : GeminiLiveCallbacks by callbacks {
+                override fun onFailure(message: String, statusCode: Int?) {
+                    staleFired = true
+                }
+            },
+        )
+        staleClient.disconnect()
+        Thread.sleep(250L)
+        assertFalse(staleFired)
+        client.disconnect()
     }
 
     private fun awaitCondition(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
