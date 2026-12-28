@@ -495,6 +495,8 @@ data class AppSettings(
     val liveJpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
     val liveMaxFrameEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
     val liveSystemInstruction: String = "",
+    val liveWebRtcAudioMode: LiveWebRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
+    val liveWebRtcAntiClipEnabled: Boolean = true,
     val customSavedImageModels: List<String> = emptyList(),
     val customSavedTtsModels: List<String> = emptyList(),
     val maxHistoryMessages: Int = 0,

@@ -10,20 +10,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.LiveTranscriptEntry
 import com.adamstudio.workspace.data.model.LiveTransportMode
+import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
 import com.adamstudio.workspace.ui.sheets.ActiveLiveMiniBanner
 import com.adamstudio.workspace.ui.sheets.LiveSessionSheet
 import com.adamstudio.workspace.ui.theme.AdamStudioTheme
@@ -83,9 +88,11 @@ class LiveSessionUiRobolectricTest {
 
         composeRule.onNodeWithTag("live_config_toggle_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("25 TOOL").assertIsDisplayed()
         composeRule.onNodeWithTag("live_model_option_${LiveModelCatalog.DUPLEX_LIVE_MODEL_ID}").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_voice_option_Puck"))
         composeRule.onNodeWithTag("live_voice_option_Puck").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasText("25 TOOL"))
+        composeRule.onNodeWithText("25 TOOL").assertIsDisplayed()
         composeRule.waitForIdle()
         assertEquals(LiveModelCatalog.DUPLEX_LIVE_MODEL_ID, selectedModel)
         assertEquals("Puck", selectedVoice)
@@ -240,9 +247,13 @@ class LiveSessionUiRobolectricTest {
         composeRule.onNodeWithTag("live_overlay_home_button").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("live_config_toggle_button").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_auto_overlay_switch"))
         composeRule.onNodeWithTag("live_auto_overlay_switch").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_overlay_permission_button"))
         composeRule.onNodeWithTag("live_overlay_permission_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_device_control_switch"))
         composeRule.onNodeWithTag("live_device_control_switch").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_accessibility_button"))
         composeRule.onNodeWithTag("live_accessibility_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -355,6 +366,7 @@ class LiveSessionUiRobolectricTest {
 
         composeRule.onNodeWithTag("live_config_toggle_button").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasText("Re-bind Aksesibilitas (OFF → ON)"))
         composeRule.onNodeWithText("Re-bind Aksesibilitas (OFF → ON)").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -690,10 +702,14 @@ class LiveSessionUiRobolectricTest {
 
         composeRule.onNodeWithTag("live_config_toggle_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("live_fps_option_3").performScrollTo().performClick()
-        composeRule.onNodeWithTag("live_quality_option_80").performScrollTo().performClick()
-        composeRule.onNodeWithTag("live_resolution_option_1024").performScrollTo().performClick()
-        composeRule.onNodeWithTag("live_system_instruction_input").performScrollTo().performTextInput("Ringkas saja")
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_fps_option_3"))
+        composeRule.onNodeWithTag("live_fps_option_3").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_quality_option_80"))
+        composeRule.onNodeWithTag("live_quality_option_80").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_resolution_option_1024"))
+        composeRule.onNodeWithTag("live_resolution_option_1024").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_system_instruction_input"))
+        composeRule.onNodeWithTag("live_system_instruction_input").performTextInput("Ringkas saja")
         composeRule.waitForIdle()
 
         assertEquals(3, selectedFps)
@@ -770,16 +786,150 @@ class LiveSessionUiRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("WebRTC terhubung lewat endpoint Interactions API real-time. Untuk input teks terpisah, gunakan WebSocket.")
-            .performScrollTo()
             .assertIsDisplayed()
 
-        composeRule.onNodeWithTag("live_fps_option_3").performScrollTo().performClick()
-        composeRule.onNodeWithTag("live_quality_option_80").performScrollTo().performClick()
-        composeRule.onNodeWithTag("live_resolution_option_1024").performScrollTo().performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_fps_option_3"))
+        composeRule.onNodeWithTag("live_fps_option_3").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_quality_option_80"))
+        composeRule.onNodeWithTag("live_quality_option_80").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_resolution_option_1024"))
+        composeRule.onNodeWithTag("live_resolution_option_1024").performClick()
         composeRule.waitForIdle()
 
         assertEquals(0, fpsCalls)
         assertEquals(0, qualityCalls)
         assertEquals(0, edgeCalls)
+    }
+
+    @Test
+    fun `webrtc audio stability controls dispatch callbacks when idle and lock when live`() {
+        var selectedMode: LiveWebRtcAudioMode? = null
+        var toggledAntiClip: Boolean? = null
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.IDLE,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        webRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
+                        webRtcAntiClipEnabled = true,
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                    onSelectWebRtcAudioMode = { selectedMode = it },
+                    onToggleWebRtcAntiClip = { toggledAntiClip = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_anticlip_switch"))
+        composeRule.onNodeWithTag("live_webrtc_anticlip_switch").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_audio_mode_media"))
+        composeRule.onNodeWithTag("live_webrtc_audio_mode_media").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(false, toggledAntiClip)
+        assertEquals(LiveWebRtcAudioMode.MEDIA_ANTI_GATE, selectedMode)
+    }
+
+    @Test
+    fun `webrtc audio stability controls stay locked while live`() {
+        var modeCalls = 0
+        var antiClipCalls = 0
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        webRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
+                        webRtcAntiClipEnabled = true,
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                    onSelectWebRtcAudioMode = { modeCalls += 1 },
+                    onToggleWebRtcAntiClip = { antiClipCalls += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_anticlip_switch"))
+        composeRule.onNodeWithTag("live_webrtc_anticlip_switch").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_audio_mode_media"))
+        composeRule.onNodeWithTag("live_webrtc_audio_mode_media").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, antiClipCalls)
+        assertEquals(0, modeCalls)
+    }
+
+    @Test
+    fun `degraded webrtc banner renders with switch button and transcripts activate compact header`() {
+        var switchedToWs = false
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        webRtcQuality = LiveNetworkQuality.POOR,
+                        webRtcPacketsLost = 14,
+                        webRtcJitterMs = 92,
+                        transcripts = listOf(
+                            LiveTranscriptEntry("u1", "user", "Hai"),
+                            LiveTranscriptEntry("a1", "assistant", "Halo, ada yang bisa dibantu?"),
+                        ),
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                    onSwitchToWebSocket = { switchedToWs = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_compact_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_webrtc_quality_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("loss 14 · jitter 92ms").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_switch_to_websocket_banner_button").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(switchedToWs)
     }
 }

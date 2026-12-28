@@ -22,6 +22,28 @@ enum class LiveTransportMode {
     WEBRTC,
 }
 
+@Serializable
+enum class LiveWebRtcAudioMode {
+    COMMUNICATION,
+    MEDIA_ANTI_GATE,
+}
+
+enum class LiveNetworkQuality {
+    UNKNOWN,
+    GOOD,
+    DEGRADED,
+    POOR,
+}
+
+data class LiveWebRtcQualityStats(
+    val packetsLost: Int = 0,
+    val jitterMs: Int = 0,
+    val jitterBufferDelayMs: Int = 0,
+    val concealedSamples: Long = 0L,
+    val acceleratedSamples: Long = 0L,
+    val quality: LiveNetworkQuality = LiveNetworkQuality.UNKNOWN,
+)
+
 data class LiveTransportPreset(
     val mode: LiveTransportMode,
     val name: String,
@@ -137,6 +159,8 @@ data class LiveSessionConfig(
     val jpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
     val maxFrameEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
     val enableDeviceControl: Boolean = true,
+    val webRtcAudioMode: LiveWebRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
+    val webRtcAntiClipEnabled: Boolean = true,
 )
 
 data class LiveSessionUiState(
@@ -168,6 +192,14 @@ data class LiveSessionUiState(
     val streamJpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
     val streamMaxEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
     val customSystemInstruction: String = "",
+    val webRtcAudioMode: LiveWebRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
+    val webRtcAntiClipEnabled: Boolean = true,
+    val webRtcQuality: LiveNetworkQuality = LiveNetworkQuality.UNKNOWN,
+    val webRtcPacketsLost: Int = 0,
+    val webRtcJitterMs: Int = 0,
+    val webRtcJitterBufferMs: Int = 0,
+    val webRtcConcealedSamples: Long = 0L,
+    val webRtcAcceleratedSamples: Long = 0L,
     val pendingActionApproval: LivePendingActionApproval? = null,
     val statusMessage: String = "Siap memulai sesi Gemini Live",
     val errorMessage: String? = null,

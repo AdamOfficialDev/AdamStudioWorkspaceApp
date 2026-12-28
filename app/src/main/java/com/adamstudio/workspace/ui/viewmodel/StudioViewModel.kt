@@ -1153,6 +1153,12 @@ class StudioViewModel(
     fun selectLiveJpegQuality(quality: Int) = liveSessionCoordinator.selectLiveJpegQuality(quality)
     fun selectLiveMaxFrameEdgePx(edgePx: Int) = liveSessionCoordinator.selectLiveMaxFrameEdgePx(edgePx)
     fun updateLiveSystemInstruction(instruction: String) = liveSessionCoordinator.updateLiveSystemInstruction(instruction)
+    fun selectLiveWebRtcAudioMode(mode: com.adamstudio.workspace.data.model.LiveWebRtcAudioMode) =
+        liveSessionCoordinator.setWebRtcAudioMode(mode)
+    fun setLiveWebRtcAntiClipEnabled(enabled: Boolean) =
+        liveSessionCoordinator.setWebRtcAntiClipEnabled(enabled)
+    fun switchLiveToWebSocketAndReconnect() =
+        liveSessionCoordinator.switchToWebSocketAndReconnect()
     fun approveLivePendingAction() = liveSessionCoordinator.approvePendingAction()
     fun denyLivePendingAction() = liveSessionCoordinator.denyPendingAction()
     fun refreshLiveAccessibilityStatus(): Boolean = liveSessionCoordinator.refreshAccessibilityStatus()

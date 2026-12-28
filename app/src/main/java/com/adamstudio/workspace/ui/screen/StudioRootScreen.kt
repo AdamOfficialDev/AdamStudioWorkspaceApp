@@ -830,6 +830,9 @@ internal fun AdamStudioRootScreen(
                     onSelectJpegQuality = viewModel::selectLiveJpegQuality,
                     onSelectMaxEdgePx = viewModel::selectLiveMaxFrameEdgePx,
                     onUpdateSystemInstruction = viewModel::updateLiveSystemInstruction,
+                    onSelectWebRtcAudioMode = viewModel::selectLiveWebRtcAudioMode,
+                    onToggleWebRtcAntiClip = viewModel::setLiveWebRtcAntiClipEnabled,
+                    onSwitchToWebSocket = viewModel::switchLiveToWebSocketAndReconnect,
                     onApprovePendingAction = viewModel::approveLivePendingAction,
                     onDenyPendingAction = viewModel::denyLivePendingAction,
                 )

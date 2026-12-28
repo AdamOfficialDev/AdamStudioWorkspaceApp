@@ -8,12 +8,15 @@ import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LivePendingActionApproval
 import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.LiveTranscriptEntry
 import com.adamstudio.workspace.data.model.LiveTransportMode
+import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
+import com.adamstudio.workspace.data.model.LiveWebRtcQualityStats
 import com.adamstudio.workspace.data.remote.CandidateKey
 import com.adamstudio.workspace.data.remote.GeminiLiveCallbacks
 import com.adamstudio.workspace.data.remote.GeminiLiveClient
@@ -27,6 +30,7 @@ import com.adamstudio.workspace.service.AccessibilityBridgeStatus
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
 import com.adamstudio.workspace.service.LiveDeviceControlBridge
 import com.adamstudio.workspace.service.LiveOverlayController
+import com.adamstudio.workspace.service.LiveOverlayFormatter
 import com.adamstudio.workspace.service.LiveScreenShareBridge
 import com.adamstudio.workspace.service.LiveScreenShareService
 import kotlinx.coroutines.CompletableDeferred
@@ -36,6 +40,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -113,6 +119,8 @@ internal class LiveSessionCoordinator(
             streamJpegQuality = host.settings.value.liveJpegQuality.coerceIn(30, 95),
             streamMaxEdgePx = host.settings.value.liveMaxFrameEdgePx.coerceIn(384, 1280),
             customSystemInstruction = host.settings.value.liveSystemInstruction,
+            webRtcAudioMode = host.settings.value.liveWebRtcAudioMode,
+            webRtcAntiClipEnabled = host.settings.value.liveWebRtcAntiClipEnabled,
             isAccessibilityActive = initialAccessibilityStatus == AccessibilityBridgeStatus.CONNECTED,
             isAccessibilitySettingOnButUnbound = initialAccessibilityStatus == AccessibilityBridgeStatus.ENABLED_BUT_DISCONNECTED,
         ),
@@ -174,6 +182,8 @@ internal class LiveSessionCoordinator(
                                 streamJpegQuality = cfg.liveJpegQuality.coerceIn(30, 95),
                                 streamMaxEdgePx = cfg.liveMaxFrameEdgePx.coerceIn(384, 1280),
                                 customSystemInstruction = cfg.liveSystemInstruction,
+                                webRtcAudioMode = cfg.liveWebRtcAudioMode,
+                                webRtcAntiClipEnabled = cfg.liveWebRtcAntiClipEnabled,
                             )
                         }
                     }
@@ -207,19 +217,31 @@ internal class LiveSessionCoordinator(
                 }
             }
             launch {
-                _uiState.collect { state ->
-                    if (state.isOverlayVisible && state.connectionState != LiveConnectionState.IDLE) {
-                        overlayController.showOrUpdate(state)
+                _uiState
+                    .map { state ->
+                        if (state.isOverlayVisible && state.connectionState != LiveConnectionState.IDLE) {
+                            LiveOverlayFormatter.buildSnapshot(state) to state
+                        } else {
+                            null
+                        }
                     }
-                }
+                    .distinctUntilChanged { a, b -> a?.first == b?.first }
+                    .collect { pair ->
+                        if (pair != null) {
+                            overlayController.showOrUpdate(pair.second)
+                        }
+                    }
             }
         }
     }
 
     private fun attachOverlayHooks() {
         overlayController.onToggleMute = { toggleMicMute() }
+        overlayController.onStopScreenShare = { stopScreenSharingOnly() }
         overlayController.onOpenApp = { openSheet() }
         overlayController.onStopSession = { stopLiveSession() }
+        overlayController.onApproveAction = { approvePendingAction() }
+        overlayController.onDenyAction = { denyPendingAction() }
     }
 
     private fun syncFrameBridgeCallbacks(transport: LiveSessionTransport) {
@@ -387,6 +409,73 @@ internal class LiveSessionCoordinator(
             host.updateSettings(curSettings.copy(liveSystemInstruction = cleaned))
         }
         _uiState.update { it.copy(customSystemInstruction = cleaned) }
+    }
+
+    fun setWebRtcAudioMode(mode: LiveWebRtcAudioMode) {
+        val curSettings = host.settings.value
+        if (curSettings.liveWebRtcAudioMode != mode) {
+            host.updateSettings(curSettings.copy(liveWebRtcAudioMode = mode))
+        }
+        val state = _uiState.value.connectionState
+        if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
+            _uiState.update { it.copy(webRtcAudioMode = mode) }
+        }
+        val label = if (mode == LiveWebRtcAudioMode.MEDIA_ANTI_GATE) "Media Anti-Gate" else "Komunikasi"
+        host.showToast("Mode audio WebRTC diatur ke $label")
+    }
+
+    fun setWebRtcAntiClipEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveWebRtcAntiClipEnabled != enabled) {
+            host.updateSettings(curSettings.copy(liveWebRtcAntiClipEnabled = enabled))
+        }
+        val state = _uiState.value.connectionState
+        if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
+            _uiState.update { it.copy(webRtcAntiClipEnabled = enabled) }
+        }
+    }
+
+    fun switchToWebSocketAndReconnect() {
+        val curSettings = host.settings.value
+        if (curSettings.liveTransportMode != LiveTransportMode.WEBSOCKET) {
+            host.updateSettings(curSettings.copy(liveTransportMode = LiveTransportMode.WEBSOCKET))
+        }
+        val curState = _uiState.value.connectionState
+        if (curState != LiveConnectionState.LIVE && curState != LiveConnectionState.RECONNECTING) {
+            activeTransportMode = LiveTransportMode.WEBSOCKET
+            _uiState.update {
+                it.copy(
+                    activeTransportMode = LiveTransportMode.WEBSOCKET,
+                    webRtcQuality = LiveNetworkQuality.UNKNOWN,
+                    webRtcPacketsLost = 0,
+                    webRtcJitterMs = 0,
+                    webRtcJitterBufferMs = 0,
+                    webRtcConcealedSamples = 0L,
+                    webRtcAcceleratedSamples = 0L,
+                )
+            }
+            syncFrameBridgeCallbacks(activeTransport)
+            host.showToast("Transport Live diatur ke WebSocket (TCP)")
+            return
+        }
+        goAwayReconnectJob?.cancel()
+        goAwayReconnectJob = null
+        activeTransportMode = LiveTransportMode.WEBSOCKET
+        _uiState.update {
+            it.copy(
+                activeTransportMode = LiveTransportMode.WEBSOCKET,
+                webRtcQuality = LiveNetworkQuality.UNKNOWN,
+                webRtcPacketsLost = 0,
+                webRtcJitterMs = 0,
+                webRtcJitterBufferMs = 0,
+                webRtcConcealedSamples = 0L,
+                webRtcAcceleratedSamples = 0L,
+            )
+        }
+        syncFrameBridgeCallbacks(activeTransport)
+        appendSystemTranscript("Beralih ke WebSocket (TCP) agar audio lebih stabil…")
+        host.showToast("Beralih ke WebSocket (TCP)…")
+        reconnectTransportKeepingScreenShare("Beralih ke WebSocket (TCP)…")
     }
 
     fun approvePendingAction() {
@@ -559,6 +648,8 @@ internal class LiveSessionCoordinator(
             jpegQuality = settings.liveJpegQuality.coerceIn(30, 95),
             maxFrameEdgePx = settings.liveMaxFrameEdgePx.coerceIn(384, 1280),
             enableDeviceControl = settings.liveDeviceControlEnabled,
+            webRtcAudioMode = settings.liveWebRtcAudioMode,
+            webRtcAntiClipEnabled = settings.liveWebRtcAntiClipEnabled,
         )
 
         val transportLabel = if (transportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WebSocket"
@@ -573,6 +664,8 @@ internal class LiveSessionCoordinator(
                 streamJpegQuality = activeSessionConfig.jpegQuality,
                 streamMaxEdgePx = activeSessionConfig.maxFrameEdgePx,
                 customSystemInstruction = settings.liveSystemInstruction,
+                webRtcAudioMode = activeSessionConfig.webRtcAudioMode,
+                webRtcAntiClipEnabled = activeSessionConfig.webRtcAntiClipEnabled,
                 isAccessibilityActive = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.CONNECTED,
                 isAccessibilitySettingOnButUnbound = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.ENABLED_BUT_DISCONNECTED,
                 isMicMuted = !micAvailable,
@@ -703,6 +796,12 @@ internal class LiveSessionCoordinator(
                 foregroundPackage = "",
                 lastDeviceAction = "",
                 pendingActionApproval = null,
+                webRtcQuality = LiveNetworkQuality.UNKNOWN,
+                webRtcPacketsLost = 0,
+                webRtcJitterMs = 0,
+                webRtcJitterBufferMs = 0,
+                webRtcConcealedSamples = 0L,
+                webRtcAcceleratedSamples = 0L,
                 errorMessage = preserveErrorMessage,
                 statusMessage = preserveErrorMessage ?: "Sesi Gemini Live selesai",
             )
@@ -752,8 +851,11 @@ internal class LiveSessionCoordinator(
         bridgeObserverJob?.cancel()
         bridgeObserverJob = null
         overlayController.onToggleMute = null
+        overlayController.onStopScreenShare = null
         overlayController.onOpenApp = null
         overlayController.onStopSession = null
+        overlayController.onApproveAction = null
+        overlayController.onDenyAction = null
         LiveScreenShareBridge.onFrameEncoded = null
         LiveScreenShareBridge.onFrameArgb = null
         LiveScreenShareBridge.onProjectionStoppedBySystem = null
@@ -815,6 +917,20 @@ internal class LiveSessionCoordinator(
                             audioChunksSent = cur.audioChunksSent + micSentDelta.coerceAtLeast(0),
                             audioChunksReceived = cur.audioChunksReceived + speakerReceivedDelta.coerceAtLeast(0),
                             isModelSpeaking = isModelSpeaking,
+                        )
+                    }
+                }
+
+                override fun onWebRtcQuality(stats: LiveWebRtcQualityStats) {
+                    if (myGen != transportGeneration.get()) return
+                    _uiState.update { cur ->
+                        cur.copy(
+                            webRtcQuality = stats.quality,
+                            webRtcPacketsLost = stats.packetsLost,
+                            webRtcJitterMs = stats.jitterMs,
+                            webRtcJitterBufferMs = stats.jitterBufferDelayMs,
+                            webRtcConcealedSamples = stats.concealedSamples,
+                            webRtcAcceleratedSamples = stats.acceleratedSamples,
                         )
                     }
                 }
@@ -1234,6 +1350,12 @@ internal class LiveSessionCoordinator(
                 lastDeviceAction = "",
                 deviceActionsExecuted = 0,
                 screenResolutionLabel = "",
+                webRtcQuality = LiveNetworkQuality.UNKNOWN,
+                webRtcPacketsLost = 0,
+                webRtcJitterMs = 0,
+                webRtcJitterBufferMs = 0,
+                webRtcConcealedSamples = 0L,
+                webRtcAcceleratedSamples = 0L,
             )
         }
     }

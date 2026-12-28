@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
 import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import org.json.JSONArray
@@ -199,6 +200,10 @@ object GeminiLiveWebRtcProtocol {
 
     const val REMOTE_AUDIO_JITTER_MIN_DELAY_SEC = 0.18
     const val REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD = 0.015
+    const val PLAYOUT_DELAY_URI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+    const val DEFAULT_PLAYOUT_DELAY_MIN_MS = 180
+    const val DEFAULT_PLAYOUT_DELAY_MAX_MS = 600
+    const val SPEECH_ONSET_VIDEO_THROTTLE_MS = 450L
 
     fun isRemoteAudioSpeaking(audioLevel: Double?, energyDelta: Double = 0.0): Boolean =
         (audioLevel != null && audioLevel >= REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD) ||
@@ -207,6 +212,155 @@ object GeminiLiveWebRtcProtocol {
     fun computePacketDelta(previousCount: Long, currentCount: Long): Int {
         if (previousCount < 0L || currentCount <= previousCount) return 0
         return (currentCount - previousCount).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    fun computeLongDelta(previousCount: Long, currentCount: Long): Long {
+        if (previousCount < 0L || currentCount <= previousCount) return 0L
+        return currentCount - previousCount
+    }
+
+    fun classifyNetworkQuality(
+        packetsLostDelta: Int,
+        packetsRecvDelta: Int,
+        jitterMs: Int,
+        concealedSamplesDelta: Long = 0L,
+        acceleratedSamplesDelta: Long = 0L,
+    ): LiveNetworkQuality {
+        val safeRecv = packetsRecvDelta.coerceAtLeast(0)
+        val safeLost = packetsLostDelta.coerceAtLeast(0)
+        val total = safeRecv + safeLost
+        if (total == 0 && jitterMs <= 0 && concealedSamplesDelta <= 0L && acceleratedSamplesDelta <= 0L) {
+            return LiveNetworkQuality.UNKNOWN
+        }
+        val lossRatio = if (total > 0) safeLost.toDouble() / total.toDouble() else 0.0
+        return when {
+            lossRatio >= 0.08 || jitterMs >= 80 || concealedSamplesDelta >= 9_600L || acceleratedSamplesDelta >= 9_600L ->
+                LiveNetworkQuality.POOR
+            lossRatio >= 0.02 || jitterMs >= 40 || concealedSamplesDelta >= 3_200L || acceleratedSamplesDelta >= 4_800L ->
+                LiveNetworkQuality.DEGRADED
+            else -> LiveNetworkQuality.GOOD
+        }
+    }
+
+    fun shouldThrottleVideoForSpeechOnset(
+        lastSpeechOnsetMs: Long,
+        nowMs: Long,
+        windowMs: Long = SPEECH_ONSET_VIDEO_THROTTLE_MS,
+    ): Boolean {
+        if (lastSpeechOnsetMs <= 0L || nowMs < lastSpeechOnsetMs || windowMs <= 0L) return false
+        return (nowMs - lastSpeechOnsetMs) < windowMs
+    }
+
+    /**
+     * Tunes ONLY the `m=audio` section of an SDP offer/answer to prevent clipped opening syllables:
+     * - Disables Opus DTX (`usedtx=0`), enables in-band FEC (`useinbandfec=1`), sets `minptime=10`.
+     * - Negotiates the WebRTC `playout-delay` RTP header extension with a safe jitter floor
+     *   (default 180ms–600ms) so initial talkspurt packets aren't discarded/accelerated by NetEq.
+     */
+    fun tuneAudioSdp(
+        rawSdp: String,
+        antiClipEnabled: Boolean = true,
+        minPlayoutDelayMs: Int = DEFAULT_PLAYOUT_DELAY_MIN_MS,
+        maxPlayoutDelayMs: Int = DEFAULT_PLAYOUT_DELAY_MAX_MS,
+    ): String {
+        val normalized = normalizeSdp(rawSdp)
+        if (!normalized.startsWith("v=0") || !antiClipEnabled) return normalized
+
+        val lines = normalized.trimEnd('\r', '\n').split("\r\n").toMutableList()
+        val audioStart = lines.indexOfFirst { it.startsWith("m=audio ") }
+        if (audioStart < 0) return normalized
+        val audioEndExclusive = ((audioStart + 1) until lines.size)
+            .firstOrNull { lines[it].startsWith("m=") }
+            ?: lines.size
+
+        val audioLines = lines.subList(audioStart, audioEndExclusive).toMutableList()
+
+        // 1. Find Opus payload type(s) strictly inside m=audio.
+        val opusRtpmapRegex = Regex("^a=rtpmap:(\\d+)\\s+opus/\\d+", RegexOption.IGNORE_CASE)
+        val opusPayloadTypes = audioLines.mapNotNull { line ->
+            opusRtpmapRegex.find(line)?.groupValues?.getOrNull(1)
+        }.distinct()
+
+        val desiredOpusParams = linkedMapOf(
+            "minptime" to "10",
+            "usedtx" to "0",
+            "useinbandfec" to "1",
+        )
+        for (pt in opusPayloadTypes) {
+            val fmtpPrefix = "a=fmtp:$pt "
+            val fmtpIdx = audioLines.indexOfFirst { it.startsWith(fmtpPrefix) }
+            if (fmtpIdx >= 0) {
+                val existingParamsRaw = audioLines[fmtpIdx].removePrefix(fmtpPrefix).trim()
+                val merged = mergeSdpFmtpParams(existingParamsRaw, desiredOpusParams)
+                audioLines[fmtpIdx] = "$fmtpPrefix$merged"
+            } else {
+                val rtpmapIdx = audioLines.indexOfFirst { it.startsWith("a=rtpmap:$pt ") }
+                val insertAt = if (rtpmapIdx >= 0) rtpmapIdx + 1 else audioLines.size
+                val merged = desiredOpusParams.entries.joinToString(";") { "${it.key}=${it.value}" }
+                audioLines.add(insertAt, "$fmtpPrefix$merged")
+            }
+        }
+
+        // 2. Ensure playout-delay RTP header extension + safe floor/ceiling.
+        val safeMin = minPlayoutDelayMs.coerceIn(0, 1000)
+        val safeMax = maxPlayoutDelayMs.coerceIn(safeMin, 3000)
+        val extmapRegex = Regex("^a=extmap:(\\d+)(?:/\\S+)?\\s+(\\S+)")
+        val hasPlayoutExt = audioLines.any { line ->
+            extmapRegex.find(line)?.groupValues?.getOrNull(2).equals(PLAYOUT_DELAY_URI, ignoreCase = true)
+        }
+        if (!hasPlayoutExt) {
+            val usedIds = lines.mapNotNull { line ->
+                extmapRegex.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            }.toSet()
+            val freeId = (1..14).firstOrNull { it !in usedIds }
+            if (freeId != null) {
+                val lastExtIdx = audioLines.indexOfLast { it.startsWith("a=extmap:") }
+                val insertIdx = if (lastExtIdx >= 0) lastExtIdx + 1 else 1
+                audioLines.add(insertIdx, "a=extmap:$freeId $PLAYOUT_DELAY_URI")
+            }
+        }
+        val playoutLine = "a=playout-delay:min=$safeMin,max=$safeMax"
+        val existingPlayoutIdx = audioLines.indexOfFirst {
+            it.startsWith("a=playout-delay:", ignoreCase = true)
+        }
+        if (existingPlayoutIdx >= 0) {
+            audioLines[existingPlayoutIdx] = playoutLine
+        } else {
+            audioLines.add(playoutLine)
+        }
+
+        val resultLines = ArrayList<String>(lines.size + 4)
+        resultLines.addAll(lines.subList(0, audioStart))
+        resultLines.addAll(audioLines)
+        resultLines.addAll(lines.subList(audioEndExclusive, lines.size))
+        return resultLines.joinToString(separator = "\r\n", postfix = "\r\n")
+    }
+
+    private fun mergeSdpFmtpParams(
+        existingRaw: String,
+        overrides: Map<String, String>,
+    ): String {
+        val params = LinkedHashMap<String, String>()
+        if (existingRaw.isNotBlank()) {
+            for (entry in existingRaw.split(';')) {
+                val clean = entry.trim()
+                if (clean.isEmpty()) continue
+                val eq = clean.indexOf('=')
+                if (eq > 0) {
+                    val key = clean.substring(0, eq).trim().lowercase()
+                    val value = clean.substring(eq + 1).trim()
+                    params[key] = value
+                } else {
+                    params[clean.lowercase()] = ""
+                }
+            }
+        }
+        for ((k, v) in overrides) {
+            params[k.lowercase()] = v
+        }
+        return params.entries.joinToString(";") { (k, v) ->
+            if (v.isEmpty()) k else "$k=$v"
+        }
     }
 
     fun fillI420Planes(

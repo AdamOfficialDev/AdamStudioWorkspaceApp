@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material.icons.filled.SignalWifiStatusbarConnectedNoInternet4
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Icon
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LiveTranscriptEntry
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
@@ -227,6 +229,159 @@ internal fun LivePresenceOrb(
                     tint = accent,
                     modifier = Modifier.size(30.dp),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Compact 42.dp presence orb used inside the slim active-session header once transcripts exist
+ * so the conversation stream receives maximum vertical space.
+ */
+@Composable
+internal fun LiveCompactPresenceOrb(
+    accent: Color,
+    isActive: Boolean,
+    isSpeaking: Boolean,
+    isExecutingAction: Boolean,
+    isMuted: Boolean,
+    isScreenSharing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val inf = rememberInfiniteTransition(label = "live_compact_orb")
+    val spin by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            tween(if (isSpeaking || isExecutingAction) 1400 else 2800, easing = LinearEasing),
+            RepeatMode.Restart,
+        ),
+        label = "live_compact_orb_spin",
+    )
+
+    Box(
+        modifier = modifier.size(42.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                color = accent.copy(alpha = if (isActive || isExecutingAction) 0.22f else 0.12f),
+                radius = size.minDimension * 0.48f,
+            )
+            if (isActive || isExecutingAction || isSpeaking) {
+                drawArc(
+                    color = accent.copy(alpha = 0.85f),
+                    startAngle = spin,
+                    sweepAngle = 110f,
+                    useCenter = false,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+        }
+        Surface(
+            shape = CircleShape,
+            color = accent.copy(alpha = 0.2f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = when {
+                        isExecutingAction -> Icons.Filled.TouchApp
+                        isMuted && isActive -> Icons.Filled.MicOff
+                        isScreenSharing -> Icons.Filled.ScreenShare
+                        else -> Icons.Filled.GraphicEq
+                    },
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Non-intrusive health banner shown when WebRTC/UDP exhibits packet loss or jitter,
+ * offering a 1-tap seamless switch to WebSocket (TCP) without losing transcripts.
+ */
+@Composable
+internal fun LiveWebRtcQualityBanner(
+    quality: LiveNetworkQuality,
+    packetsLost: Int,
+    jitterMs: Int,
+    onSwitchToWebSocket: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    val isPoor = quality == LiveNetworkQuality.POOR
+    val accent = if (isPoor) colors.destructive else colors.amber
+    val title = if (isPoor) "Sinyal WebRTC (UDP) tidak stabil" else "Jitter WebRTC meningkat"
+    val statsText = buildList {
+        if (packetsLost > 0) add("loss $packetsLost")
+        if (jitterMs > 0) add("jitter ${jitterMs}ms")
+    }.joinToString(" · ").ifBlank { "Kualitas UDP menurun" }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.52f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .testTag("live_webrtc_quality_banner"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.SignalWifiStatusbarConnectedNoInternet4,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = statsText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    color = accent,
+                    maxLines = 1,
+                )
+            }
+            StudioInteractiveSurface(
+                onClick = onSwitchToWebSocket,
+                shape = RoundedCornerShape(10.dp),
+                color = accent.copy(alpha = 0.2f),
+                borderColor = accent.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("live_switch_to_websocket_banner_button"),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) {
+                    Text(
+                        text = "Beralih ke WebSocket",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.foreground,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

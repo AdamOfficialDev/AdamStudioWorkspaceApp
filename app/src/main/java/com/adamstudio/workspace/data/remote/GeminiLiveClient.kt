@@ -3,6 +3,7 @@ package com.adamstudio.workspace.data.remote
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
+import com.adamstudio.workspace.data.model.LiveWebRtcQualityStats
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -29,6 +30,7 @@ interface GeminiLiveCallbacks {
     fun onClosed(code: Int, reason: String)
     fun onFailure(message: String, statusCode: Int? = null)
     fun onTelemetry(micSentDelta: Int, speakerReceivedDelta: Int, isModelSpeaking: Boolean) {}
+    fun onWebRtcQuality(stats: LiveWebRtcQualityStats) {}
     fun onConnectionReconnecting(reason: String) {}
 }
 
