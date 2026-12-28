@@ -1,6 +1,11 @@
 package com.adamstudio.workspace.harness.live
 
 import android.content.Context
+import com.adamstudio.workspace.data.local.JarvisMemoryStore
+import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.LiveWorkspaceDelegate
+import com.adamstudio.workspace.harness.core.AgentToolResult
+import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.service.LiveActionExecutionResult
 import com.adamstudio.workspace.service.LiveDeviceControlService
 import org.json.JSONArray
@@ -11,19 +16,19 @@ import org.json.JSONObject
  * auto-recovery, and post-action observation apply consistently by category.
  */
 enum class LiveToolKind {
-    /** Read-only screen tree observation (`observe_screen`). */
+    /** Read-only screen tree observation (`observe_screen`, `extract_screen_digest`). */
     OBSERVE,
 
-    /** Mutates the active app UI (tap, long_press, double_tap, swipe, drag, type, press_key, global_action). */
+    /** Mutates the active app UI (tap, long_press, double_tap, swipe, drag, type, press_key, global_action, delegate_ui_mission). */
     UI_MUTATION,
 
-    /** Launches or switches top-level Android app, URL, or system settings screen. */
+    /** Launches or switches top-level Android app, URL, maps navigation, or system panel/settings screen. */
     APP_SWITCH,
 
-    /** Read-only device telemetry or app catalog query (`list_apps`, `get_device_state`). */
+    /** Read-only device telemetry, personal sense, or web research query. */
     SYSTEM_QUERY,
 
-    /** Hardware/system utility mutation (`media_control`, `adjust_volume`, `set_flashlight`, `clipboard_action`, etc.). */
+    /** Hardware/system utility, memory/routine, or Adam Studio workspace mutation. */
     SYSTEM_MUTATION,
 
     /** Explicit bounded wait (`wait_ms`). */
@@ -78,10 +83,23 @@ data class LiveToolDescriptor(
 }
 
 /**
+ * Snapshot of live feature toggles evaluated at runtime by J.A.R.V.I.S. tools & privacy guards.
+ */
+data class LiveToggleSnapshot(
+    val memoryEnabled: Boolean = true,
+    val notificationAccessEnabled: Boolean = true,
+    val proactiveNotifAlerts: Boolean = false,
+    val confirmSensitiveActions: Boolean = true,
+    val workspaceBridgeEnabled: Boolean = true,
+    val cameraLookEnabled: Boolean = true,
+    val personalSensesEnabled: Boolean = true,
+)
+
+/**
  * Runtime dependencies injected into [LiveHarnessOrchestrator] so every tool path
  * remains cleanly testable without requiring a live Android Accessibility daemon.
  */
-data class LiveHarnessRuntime(
+internal data class LiveHarnessRuntime(
     val context: Context?,
     val accessibilityProvider: () -> LiveDeviceControlService?,
     val settleDelayFn: suspend (Long) -> Unit,
@@ -89,6 +107,18 @@ data class LiveHarnessRuntime(
     val snapshotProvider: ((Int) -> JSONObject?)? = null,
     val foregroundPackageProvider: (() -> String)? = null,
     val launcherPackagesProvider: (() -> Set<String>)? = null,
+    val watchRuleEngine: LiveWatchRuleEngine? = null,
+    val onWatchRulesChanged: (() -> Unit)? = null,
+    val memoryStore: JarvisMemoryStore? = null,
+    val onMemoryStoreChanged: (() -> Unit)? = null,
+    val workspaceDelegate: LiveWorkspaceDelegate? = null,
+    val workspaceDelegateProvider: (() -> LiveWorkspaceDelegate?)? = null,
+    val harnessRuntimeProvider: (() -> HarnessRuntime?)? = null,
+    val settingsProvider: (() -> AppSettings)? = null,
+    val liveSettingsSnapshotProvider: (() -> LiveToggleSnapshot)? = null,
+    val uiPlanner: (suspend (String) -> Result<String>)? = null,
+    val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
+    val isInsideRoutineExecution: Boolean = false,
 )
 
 /**

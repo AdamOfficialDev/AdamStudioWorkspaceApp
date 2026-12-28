@@ -1,8 +1,10 @@
 package com.adamstudio.workspace.ui.screen
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -175,6 +177,7 @@ internal fun AdamStudioRootScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 overlayPermissionGranted = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
                 viewModel.refreshLiveAccessibilityStatus()
+                viewModel.refreshLiveCapabilitiesStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -185,6 +188,7 @@ internal fun AdamStudioRootScreen(
         if (liveSessionSheetOpen) {
             overlayPermissionGranted = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
             viewModel.refreshLiveAccessibilityStatus()
+            viewModel.refreshLiveCapabilitiesStatus()
         }
     }
 
@@ -288,6 +292,35 @@ internal fun AdamStudioRootScreen(
             pendingLiveActionAfterMic = if (withScreenShare) "screen" else "voice"
             liveMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    val jarvisRuntimePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshLiveCapabilitiesStatus()
+        if (granted) {
+            viewModel.showToast("Izin indera J.A.R.V.I.S. aktif!")
+        } else {
+            viewModel.showToast("Izin ditolak — kamu bisa aktifkan kapan saja di Info Aplikasi.")
+        }
+    }
+
+    val jarvisLocationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        viewModel.refreshLiveCapabilitiesStatus()
+        val granted = result.values.any { it }
+        if (granted) {
+            viewModel.showToast("Izin lokasi GPS J.A.R.V.I.S. aktif!")
+        } else {
+            viewModel.showToast("Izin lokasi ditolak.")
+        }
+    }
+
+    val jarvisSpecialSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshLiveCapabilitiesStatus()
     }
 
     LaunchedEffect(toastMsg) {
@@ -796,6 +829,7 @@ internal fun AdamStudioRootScreen(
                     onSelectModel = viewModel::selectLiveModel,
                     onSelectTransportMode = viewModel::selectLiveTransportMode,
                     onSelectVoice = viewModel::selectLiveVoice,
+                    onSelectPersonaStyle = viewModel::selectLivePersonaStyle,
                     onClearTranscripts = viewModel::clearLiveTranscripts,
                     onOpenSettings = {
                         viewModel.closeLiveSessionSheet()
@@ -835,6 +869,60 @@ internal fun AdamStudioRootScreen(
                     onSwitchToWebSocket = viewModel::switchLiveToWebSocketAndReconnect,
                     onApprovePendingAction = viewModel::approveLivePendingAction,
                     onDenyPendingAction = viewModel::denyLivePendingAction,
+                    onToggleMemoryEnabled = viewModel::setLiveMemoryEnabled,
+                    onClearJarvisMemories = viewModel::clearJarvisMemories,
+                    onToggleNotificationAccessEnabled = viewModel::setLiveNotificationAccessEnabled,
+                    onToggleProactiveNotifAlerts = viewModel::setLiveProactiveNotifAlerts,
+                    onToggleConfirmSensitiveActions = viewModel::setLiveConfirmSensitiveActions,
+                    onToggleWorkspaceBridgeEnabled = viewModel::setLiveWorkspaceBridgeEnabled,
+                    onToggleCameraLookEnabled = viewModel::setLiveCameraLookEnabled,
+                    onTogglePersonalSensesEnabled = viewModel::setLivePersonalSensesEnabled,
+                    onRequestNotificationAccessPermission = {
+                        runCatching {
+                            jarvisSpecialSettingsLauncher.launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        }.onFailure {
+                            viewModel.showToast("Tidak dapat membuka pengaturan Akses Notifikasi perangkat.")
+                        }
+                    },
+                    onRequestDndPolicyPermission = {
+                        runCatching {
+                            jarvisSpecialSettingsLauncher.launch(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                        }.onFailure {
+                            viewModel.showToast("Tidak dapat membuka pengaturan Jangan Ganggu perangkat.")
+                        }
+                    },
+                    onRequestWriteSettingsPermission = {
+                        runCatching {
+                            jarvisSpecialSettingsLauncher.launch(
+                                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")),
+                            )
+                        }.onFailure {
+                            runCatching {
+                                jarvisSpecialSettingsLauncher.launch(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+                                )
+                            }.onFailure {
+                                viewModel.showToast("Tidak dapat membuka pengaturan Ubah Pengaturan Sistem.")
+                            }
+                        }
+                    },
+                    onRequestCameraPermission = {
+                        jarvisRuntimePermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    onRequestContactsPermission = {
+                        jarvisRuntimePermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    },
+                    onRequestCalendarPermission = {
+                        jarvisRuntimePermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                    },
+                    onRequestLocationPermission = {
+                        jarvisLocationPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ),
+                        )
+                    },
                 )
             }
 

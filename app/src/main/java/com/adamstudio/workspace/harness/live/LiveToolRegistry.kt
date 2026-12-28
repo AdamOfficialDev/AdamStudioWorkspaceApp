@@ -3,11 +3,11 @@ package com.adamstudio.workspace.harness.live
 import org.json.JSONArray
 
 /**
- * Single source of truth registry for all 25 canonical Gemini Live device-control tools
- * plus backward-compatible aliases (`get_screen_elements` -> `observe_screen`).
+ * Single source of truth registry for all 50 canonical Gemini Live J.A.R.V.I.S. device-control,
+ * sensory, and sub-agent tools plus backward-compatible aliases (`get_screen_elements` -> `observe_screen`).
  *
- * `GeminiLiveProtocol.buildDeviceControlToolsJson()` reads directly from this registry so
- * tool schemas and runtime dispatch can never drift apart.
+ * `GeminiLiveProtocol.buildDeviceControlToolsJson()` and `GeminiLiveInteractionsProtocol`
+ * read directly from this registry so tool schemas and runtime dispatch can never drift apart.
  */
 object LiveToolRegistry {
 
@@ -120,7 +120,7 @@ object LiveToolRegistry {
             name = "global_action",
             kind = LiveToolKind.UI_MUTATION,
             settleDelayMs = 420L,
-            description = "Menjalankan aksi sistem Android: back, home, recents, notifications, quick_settings, power_dialog, lock_screen, atau take_screenshot.",
+            description = "Menjalankan aksi sistem Android: back, home, recents, notifications, quick_settings, split_screen, power_dialog, lock_screen, atau take_screenshot.",
             params = listOf(
                 LiveToolParamSpec("action", "STRING", "Nama aksi sistem.", required = true),
             ),
@@ -128,7 +128,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "wait_ms",
             kind = LiveToolKind.WAIT,
-            description = "Menunggu singkat (100–3000 ms) saat layar sedang memuat atau animasi berjalan.",
+            description = "Menunggu singkat (100–3000 ms) saat layar sedang memuat atau animasi berjalan. JANGAN dipakai untuk menunggu iklan/tombol Skip Ad/popup (pakai watch_screen_rule(rule_type='auto_skip_ads', one_shot=false) agar pemantauan tidak berhenti).",
             params = listOf(
                 LiveToolParamSpec("ms", "INTEGER", "Durasi tunggu dalam milidetik."),
             ),
@@ -244,6 +244,257 @@ object LiveToolRegistry {
             params = listOf(
                 LiveToolParamSpec("action", "STRING", "read, write, atau clear.", required = true),
                 LiveToolParamSpec("text", "STRING", "Teks untuk ditulis (khusus action=write)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "scroll_until_found",
+            kind = LiveToolKind.UI_MUTATION,
+            settleDelayMs = 260L,
+            description = "Menggulir layar berulang-ulang dan memindai setiap elemen/komentar hingga teks atau kata kunci target ditemukan (atau mencapai akhir daftar). Wajib dipakai untuk perintah seperti 'cari komentar kata kunci kucing' atau 'scroll sampai ketemu video X'.",
+            params = listOf(
+                LiveToolParamSpec("query", "STRING", "Teks atau kata kunci yang dicari di layar/komentar.", required = true),
+                LiveToolParamSpec("direction", "STRING", "Arah gulir: down (default), up, left, atau right."),
+                LiveToolParamSpec("amount", "STRING", "Jarak gulir per langkah: small, medium (default), atau large."),
+                LiveToolParamSpec("max_scrolls", "INTEGER", "Maksimal jumlah guliran (1–20, default 10)."),
+                LiveToolParamSpec("tap_if_found", "BOOLEAN", "Jika true, langsung ketuk elemen tersebut setelah ditemukan (default false)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "wait_and_tap",
+            kind = LiveToolKind.UI_MUTATION,
+            settleDelayMs = 280L,
+            description = "Menunggu hingga elemen target (misalnya tombol tutup popup atau hasil loading) benar-benar muncul dan aktif, lalu langsung mengetuknya. Untuk permintaan skip iklan yang mungkin berlangsung lama atau berulang, utamakan watch_screen_rule(rule_type='auto_skip_ads', one_shot=false).",
+            params = listOf(
+                LiveToolParamSpec("query", "STRING", "Label atau kata kunci elemen yang ditunggu (misal 'skip ad', 'lewati iklan', 'tutup').", required = true),
+                LiveToolParamSpec("timeout_ms", "INTEGER", "Batas waktu tunggu dalam milidetik (500–15000, default 6000)."),
+                LiveToolParamSpec("poll_interval_ms", "INTEGER", "Interval pindai dalam milidetik (250–1500, default 450)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "watch_screen_rule",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Memasang pemantau layar proaktif di latar belakang agar agen bertindak otomatis tanpa menunggu perintah ulang. Gunakan rule_type='auto_skip_ads' saat pengguna bilang 'kalau ada iklan lewati/skip otomatis', 'tap_on_appear' untuk mengetuk elemen saat muncul, atau 'notify_on_appear' untuk memberi tahu saat teks muncul.",
+            params = listOf(
+                LiveToolParamSpec("rule_type", "STRING", "Jenis aturan: auto_skip_ads, tap_on_appear, atau notify_on_appear.", required = true),
+                LiveToolParamSpec("query", "STRING", "Kata kunci elemen target (wajib untuk tap_on_appear dan notify_on_appear)."),
+                LiveToolParamSpec("target_package", "STRING", "Filter opsional package aplikasi (misal 'youtube' atau 'tiktok')."),
+                LiveToolParamSpec("one_shot", "BOOLEAN", "true untuk aktif sekali lalu hapus; false untuk pantau terus-menerus (default false pada auto_skip_ads)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "list_watch_rules",
+            kind = LiveToolKind.SYSTEM_QUERY,
+            description = "Melihat daftar aturan pemantau layar proaktif (watch_screen_rule) yang sedang aktif beserta jumlah pemicuannya.",
+        ),
+        LiveToolDescriptor(
+            name = "clear_watch_rules",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Menghapus aturan pemantau layar proaktif tertentu (via rule_id) atau menghentikan seluruh aturan yang aktif jika rule_id dikosongkan.",
+            params = listOf(
+                LiveToolParamSpec("rule_id", "STRING", "ID aturan opsional untuk dihapus; kosongkan untuk menghapus semua aturan aktif."),
+            ),
+        ),
+        // --- 6 Hardware & Screen Intelligence Tools ---
+        LiveToolDescriptor(
+            name = "set_ringer_mode",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Mengatur mode dering/suara HP: normal, vibrate (getar), silent (senyap), atau dnd (Jangan Ganggu).",
+            params = listOf(
+                LiveToolParamSpec("mode", "STRING", "Salah satu: normal, vibrate, silent, dnd.", required = true),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "set_brightness",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Mengatur tingkat kecerahan layar (5–100%) atau mode otomatis (auto=true/false).",
+            params = listOf(
+                LiveToolParamSpec("percent", "INTEGER", "Tingkat kecerahan 5–100."),
+                LiveToolParamSpec("auto", "BOOLEAN", "true untuk kecerahan otomatis, false untuk manual."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "vibrate_pattern",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Memberikan umpan balik getar haptik di HP (pattern: short, double, alert, atau sos).",
+            params = listOf(
+                LiveToolParamSpec("pattern", "STRING", "Pola getar: short, double, alert, atau sos.", required = true),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "open_quick_panel",
+            kind = LiveToolKind.APP_SWITCH,
+            settleDelayMs = 600L,
+            description = "Membuka panel cepat mengambang Android (Settings Panel): wifi, internet, volume, atau nfc.",
+            params = listOf(
+                LiveToolParamSpec("panel", "STRING", "Panel cepat: wifi, internet, volume, atau nfc.", required = true),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "extract_screen_digest",
+            kind = LiveToolKind.OBSERVE,
+            description = "Mengekstrak ringkasan teks bersih seluruh layar aktif (artikel, chat, berita, komentar, error) tanpa koordinat penuh sehingga hemat token.",
+            params = listOf(
+                LiveToolParamSpec("max_items", "INTEGER", "Maksimal item teks (10–120, default 50)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "search_in_app",
+            kind = LiveToolKind.UI_MUTATION,
+            settleDelayMs = 450L,
+            description = "Alur otomatis satu langkah untuk membuka/memakai aplikasi, menemukan kotak pencarian (Search), mengetik kata kunci bersih, dan menekan Cari/Enter.",
+            params = listOf(
+                LiveToolParamSpec("app_name", "STRING", "Opsional: nama aplikasi yang dibuka dulu sebelum mencari (misal YouTube, TikTok, Spotify)."),
+                LiveToolParamSpec("query", "STRING", "Kata kunci yang ingin dicari.", required = true),
+                LiveToolParamSpec("submit", "BOOLEAN", "Tekan Enter/Search otomatis setelah mengetik (default true)."),
+            ),
+        ),
+        // --- 9 Personal Senses (Notifications, Contacts, Calendar, Location/Maps, Camera) ---
+        LiveToolDescriptor(
+            name = "get_notifications",
+            kind = LiveToolKind.SYSTEM_QUERY,
+            description = "Membaca notifikasi aktif di bilah status HP Adam (WhatsApp, Telegram, Gmail, dll.) beserta kunci untuk membalas/menutup.",
+            params = listOf(
+                LiveToolParamSpec("package_filter", "STRING", "Opsional: filter nama aplikasi/package (misal 'whatsapp', 'telegram')."),
+                LiveToolParamSpec("limit", "INTEGER", "Maksimal jumlah notifikasi (1–50, default 20)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "reply_notification",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Membalas cepat pesan langsung dari notifikasi (RemoteInput, misalnya balas chat WhatsApp tanpa keluar aplikasi). Membutuhkan konfirmasi jika guard sensitif aktif.",
+            params = listOf(
+                LiveToolParamSpec("notification_key", "STRING", "Key unik notifikasi dari get_notifications.", required = true),
+                LiveToolParamSpec("message", "STRING", "Teks balasan yang ingin dikirim.", required = true),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "dismiss_notification",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Menghapus satu notifikasi berdasarkan notification_key atau menghapus semua notifikasi non-permanen dengan 'all'.",
+            params = listOf(
+                LiveToolParamSpec("notification_key", "STRING", "Key notifikasi atau 'all'.", required = true),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "find_contact",
+            kind = LiveToolKind.SYSTEM_QUERY,
+            description = "Mencari nomor telepon dan email di daftar Kontak HP Adam berdasarkan nama.",
+            params = listOf(
+                LiveToolParamSpec("query", "STRING", "Nama kontak yang dicari.", required = true),
+                LiveToolParamSpec("limit", "INTEGER", "Maksimal jumlah hasil (1–25, default 10)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "get_upcoming_events",
+            kind = LiveToolKind.SYSTEM_QUERY,
+            description = "Membaca agenda & jadwal kalender Adam untuk beberapa hari ke depan.",
+            params = listOf(
+                LiveToolParamSpec("days_ahead", "INTEGER", "Rentang hari ke depan (1–60, default 7)."),
+                LiveToolParamSpec("limit", "INTEGER", "Maksimal agenda (1–30, default 12)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "create_calendar_event",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Membuka form buat jadwal/acara Kalender Android dengan judul, waktu, lokasi, dan catatan sudah terisi (zero-permission).",
+            params = listOf(
+                LiveToolParamSpec("title", "STRING", "Judul acara/jadwal.", required = true),
+                LiveToolParamSpec("start_offset_minutes", "INTEGER", "Mulai berapa menit dari sekarang (default 60)."),
+                LiveToolParamSpec("duration_minutes", "INTEGER", "Durasi acara dalam menit (default 60)."),
+                LiveToolParamSpec("location", "STRING", "Lokasi acara opsional."),
+                LiveToolParamSpec("description", "STRING", "Catatan/deskripsi acara opsional."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "get_current_location",
+            kind = LiveToolKind.SYSTEM_QUERY,
+            description = "Membaca lokasi GPS/jaringan perangkat saat ini (koordinat & alamat terdekat saat sesi Live aktif).",
+        ),
+        LiveToolDescriptor(
+            name = "navigate_maps",
+            kind = LiveToolKind.APP_SWITCH,
+            settleDelayMs = 700L,
+            description = "Memulai navigasi Google Maps langsung ke tujuan (driving, walking, bicycling, atau two_wheeler/motor).",
+            params = listOf(
+                LiveToolParamSpec("destination", "STRING", "Alamat atau nama tempat tujuan.", required = true),
+                LiveToolParamSpec("mode", "STRING", "Mode perjalanan: driving (default), walking, bicycling, two_wheeler."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "capture_camera_look",
+            kind = LiveToolKind.SYSTEM_QUERY,
+            description = "Menggunakan mata kamera fisik (front/back) untuk memotret sekitar HP sekali jalan lalu menganalisis objek/dokumen/teks di depan kamera.",
+            params = listOf(
+                LiveToolParamSpec("lens", "STRING", "Kamera yang dipakai: back (default) atau front."),
+                LiveToolParamSpec("prompt", "STRING", "Pertanyaan spesifik tentang apa yang ingin dilihat/dibaca dari kamera."),
+            ),
+        ),
+        // --- 5 J.A.R.V.I.S. Sub-Agents ---
+        LiveToolDescriptor(
+            name = "delegate_ui_mission",
+            kind = LiveToolKind.UI_MUTATION,
+            description = "Sub-Agent UI Navigator: mendelegasikan misi navigasi aplikasi multi-langkah (observe -> tap/type/scroll -> verifikasi) hingga tujuan tercapai secara otonom.",
+            params = listOf(
+                LiveToolParamSpec("goal", "STRING", "Tujuan lengkap misi UI (misal 'Buka YouTube, cari video tutorial React, putar, dan buka komentar').", required = true),
+                LiveToolParamSpec("max_steps", "INTEGER", "Batas langkah otonom (1–12, default 6)."),
+                LiveToolParamSpec("start_app", "STRING", "Opsional: nama aplikasi awal yang langsung dibuka sebelum langkah 1."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "delegate_web_research",
+            kind = LiveToolKind.SYSTEM_QUERY,
+            description = "Sub-Agent Research Intel: mencari informasi real-time di internet via Google Search grounding atau membaca isi bersih halaman web publik (http/https).",
+            params = listOf(
+                LiveToolParamSpec("query_or_url", "STRING", "Pertanyaan riset/pencarian atau URL publik http/https.", required = true),
+                LiveToolParamSpec("action", "STRING", "Opsional: 'search' (default untuk query) atau 'fetch' (untuk membaca URL)."),
+                LiveToolParamSpec("max_chars", "INTEGER", "Maksimal karakter bacaan untuk mode fetch (500–12000, default 6000)."),
+                LiveToolParamSpec("offset_chars", "INTEGER", "Offset karakter bacaan untuk mode fetch (default 0)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "delegate_workspace_task",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Sub-Agent Workspace Architect: menjembatani suara Live dengan workspace Adam Studio (status, list_projects, open_project, inspect_files, read_file, search_code, create_project, send_task, create_checkpoint, list_checkpoints) tanpa mengganggu sesi lain.",
+            params = listOf(
+                LiveToolParamSpec("action", "STRING", "Aksi: status, list_projects, open_project, inspect_files, read_file, search_code, create_project, send_task, create_checkpoint, atau list_checkpoints.", required = true),
+                LiveToolParamSpec("project_query", "STRING", "ID, judul, atau kata kunci nama proyek target (kosong = proyek aktif)."),
+                LiveToolParamSpec("query", "STRING", "Kata kunci untuk list_projects atau search_code."),
+                LiveToolParamSpec("title", "STRING", "Judul proyek baru (untuk create_project)."),
+                LiveToolParamSpec("builder_mode", "STRING", "Mode proyek baru: EMERGENT (default), REANIMATE, atau CHAT."),
+                LiveToolParamSpec("prompt", "STRING", "Instruksi/tugas coding atau steering yang dikirim ke proyek."),
+                LiveToolParamSpec("file_path", "STRING", "Path file workspace (untuk read_file)."),
+                LiveToolParamSpec("start_line", "INTEGER", "Baris awal baca file (opsional)."),
+                LiveToolParamSpec("end_line", "INTEGER", "Baris akhir baca file (opsional)."),
+                LiveToolParamSpec("prefix", "STRING", "Filter awalan path (untuk inspect_files)."),
+                LiveToolParamSpec("label", "STRING", "Pesan snapshot Git lokal (untuk create_checkpoint)."),
+                LiveToolParamSpec("auto_start", "BOOLEAN", "Jika true pada create_project dan prompt terisi, langsung jalankan stream AI proyek tersebut."),
+                LiveToolParamSpec("open_sheet", "BOOLEAN", "Jika true pada send_task, buka panel Workspace IDE proyek."),
+                LiveToolParamSpec("limit", "INTEGER", "Batas hasil list_projects (default 12)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "jarvis_memory",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Sub-Agent Memori Jangka Panjang J.A.R.V.I.S.: menyimpan, mengingat kembali, atau menghapus fakta/preferensi/konteks Adam lintas sesi Live (action: save, recall, forget, clear_all).",
+            params = listOf(
+                LiveToolParamSpec("action", "STRING", "Aksi: save, recall, forget, atau clear_all.", required = true),
+                LiveToolParamSpec("key", "STRING", "Kunci singkat memori (misal 'bahasa_utama', 'kontak_darurat', 'proyek_utama')."),
+                LiveToolParamSpec("value", "STRING", "Isi memori yang disimpan (wajib untuk save)."),
+                LiveToolParamSpec("category", "STRING", "Kategori opsional: preference, project, person, device, general."),
+                LiveToolParamSpec("query", "STRING", "Kata kunci pencarian (untuk recall)."),
+                LiveToolParamSpec("id", "STRING", "ID memori opsional (untuk forget)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "jarvis_routine",
+            kind = LiveToolKind.SYSTEM_MUTATION,
+            description = "Otomasi Rutinitas J.A.R.V.I.S.: menyimpan, melihat daftar, menghapus, dan menjalankan rangkaian makro multi-langkah tersimpan (action: save, list, run, delete).",
+            params = listOf(
+                LiveToolParamSpec("action", "STRING", "Aksi: save, list, run, atau delete.", required = true),
+                LiveToolParamSpec("name", "STRING", "Nama rutinitas (misal 'Mode Fokus', 'Pagi Produktif')."),
+                LiveToolParamSpec("description", "STRING", "Deskripsi singkat rutinitas (untuk save)."),
+                LiveToolParamSpec("steps_json", "STRING", "JSON array langkah untuk save, contoh: [{\"tool\":\"set_ringer_mode\",\"args\":{\"mode\":\"vibrate\"}},{\"tool\":\"open_app\",\"args\":{\"app_name\":\"YouTube\"}}]."),
+                LiveToolParamSpec("id", "STRING", "ID rutinitas opsional (untuk run/delete)."),
             ),
         ),
     )

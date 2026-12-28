@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
+import com.adamstudio.workspace.data.model.LivePersonaStyle
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
@@ -135,6 +136,22 @@ internal fun LiveSessionSheet(
     onSwitchToWebSocket: () -> Unit = {},
     onApprovePendingAction: () -> Unit = {},
     onDenyPendingAction: () -> Unit = {},
+    onSelectPersonaStyle: (LivePersonaStyle) -> Unit = {},
+    onToggleMemoryEnabled: (Boolean) -> Unit = {},
+    onClearJarvisMemories: () -> Unit = {},
+    onToggleNotificationAccessEnabled: (Boolean) -> Unit = {},
+    onToggleProactiveNotifAlerts: (Boolean) -> Unit = {},
+    onToggleConfirmSensitiveActions: (Boolean) -> Unit = {},
+    onToggleWorkspaceBridgeEnabled: (Boolean) -> Unit = {},
+    onToggleCameraLookEnabled: (Boolean) -> Unit = {},
+    onTogglePersonalSensesEnabled: (Boolean) -> Unit = {},
+    onRequestNotificationAccessPermission: () -> Unit = {},
+    onRequestDndPolicyPermission: () -> Unit = {},
+    onRequestWriteSettingsPermission: () -> Unit = {},
+    onRequestCameraPermission: () -> Unit = {},
+    onRequestContactsPermission: () -> Unit = {},
+    onRequestCalendarPermission: () -> Unit = {},
+    onRequestLocationPermission: () -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     var showConfigPanel by remember { mutableStateOf(false) }
@@ -376,6 +393,17 @@ internal fun LiveSessionSheet(
                     state.customSystemInstruction,
                     state.webRtcAudioMode,
                     state.webRtcAntiClipEnabled,
+                    state.personaStyle,
+                    state.jarvisMemoryEnabled,
+                    state.jarvisNotificationAccessEnabled,
+                    state.jarvisProactiveNotifAlerts,
+                    state.jarvisConfirmSensitiveActions,
+                    state.jarvisWorkspaceBridgeEnabled,
+                    state.jarvisCameraLookEnabled,
+                    state.jarvisPersonalSensesEnabled,
+                    state.capabilitiesStatus,
+                    state.savedMemoriesCount,
+                    state.savedRoutinesCount,
                     isLive,
                     isConnecting,
                 ) {
@@ -395,6 +423,17 @@ internal fun LiveSessionSheet(
                         webRtcAudioMode = state.webRtcAudioMode,
                         webRtcAntiClipEnabled = state.webRtcAntiClipEnabled,
                         isLocked = isLive || isConnecting,
+                        personaStyle = state.personaStyle,
+                        memoryEnabled = state.jarvisMemoryEnabled,
+                        notificationAccessEnabled = state.jarvisNotificationAccessEnabled,
+                        proactiveNotifAlerts = state.jarvisProactiveNotifAlerts,
+                        confirmSensitiveActions = state.jarvisConfirmSensitiveActions,
+                        workspaceBridgeEnabled = state.jarvisWorkspaceBridgeEnabled,
+                        cameraLookEnabled = state.jarvisCameraLookEnabled,
+                        personalSensesEnabled = state.jarvisPersonalSensesEnabled,
+                        capabilitiesStatus = state.capabilitiesStatus,
+                        savedMemoriesCount = state.savedMemoriesCount,
+                        savedRoutinesCount = state.savedRoutinesCount,
                     )
                 }
                 LiveSessionSettingsPanel(
@@ -417,6 +456,22 @@ internal fun LiveSessionSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
+                    onSelectPersonaStyle = onSelectPersonaStyle,
+                    onToggleMemoryEnabled = onToggleMemoryEnabled,
+                    onClearJarvisMemories = onClearJarvisMemories,
+                    onToggleNotificationAccessEnabled = onToggleNotificationAccessEnabled,
+                    onToggleProactiveNotifAlerts = onToggleProactiveNotifAlerts,
+                    onToggleConfirmSensitiveActions = onToggleConfirmSensitiveActions,
+                    onToggleWorkspaceBridgeEnabled = onToggleWorkspaceBridgeEnabled,
+                    onToggleCameraLookEnabled = onToggleCameraLookEnabled,
+                    onTogglePersonalSensesEnabled = onTogglePersonalSensesEnabled,
+                    onRequestNotificationAccessPermission = onRequestNotificationAccessPermission,
+                    onRequestDndPolicyPermission = onRequestDndPolicyPermission,
+                    onRequestWriteSettingsPermission = onRequestWriteSettingsPermission,
+                    onRequestCameraPermission = onRequestCameraPermission,
+                    onRequestContactsPermission = onRequestContactsPermission,
+                    onRequestCalendarPermission = onRequestCalendarPermission,
+                    onRequestLocationPermission = onRequestLocationPermission,
                 )
             } else {
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -739,6 +794,22 @@ internal fun LiveSessionSheet(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     color = colors.violet,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        if (state.activeWatchRulesCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.amber.copy(alpha = 0.15f),
+                                border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.5f)),
+                                modifier = Modifier.testTag("live_active_watcher_pill"),
+                            ) {
+                                Text(
+                                    text = state.activeWatchSummary.ifBlank { "${state.activeWatchRulesCount} pantau" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = colors.amber,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                 )
                             }
@@ -1074,7 +1145,15 @@ internal fun ActiveLiveMiniBanner(
                             state.connectionState == LiveConnectionState.LIVE -> append("Gemini Live Aktif")
                             else -> append("Menghubungkan Live…")
                         }
-                        if (state.isScreenSharing && !state.isExecutingAction) append(" · Layar dibagikan")
+                        if (state.isScreenSharing && !state.isExecutingAction) {
+                            append(if (state.isScreenMonitoringActive) " · Pantau layar aktif" else " · Layar dibagikan")
+                        } else if (state.isScreenMonitoringActive && !state.isExecutingAction) {
+                            append(" · Pantau aktif")
+                        }
+                        if (state.activeWatchRulesCount > 0) {
+                            append(" · ")
+                            append(state.activeWatchSummary.ifBlank { "${state.activeWatchRulesCount} pantau" })
+                        }
                     },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,

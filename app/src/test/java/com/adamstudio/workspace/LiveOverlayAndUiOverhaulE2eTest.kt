@@ -291,7 +291,9 @@ class LiveOverlayAndUiOverhaulE2eTest {
 
         composeRule.onNodeWithText("Pengaturan Live").assertIsDisplayed()
         composeRule.onNodeWithText("Terkunci").assertIsNotDisplayed()
-        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_audio_mode_media"))
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(
+            androidx.compose.ui.test.hasText("Media Anti-Gate memakai jalur USAGE_MEDIA agar speaker tidak 'tidur' saat jeda — paling jernih dengan headset/TWS agar gema tidak masuk ke mic."),
+        )
         composeRule.onNodeWithText("Media Anti-Gate memakai jalur USAGE_MEDIA agar speaker tidak 'tidur' saat jeda — paling jernih dengan headset/TWS agar gema tidak masuk ke mic.")
             .assertIsDisplayed()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_system_instruction_reset_button"))

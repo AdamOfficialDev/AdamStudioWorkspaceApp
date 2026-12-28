@@ -44,6 +44,7 @@ import com.adamstudio.workspace.domain.SidebarFilter
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.UnifiedFileDiff
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.harness.live.LiveToggleSnapshot
 import com.adamstudio.workspace.service.AgentForegroundService
 import com.adamstudio.workspace.service.WorkspaceSyncWorker
 import com.adamstudio.workspace.ui.viewmodel.coordinators.ChatStreamCoordinator
@@ -53,6 +54,7 @@ import com.adamstudio.workspace.ui.viewmodel.coordinators.DaytonaSessionStateHol
 import com.adamstudio.workspace.ui.viewmodel.coordinators.DaytonaWorkspaceCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.GitAndContextCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.LiveSessionCoordinator
+import com.adamstudio.workspace.ui.viewmodel.coordinators.LiveWorkspaceBridge
 import com.adamstudio.workspace.ui.viewmodel.coordinators.McpConnectorCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.MediaAttachmentCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.StudioCoordinatorHost
@@ -94,6 +96,7 @@ class StudioViewModel(
     val mcpConnectorStore = container.mcpConnectorStore
     val mcpClient = container.mcpClient
     val geminiEngine = container.geminiEngine
+    internal val jarvisMemoryStore = container.jarvisMemoryStore
     val isVaultEncryptionReady: Boolean
         get() = settingsStore.isEncryptionReady
     var pendingExportBytes: ByteArray? = null
@@ -103,7 +106,24 @@ class StudioViewModel(
     private val ttsController = container.createTtsController()
     private val liveAudioEngine = container.createLiveAudioEngine()
     private val liveOverlayController = container.createLiveOverlayController()
-    private val liveActionExecutor = container.createLiveActionExecutor()
+    private val liveActionExecutor = container.createLiveActionExecutor(
+        memoryStore = jarvisMemoryStore,
+        workspaceDelegateProvider = { liveWorkspaceBridge },
+        harnessRuntimeProvider = { geminiEngine.runtime },
+        settingsProvider = { settingsFlow.value },
+        liveSettingsSnapshotProvider = {
+            val s = settingsFlow.value
+            LiveToggleSnapshot(
+                memoryEnabled = s.liveMemoryEnabled,
+                notificationAccessEnabled = s.liveNotificationAccessEnabled,
+                proactiveNotifAlerts = s.liveProactiveNotifAlerts,
+                confirmSensitiveActions = s.liveConfirmSensitiveActions,
+                workspaceBridgeEnabled = s.liveWorkspaceBridgeEnabled,
+                cameraLookEnabled = s.liveCameraLookEnabled,
+                personalSensesEnabled = s.livePersonalSensesEnabled,
+            )
+        },
+    )
 
     internal val sessionRegistry = StudioSessionRegistry()
     internal val convMutationLocks = ConcurrentHashMap<String, Mutex>()
@@ -492,6 +512,23 @@ class StudioViewModel(
     private val daytonaState: DaytonaSessionStateHolder = DaytonaSessionStateHolder(coordinatorHost)
     private val mediaCoordinator: MediaAttachmentCoordinator = MediaAttachmentCoordinator(coordinatorHost, geminiEngine, wavRecorder, speechHelper, ttsController)
     private val mcpConnectorCoordinator: McpConnectorCoordinator = McpConnectorCoordinator(coordinatorHost, mcpConnectorStore, mcpClient)
+    private val liveWorkspaceBridge: LiveWorkspaceBridge by lazy {
+        LiveWorkspaceBridge(
+            host = coordinatorHost,
+            isConversationStreaming = { convId -> chatStreamCoordinator.isConversationStreaming(convId) },
+            onStartTaskInProject = { prompt, targetConversationId, overrideConversation ->
+                chatStreamCoordinator.sendMessage(
+                    overrideText = prompt,
+                    targetConversationId = targetConversationId,
+                    overrideConversation = overrideConversation,
+                )
+            },
+            onSteerRunningProject = { directive, targetConversationId ->
+                chatStreamCoordinator.steerActiveRun(directive, targetConversationId)
+            },
+        )
+    }
+
     private val liveSessionCoordinator: LiveSessionCoordinator = LiveSessionCoordinator(
         host = coordinatorHost,
         keyPoolManager = keyPoolManager,
@@ -501,6 +538,7 @@ class StudioViewModel(
         overlayController = liveOverlayController,
         actionExecutor = liveActionExecutor,
         saveTranscriptConversation = { conv -> repository.saveConversation(conv) },
+        jarvisMemoryStore = jarvisMemoryStore,
     )
 
     private lateinit var daytonaWorkspaceCoordinator: DaytonaWorkspaceCoordinator
@@ -1147,6 +1185,8 @@ class StudioViewModel(
     fun selectLiveModel(modelId: String) = liveSessionCoordinator.selectLiveModel(modelId)
     fun selectLiveTransportMode(mode: LiveTransportMode) = liveSessionCoordinator.selectTransportMode(mode)
     fun selectLiveVoice(voiceName: String) = liveSessionCoordinator.selectLiveVoice(voiceName)
+    fun selectLivePersonaStyle(style: com.adamstudio.workspace.data.model.LivePersonaStyle) =
+        liveSessionCoordinator.selectLivePersonaStyle(style)
     fun setLiveAutoOverlay(enabled: Boolean) = liveSessionCoordinator.setAutoOverlayEnabled(enabled)
     fun setLiveDeviceControlEnabled(enabled: Boolean) = liveSessionCoordinator.setDeviceControlEnabled(enabled)
     fun selectLiveFps(fps: Int) = liveSessionCoordinator.selectLiveFps(fps)
@@ -1165,6 +1205,15 @@ class StudioViewModel(
     fun canDrawLiveOverlay(): Boolean = liveSessionCoordinator.canDrawOverlay()
     fun enterLiveOverlayHomeMode() = liveSessionCoordinator.enterOverlayHomeMode(delayMs = 0L)
     fun clearLiveTranscripts() = liveSessionCoordinator.clearTranscripts()
+    fun setLiveMemoryEnabled(enabled: Boolean) = liveSessionCoordinator.setLiveMemoryEnabled(enabled)
+    fun setLiveNotificationAccessEnabled(enabled: Boolean) = liveSessionCoordinator.setLiveNotificationAccessEnabled(enabled)
+    fun setLiveProactiveNotifAlerts(enabled: Boolean) = liveSessionCoordinator.setLiveProactiveNotifAlerts(enabled)
+    fun setLiveConfirmSensitiveActions(enabled: Boolean) = liveSessionCoordinator.setLiveConfirmSensitiveActions(enabled)
+    fun setLiveWorkspaceBridgeEnabled(enabled: Boolean) = liveSessionCoordinator.setLiveWorkspaceBridgeEnabled(enabled)
+    fun setLiveCameraLookEnabled(enabled: Boolean) = liveSessionCoordinator.setLiveCameraLookEnabled(enabled)
+    fun setLivePersonalSensesEnabled(enabled: Boolean) = liveSessionCoordinator.setLivePersonalSensesEnabled(enabled)
+    fun refreshLiveCapabilitiesStatus() = liveSessionCoordinator.refreshLiveCapabilitiesStatus()
+    fun clearJarvisMemories() = liveSessionCoordinator.clearJarvisMemories()
 
     suspend fun analyzeGitHubPushDiff(owner: String, repo: String, branch: String, includeWorkflows: Boolean, createBranch: Boolean): Result<GitHubDiffSummary> =
         gitAndContextCoordinator.analyzeGitHubPushDiff(owner, repo, branch, includeWorkflows, createBranch)

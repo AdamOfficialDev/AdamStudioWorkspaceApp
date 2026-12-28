@@ -3,13 +3,18 @@ package com.adamstudio.workspace.ui.viewmodel.coordinators
 import android.app.Activity
 import android.content.Intent
 import com.adamstudio.workspace.audio.LiveDuplexAudioEngine
+import com.adamstudio.workspace.data.local.JarvisMemoryStore
+import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.Conversation
+import com.adamstudio.workspace.data.model.JarvisMemorySnapshot
+import com.adamstudio.workspace.data.model.LiveCapabilitiesStatus
 import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LivePendingActionApproval
+import com.adamstudio.workspace.data.model.LivePersonaStyle
 import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.data.model.LiveSessionUiState
@@ -25,17 +30,22 @@ import com.adamstudio.workspace.data.remote.LiveSessionTransport
 import com.adamstudio.workspace.data.remote.LiveToolCall
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.harness.live.LivePrivacyGuard
+import com.adamstudio.workspace.harness.live.LivePromptCatalog
 import com.adamstudio.workspace.harness.live.LiveToolRegistry
+import com.adamstudio.workspace.harness.live.LiveWatchRuleType
 import com.adamstudio.workspace.service.AccessibilityBridgeStatus
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
 import com.adamstudio.workspace.service.LiveDeviceControlBridge
+import com.adamstudio.workspace.service.LiveNotificationBridge
 import com.adamstudio.workspace.service.LiveOverlayController
 import com.adamstudio.workspace.service.LiveOverlayFormatter
+import com.adamstudio.workspace.service.LivePersonalSenseTools
 import com.adamstudio.workspace.service.LiveScreenShareBridge
 import com.adamstudio.workspace.service.LiveScreenShareService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +57,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -90,8 +101,10 @@ internal class LiveSessionCoordinator(
         LiveScreenShareService.stopAll(host.application)
     },
     private val saveTranscriptConversation: suspend (Conversation) -> Unit = {},
+    private val jarvisMemoryStore: JarvisMemoryStore = JarvisMemoryStore(host.application),
 ) {
     private val initialAccessibilityStatus = LiveDeviceControlBridge.getAccessibilityStatus(host.application)
+    private val initialCapabilitiesStatus = LivePersonalSenseTools.inspectCapabilitiesStatus(host.application)
 
     private var activeTransportMode: LiveTransportMode = effectiveTransportMode(host.settings.value.liveTransportMode)
 
@@ -114,8 +127,9 @@ internal class LiveSessionCoordinator(
             activeModelId = LiveModelCatalog.normalizeLiveModelId(host.settings.value.liveModelId),
             activeTransportMode = activeTransportMode,
             voiceName = LiveModelCatalog.normalizeVoiceName(host.settings.value.liveVoiceName),
+            personaStyle = host.settings.value.livePersonaStyle,
             deviceControlEnabled = host.settings.value.liveDeviceControlEnabled,
-            streamFps = host.settings.value.liveFps.coerceIn(1, 3),
+            streamFps = host.settings.value.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
             streamJpegQuality = host.settings.value.liveJpegQuality.coerceIn(30, 95),
             streamMaxEdgePx = host.settings.value.liveMaxFrameEdgePx.coerceIn(384, 1280),
             customSystemInstruction = host.settings.value.liveSystemInstruction,
@@ -123,6 +137,14 @@ internal class LiveSessionCoordinator(
             webRtcAntiClipEnabled = host.settings.value.liveWebRtcAntiClipEnabled,
             isAccessibilityActive = initialAccessibilityStatus == AccessibilityBridgeStatus.CONNECTED,
             isAccessibilitySettingOnButUnbound = initialAccessibilityStatus == AccessibilityBridgeStatus.ENABLED_BUT_DISCONNECTED,
+            jarvisMemoryEnabled = host.settings.value.liveMemoryEnabled,
+            jarvisNotificationAccessEnabled = host.settings.value.liveNotificationAccessEnabled,
+            jarvisProactiveNotifAlerts = host.settings.value.liveProactiveNotifAlerts,
+            jarvisConfirmSensitiveActions = host.settings.value.liveConfirmSensitiveActions,
+            jarvisWorkspaceBridgeEnabled = host.settings.value.liveWorkspaceBridgeEnabled,
+            jarvisCameraLookEnabled = host.settings.value.liveCameraLookEnabled,
+            jarvisPersonalSensesEnabled = host.settings.value.livePersonalSensesEnabled,
+            capabilitiesStatus = initialCapabilitiesStatus,
         ),
     )
     val uiState: StateFlow<LiveSessionUiState> = _uiState.asStateFlow()
@@ -131,6 +153,8 @@ internal class LiveSessionCoordinator(
     val sheetOpen: StateFlow<Boolean> = _sheetOpen.asStateFlow()
 
     private var timerJob: Job? = null
+    private var watcherJob: Job? = null
+    private val watcherWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private var autoHomeJob: Job? = null
     private var bridgeObserverJob: Job? = null
     private var connectJob: Job? = null
@@ -155,10 +179,20 @@ internal class LiveSessionCoordinator(
 
     // Track in-progress transcript bubble IDs so incremental deltas merge cleanly.
     private var activeUserTranscriptId: String? = null
+    private var lastFinalizedUserTranscript: String = ""
     private var activeAssistantTranscriptId: String? = null
     private var usedOutputTranscriptionInTurn = false
+    @Volatile
+    private var latestMemorySnapshot: JarvisMemorySnapshot = JarvisMemorySnapshot()
+    private var lastProactiveNotifKey: String = ""
+    private var lastProactiveNotifAtMs: Long = 0L
+    @Volatile
+    private var lastMonitoredPackage: String = ""
+    @Volatile
+    private var lastMonitorSignature: Long = 0L
 
     init {
+        actionExecutor.watchRuleEngine.onRulesChanged = { syncWatchRulesState() }
         attachBridgeHooks()
         attachOverlayHooks()
         observeSettingsAndBridge()
@@ -177,21 +211,87 @@ internal class LiveSessionCoordinator(
                                 activeModelId = LiveModelCatalog.normalizeLiveModelId(cfg.liveModelId),
                                 activeTransportMode = effectiveMode,
                                 voiceName = LiveModelCatalog.normalizeVoiceName(cfg.liveVoiceName),
+                                personaStyle = cfg.livePersonaStyle,
                                 deviceControlEnabled = cfg.liveDeviceControlEnabled,
-                                streamFps = cfg.liveFps.coerceIn(1, 3),
+                                streamFps = cfg.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
                                 streamJpegQuality = cfg.liveJpegQuality.coerceIn(30, 95),
                                 streamMaxEdgePx = cfg.liveMaxFrameEdgePx.coerceIn(384, 1280),
                                 customSystemInstruction = cfg.liveSystemInstruction,
                                 webRtcAudioMode = cfg.liveWebRtcAudioMode,
                                 webRtcAntiClipEnabled = cfg.liveWebRtcAntiClipEnabled,
+                                jarvisMemoryEnabled = cfg.liveMemoryEnabled,
+                                jarvisNotificationAccessEnabled = cfg.liveNotificationAccessEnabled,
+                                jarvisProactiveNotifAlerts = cfg.liveProactiveNotifAlerts,
+                                jarvisConfirmSensitiveActions = cfg.liveConfirmSensitiveActions,
+                                jarvisWorkspaceBridgeEnabled = cfg.liveWorkspaceBridgeEnabled,
+                                jarvisCameraLookEnabled = cfg.liveCameraLookEnabled,
+                                jarvisPersonalSensesEnabled = cfg.livePersonalSensesEnabled,
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                jarvisMemoryEnabled = cfg.liveMemoryEnabled,
+                                jarvisNotificationAccessEnabled = cfg.liveNotificationAccessEnabled,
+                                jarvisProactiveNotifAlerts = cfg.liveProactiveNotifAlerts,
+                                jarvisConfirmSensitiveActions = cfg.liveConfirmSensitiveActions,
+                                jarvisWorkspaceBridgeEnabled = cfg.liveWorkspaceBridgeEnabled,
+                                jarvisCameraLookEnabled = cfg.liveCameraLookEnabled,
+                                jarvisPersonalSensesEnabled = cfg.livePersonalSensesEnabled,
                             )
                         }
                     }
                 }
             }
             launch {
+                jarvisMemoryStore.snapshotFlow.collect { memSnap ->
+                    latestMemorySnapshot = memSnap
+                    _uiState.update {
+                        it.copy(
+                            savedMemoriesCount = memSnap.memories.size,
+                            savedRoutinesCount = memSnap.routines.size,
+                        )
+                    }
+                }
+            }
+            launch {
+                LiveNotificationBridge.isConnected.collect {
+                    refreshLiveCapabilitiesStatus()
+                }
+            }
+            launch {
+                LiveNotificationBridge.incomingNotifications.collect { notif ->
+                    val cur = _uiState.value
+                    val ownPkg = host.application.packageName
+                    if (notif.packageName.equals(ownPkg, ignoreCase = true) || notif.isOngoing) {
+                        return@collect
+                    }
+                    if (cur.connectionState != LiveConnectionState.LIVE ||
+                        !cur.jarvisNotificationAccessEnabled ||
+                        !cur.jarvisProactiveNotifAlerts
+                    ) {
+                        return@collect
+                    }
+                    val now = System.currentTimeMillis()
+                    if (notif.key == lastProactiveNotifKey && now - lastProactiveNotifAtMs < 1_500L) {
+                        return@collect
+                    }
+                    lastProactiveNotifKey = notif.key
+                    lastProactiveNotifAtMs = now
+                    val header = notif.title.ifBlank { notif.appLabel }
+                    val snippet = notif.text.ifBlank { "(tanpa teks)" }.take(140)
+                    appendSystemTranscript("Notifikasi masuk (${notif.appLabel}): $header — $snippet")
+                    if (activeTransport.supportsTextInput && LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)) {
+                        activeTransport.sendTextMessage(
+                            "[INCOMING_NOTIFICATION] app=${notif.appLabel} title=${header.take(80)} text=${notif.text.take(180)} canReply=${notif.canReply} key=${notif.key}",
+                        )
+                    }
+                }
+            }
+            launch {
                 LiveDeviceControlBridge.isConnected.collect {
                     syncAccessibilityStatus()
+                    syncWatchRulesState()
                 }
             }
             launch {
@@ -201,6 +301,9 @@ internal class LiveSessionCoordinator(
                             isScreenSharing = sharing,
                             screenResolutionLabel = if (sharing) LiveScreenShareBridge.resolutionLabel.value else "",
                         )
+                    }
+                    if (sharing) {
+                        watcherWakeChannel.trySend(Unit)
                     }
                 }
             }
@@ -214,6 +317,9 @@ internal class LiveSessionCoordinator(
             launch {
                 LiveScreenShareBridge.isPrivacyPaused.collect { paused ->
                     _uiState.update { it.copy(isPrivacyPaused = paused) }
+                    if (!paused) {
+                        watcherWakeChannel.trySend(Unit)
+                    }
                 }
             }
             launch {
@@ -360,6 +466,15 @@ internal class LiveSessionCoordinator(
         _uiState.update { it.copy(voiceName = clean) }
     }
 
+    fun selectLivePersonaStyle(style: LivePersonaStyle) {
+        val curSettings = host.settings.value
+        if (curSettings.livePersonaStyle != style) {
+            host.updateSettings(curSettings.copy(livePersonaStyle = style))
+        }
+        _uiState.update { it.copy(personaStyle = style) }
+        host.showToast("Persona Live diatur ke ${style.displayName}")
+    }
+
     fun setAutoOverlayEnabled(enabled: Boolean) {
         val curSettings = host.settings.value
         if (curSettings.liveAutoOverlay != enabled) {
@@ -373,10 +488,11 @@ internal class LiveSessionCoordinator(
             host.updateSettings(curSettings.copy(liveDeviceControlEnabled = enabled))
         }
         _uiState.update { it.copy(deviceControlEnabled = enabled) }
+        syncWatchRulesState()
     }
 
     fun selectLiveFps(fps: Int) {
-        val clamped = fps.coerceIn(1, 3)
+        val clamped = fps.coerceIn(1, LiveModelCatalog.MAX_FPS)
         val curSettings = host.settings.value
         if (curSettings.liveFps != clamped) {
             host.updateSettings(curSettings.copy(liveFps = clamped))
@@ -433,6 +549,99 @@ internal class LiveSessionCoordinator(
         if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
             _uiState.update { it.copy(webRtcAntiClipEnabled = enabled) }
         }
+    }
+
+    fun setLiveMemoryEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveMemoryEnabled != enabled) {
+            host.updateSettings(curSettings.copy(liveMemoryEnabled = enabled))
+        }
+        _uiState.update { it.copy(jarvisMemoryEnabled = enabled) }
+    }
+
+    fun setLiveNotificationAccessEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveNotificationAccessEnabled != enabled) {
+            host.updateSettings(curSettings.copy(liveNotificationAccessEnabled = enabled))
+        }
+        _uiState.update { it.copy(jarvisNotificationAccessEnabled = enabled) }
+    }
+
+    fun setLiveProactiveNotifAlerts(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveProactiveNotifAlerts != enabled) {
+            host.updateSettings(curSettings.copy(liveProactiveNotifAlerts = enabled))
+        }
+        _uiState.update { it.copy(jarvisProactiveNotifAlerts = enabled) }
+    }
+
+    fun setLiveConfirmSensitiveActions(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveConfirmSensitiveActions != enabled) {
+            host.updateSettings(curSettings.copy(liveConfirmSensitiveActions = enabled))
+        }
+        _uiState.update { it.copy(jarvisConfirmSensitiveActions = enabled) }
+    }
+
+    fun setLiveWorkspaceBridgeEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveWorkspaceBridgeEnabled != enabled) {
+            host.updateSettings(curSettings.copy(liveWorkspaceBridgeEnabled = enabled))
+        }
+        _uiState.update { it.copy(jarvisWorkspaceBridgeEnabled = enabled) }
+    }
+
+    fun setLiveCameraLookEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveCameraLookEnabled != enabled) {
+            host.updateSettings(curSettings.copy(liveCameraLookEnabled = enabled))
+        }
+        _uiState.update { it.copy(jarvisCameraLookEnabled = enabled) }
+    }
+
+    fun setLivePersonalSensesEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.livePersonalSensesEnabled != enabled) {
+            host.updateSettings(curSettings.copy(livePersonalSensesEnabled = enabled))
+        }
+        _uiState.update { it.copy(jarvisPersonalSensesEnabled = enabled) }
+    }
+
+    fun refreshLiveCapabilitiesStatus(): LiveCapabilitiesStatus {
+        val status = LivePersonalSenseTools.inspectCapabilitiesStatus(host.application)
+        _uiState.update { it.copy(capabilitiesStatus = status) }
+        return status
+    }
+
+    fun clearJarvisMemories() {
+        host.scope.launch {
+            jarvisMemoryStore.clearAll()
+            _uiState.update { it.copy(savedMemoriesCount = 0, savedRoutinesCount = 0) }
+            host.showToast("Memori & rutin J.A.R.V.I.S. dibersihkan.")
+        }
+    }
+
+    private fun buildCapabilitiesSummary(
+        settings: AppSettings,
+        caps: LiveCapabilitiesStatus,
+        accessibilityActive: Boolean,
+    ): String {
+        fun flag(ok: Boolean): String = if (ok) "READY" else "OFF/NEEDS_PERMISSION"
+        return buildString {
+            append("- Accessibility Device Control: ").append(flag(settings.liveDeviceControlEnabled && accessibilityActive)).append('\n')
+            append("- Notification Listener: ").append(flag(settings.liveNotificationAccessEnabled && caps.notificationListenerGranted)).append('\n')
+            append("- Proactive Notif Alerts: ").append(if (settings.liveProactiveNotifAlerts) "ON" else "OFF").append('\n')
+            append("- Personal Senses Toggle: ").append(if (settings.livePersonalSensesEnabled) "ON" else "OFF")
+                .append(" [Contacts=").append(flag(caps.contactsGranted))
+                .append(", Calendar=").append(flag(caps.calendarGranted))
+                .append(", Location=").append(flag(caps.locationGranted)).append("]\n")
+            append("- Physical Camera Look: ").append(flag(settings.liveCameraLookEnabled && caps.cameraGranted)).append('\n')
+            append("- Hardware Controls: DND=").append(flag(caps.dndPolicyGranted))
+                .append(", BrightnessWrite=").append(flag(caps.writeSettingsGranted)).append('\n')
+            append("- Long-Term Memory & Routines: ").append(if (settings.liveMemoryEnabled) "ON" else "OFF").append('\n')
+            append("- Adam Studio Workspace Bridge: ").append(if (settings.liveWorkspaceBridgeEnabled) "ON" else "OFF").append('\n')
+            append("- Sensitive Action Confirmation Gate: ").append(if (settings.liveConfirmSensitiveActions) "CONFIRM_REQUIRED" else "FAST_NON_FINANCIAL")
+        }.trimEnd()
     }
 
     fun switchToWebSocketAndReconnect() {
@@ -638,18 +847,34 @@ internal class LiveSessionCoordinator(
         syncFrameBridgeCallbacks(activeTransport)
         host.cancelRecording()
 
-        val resolvedSystemInstruction = settings.liveSystemInstruction.trim()
-            .ifBlank { LiveModelCatalog.DEFAULT_SYSTEM_INSTRUCTION }
+        val caps = refreshLiveCapabilitiesStatus()
+        val accActive = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.CONNECTED
+        val capsSummary = buildCapabilitiesSummary(settings, caps, accActive)
+        val memContext = if (settings.liveMemoryEnabled) jarvisMemoryStore.formatPromptContext(latestMemorySnapshot) else ""
+        val resolvedSystemInstruction = LivePromptCatalog.buildSystemInstruction(
+            personaStyle = settings.livePersonaStyle,
+            customInstruction = settings.liveSystemInstruction,
+            capabilitiesSummary = capsSummary,
+            memoryPromptContext = memContext,
+        )
         activeSessionConfig = LiveSessionConfig(
             modelId = modelId,
             voiceName = voiceName,
             systemInstruction = resolvedSystemInstruction,
-            fps = settings.liveFps.coerceIn(1, 3),
+            personaStyle = settings.livePersonaStyle,
+            fps = settings.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
             jpegQuality = settings.liveJpegQuality.coerceIn(30, 95),
             maxFrameEdgePx = settings.liveMaxFrameEdgePx.coerceIn(384, 1280),
             enableDeviceControl = settings.liveDeviceControlEnabled,
             webRtcAudioMode = settings.liveWebRtcAudioMode,
             webRtcAntiClipEnabled = settings.liveWebRtcAntiClipEnabled,
+            memoryEnabled = settings.liveMemoryEnabled,
+            notificationAccessEnabled = settings.liveNotificationAccessEnabled,
+            proactiveNotifAlerts = settings.liveProactiveNotifAlerts,
+            confirmSensitiveActions = settings.liveConfirmSensitiveActions,
+            workspaceBridgeEnabled = settings.liveWorkspaceBridgeEnabled,
+            cameraLookEnabled = settings.liveCameraLookEnabled,
+            personalSensesEnabled = settings.livePersonalSensesEnabled,
         )
 
         val transportLabel = if (transportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WebSocket"
@@ -659,6 +884,7 @@ internal class LiveSessionCoordinator(
                 activeModelId = modelId,
                 activeTransportMode = transportMode,
                 voiceName = voiceName,
+                personaStyle = settings.livePersonaStyle,
                 deviceControlEnabled = settings.liveDeviceControlEnabled,
                 streamFps = activeSessionConfig.fps,
                 streamJpegQuality = activeSessionConfig.jpegQuality,
@@ -666,7 +892,15 @@ internal class LiveSessionCoordinator(
                 customSystemInstruction = settings.liveSystemInstruction,
                 webRtcAudioMode = activeSessionConfig.webRtcAudioMode,
                 webRtcAntiClipEnabled = activeSessionConfig.webRtcAntiClipEnabled,
-                isAccessibilityActive = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.CONNECTED,
+                jarvisMemoryEnabled = settings.liveMemoryEnabled,
+                jarvisNotificationAccessEnabled = settings.liveNotificationAccessEnabled,
+                jarvisProactiveNotifAlerts = settings.liveProactiveNotifAlerts,
+                jarvisConfirmSensitiveActions = settings.liveConfirmSensitiveActions,
+                jarvisWorkspaceBridgeEnabled = settings.liveWorkspaceBridgeEnabled,
+                jarvisCameraLookEnabled = settings.liveCameraLookEnabled,
+                jarvisPersonalSensesEnabled = settings.livePersonalSensesEnabled,
+                capabilitiesStatus = caps,
+                isAccessibilityActive = accActive,
                 isAccessibilitySettingOnButUnbound = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.ENABLED_BUT_DISCONNECTED,
                 isMicMuted = !micAvailable,
                 isMicActive = micAvailable,
@@ -679,6 +913,19 @@ internal class LiveSessionCoordinator(
 
         val myGen = transportGeneration.get()
         connectJob = host.scope.launch {
+            val freshMem = if (settings.liveMemoryEnabled) runCatching { jarvisMemoryStore.getSnapshot() }.getOrNull() else null
+            if (myGen != transportGeneration.get()) return@launch
+            if (freshMem != null) {
+                latestMemorySnapshot = freshMem
+                activeSessionConfig = activeSessionConfig.copy(
+                    systemInstruction = LivePromptCatalog.buildSystemInstruction(
+                        personaStyle = settings.livePersonaStyle,
+                        customInstruction = settings.liveSystemInstruction,
+                        capabilitiesSummary = capsSummary,
+                        memoryPromptContext = jarvisMemoryStore.formatPromptContext(freshMem),
+                    ),
+                )
+            }
             val ordered = keyPoolManager.buildOrderedCandidates(keys, targetModel = modelId)
             if (myGen != transportGeneration.get()) return@launch
             candidateKeys = ordered
@@ -760,6 +1007,13 @@ internal class LiveSessionCoordinator(
         goAwayReconnectJob = null
         timerJob?.cancel()
         timerJob = null
+        watcherJob?.cancel()
+        watcherJob = null
+        LiveDeviceControlBridge.onAccessibilityScreenPulse = null
+        LiveDeviceControlBridge.activeService?.clearStandbySnapshot()
+        lastMonitoredPackage = ""
+        lastMonitorSignature = 0L
+        actionExecutor.watchRuleEngine.clearAll()
         autoHomeJob?.cancel()
         autoHomeJob = null
         cancelAllToolJobs()
@@ -769,6 +1023,7 @@ internal class LiveSessionCoordinator(
         currentSetupSucceeded = false
         isReconnectingKeepingSession = false
         activeUserTranscriptId = null
+        lastFinalizedUserTranscript = ""
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
 
@@ -795,6 +1050,10 @@ internal class LiveSessionCoordinator(
                 isExecutingAction = false,
                 foregroundPackage = "",
                 lastDeviceAction = "",
+                deviceActionsExecuted = 0,
+                activeWatchRulesCount = 0,
+                activeWatchSummary = "",
+                isScreenMonitoringActive = false,
                 pendingActionApproval = null,
                 webRtcQuality = LiveNetworkQuality.UNKNOWN,
                 webRtcPacketsLost = 0,
@@ -848,6 +1107,8 @@ internal class LiveSessionCoordinator(
 
     fun release() {
         stopLiveSession()
+        actionExecutor.watchRuleEngine.onRulesChanged = null
+        LiveDeviceControlBridge.onAccessibilityScreenPulse = null
         bridgeObserverJob?.cancel()
         bridgeObserverJob = null
         overlayController.onToggleMute = null
@@ -955,7 +1216,16 @@ internal class LiveSessionCoordinator(
                 override fun onInputTranscription(text: String, finished: Boolean) {
                     if (myGen != transportGeneration.get()) return
                     if (text.isNotEmpty() || finished) {
+                        val activeIdBefore = activeUserTranscriptId
                         appendUserDelta(text, finished)
+                        if (finished) {
+                            val completedText = if (activeIdBefore != null) {
+                                _uiState.value.transcripts.lastOrNull { it.id == activeIdBefore }?.text.orEmpty()
+                            } else {
+                                text
+                            }
+                            maybeAutoInstallSkipAdsFromUserSpeech(completedText)
+                        }
                     }
                 }
 
@@ -1001,6 +1271,7 @@ internal class LiveSessionCoordinator(
                     if (myGen != transportGeneration.get()) return
                     finalizeActiveUserTranscript()
                     finalizeActiveAssistantTranscript()
+                    lastFinalizedUserTranscript = ""
                     usedOutputTranscriptionInTurn = false
                 }
 
@@ -1183,6 +1454,7 @@ internal class LiveSessionCoordinator(
             },
         )
         startElapsedTimer()
+        syncWatchRulesState()
         if (!wasReconnecting && proj != null && host.settings.value.liveAutoOverlay) {
             enterOverlayHomeMode(delayMs = 250L)
         }
@@ -1198,6 +1470,188 @@ internal class LiveSessionCoordinator(
                 }
             }
         }
+    }
+
+    private fun syncWatchRulesState() {
+        val engine = actionExecutor.watchRuleEngine
+        val count = engine.activeRules().size
+        val summary = engine.activeSummaryLabel()
+        val shouldRunMonitor = _uiState.value.connectionState == LiveConnectionState.LIVE &&
+            _uiState.value.deviceControlEnabled &&
+            LiveDeviceControlBridge.activeService != null
+        _uiState.update {
+            it.copy(
+                activeWatchRulesCount = count,
+                activeWatchSummary = summary,
+                isScreenMonitoringActive = shouldRunMonitor,
+            )
+        }
+        if (shouldRunMonitor) {
+            LiveDeviceControlBridge.onAccessibilityScreenPulse = {
+                watcherWakeChannel.trySend(Unit)
+            }
+            if (watcherJob?.isActive != true) {
+                startWatcherLoop()
+            } else {
+                watcherWakeChannel.trySend(Unit)
+            }
+        } else {
+            LiveDeviceControlBridge.onAccessibilityScreenPulse = null
+            LiveDeviceControlBridge.activeService?.clearStandbySnapshot()
+            lastMonitoredPackage = ""
+            lastMonitorSignature = 0L
+            watcherJob?.cancel()
+            watcherJob = null
+        }
+    }
+
+    private fun startWatcherLoop() {
+        watcherJob?.cancel()
+        watcherJob = host.scope.launch(Dispatchers.IO) {
+            while (isActive &&
+                _uiState.value.connectionState == LiveConnectionState.LIVE &&
+                _uiState.value.deviceControlEnabled
+            ) {
+                val svc = LiveDeviceControlBridge.activeService
+                if (svc != null &&
+                    !_uiState.value.isExecutingAction &&
+                    _uiState.value.pendingActionApproval == null
+                ) {
+                    runCatching { runWatcherPass(svc) }
+                }
+                withTimeoutOrNull(350L) {
+                    watcherWakeChannel.receive()
+                }
+            }
+        }
+    }
+
+    private fun maybeAutoInstallSkipAdsFromUserSpeech(transcript: String) {
+        val clean = transcript.trim()
+        if (clean.isEmpty() || clean == lastFinalizedUserTranscript) return
+        lastFinalizedUserTranscript = clean
+        if (_uiState.value.connectionState != LiveConnectionState.LIVE || !_uiState.value.deviceControlEnabled) {
+            return
+        }
+        if (!com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.shouldAutoInstallSkipAdsRule(clean)) {
+            return
+        }
+        val alreadyActive = actionExecutor.watchRuleEngine.activeRules().any {
+            it.type == LiveWatchRuleType.AUTO_SKIP_ADS && !it.oneShot && it.targetPackage.isEmpty()
+        }
+        if (alreadyActive) return
+        actionExecutor.watchRuleEngine.addOrUpdateRule(
+            type = LiveWatchRuleType.AUTO_SKIP_ADS,
+            query = "",
+            targetPackage = "",
+            oneShot = false,
+        )
+        syncWatchRulesState()
+        appendSystemTranscript("Pemantau otomatis diaktifkan: Auto-Skip Iklan aktif terus-menerus.")
+    }
+
+    private suspend fun runWatcherPass(svc: com.adamstudio.workspace.service.LiveDeviceControlService) {
+        if (!toolExecutionMutex.tryLock()) return
+        try {
+            val cur = _uiState.value
+            if (cur.connectionState != LiveConnectionState.LIVE ||
+                !cur.deviceControlEnabled ||
+                cur.pendingActionApproval != null
+            ) {
+                return
+            }
+            val (fgPkg, nodes) = runCatching {
+                svc.collectWatcherSnapshot(com.adamstudio.workspace.service.LiveDeviceControlService.HARD_MAX_ELEMENTS)
+            }.getOrDefault("" to emptyList())
+
+            if (LivePrivacyGuard.isSensitivePackage(fgPkg)) {
+                svc.clearStandbySnapshot()
+                lastMonitoredPackage = ""
+                lastMonitorSignature = 0L
+                return
+            }
+
+            // Always-on cross-app standby tracking: keeps foregroundPackage, standby node cache,
+            // and MediaProjection frames continuously fresh BEFORE the user even speaks.
+            if (fgPkg.isNotBlank()) {
+                svc.updateStandbySnapshot(fgPkg, nodes)
+                if (fgPkg != cur.foregroundPackage) {
+                    _uiState.update { state ->
+                        if (state.foregroundPackage == fgPkg) state else state.copy(foregroundPackage = fgPkg)
+                    }
+                }
+            }
+            val sig = computeStandbyScreenSignature(fgPkg, nodes)
+            val screenChanged = fgPkg != lastMonitoredPackage || sig != lastMonitorSignature
+            val isSharingNow = cur.isScreenSharing || LiveScreenShareBridge.isScreenSharing.value
+            if (screenChanged && isSharingNow && !LiveScreenShareBridge.isPrivacyPaused.value) {
+                lastMonitoredPackage = fgPkg
+                lastMonitorSignature = sig
+                LiveScreenShareBridge.requestImmediateFrame()
+            } else if (!isSharingNow && fgPkg.isNotBlank()) {
+                // Keep signature unset so turning screen sharing on mid-session pushes an immediate fresh frame.
+                lastMonitoredPackage = ""
+                lastMonitorSignature = 0L
+            }
+
+            if (actionExecutor.watchRuleEngine.activeRules().isEmpty()) return
+            val match = actionExecutor.watchRuleEngine.evaluate(fgPkg, nodes) ?: return
+
+            if (match.shouldTap) {
+                val tapRes = runCatching { svc.tapScreenNode(match.matchedNode) }.getOrNull()
+                if (tapRes?.optBoolean("ok", false) == true) {
+                    actionExecutor.watchRuleEngine.markTriggered(match.rule.id)
+                    syncWatchRulesState()
+                    LiveScreenShareBridge.requestImmediateFrame()
+                    val actionLabel = if (match.rule.type == LiveWatchRuleType.AUTO_SKIP_ADS) {
+                        "Auto-Skip: ${match.matchedLabel}"
+                    } else {
+                        "Auto-Tap: ${match.matchedLabel}"
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            lastDeviceAction = actionLabel,
+                            foregroundPackage = fgPkg.ifBlank { state.foregroundPackage },
+                            deviceActionsExecuted = state.deviceActionsExecuted + 1,
+                        )
+                    }
+                    appendNewTranscript(role = "action", text = actionLabel, isFinal = true)
+                    if (activeTransport.supportsTextInput && LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)) {
+                        activeTransport.sendTextMessage("[WATCHER_EVENT] Executed $actionLabel on $fgPkg.")
+                    }
+                }
+            } else {
+                actionExecutor.watchRuleEngine.markTriggered(match.rule.id)
+                syncWatchRulesState()
+                val note = "Terdeteksi di layar: ${match.matchedLabel}"
+                appendSystemTranscript(note)
+                if (activeTransport.supportsTextInput && LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)) {
+                    activeTransport.sendTextMessage("[WATCHER_EVENT] Target appeared on $fgPkg: ${match.matchedLabel}")
+                }
+            }
+        } finally {
+            toolExecutionMutex.unlock()
+        }
+    }
+
+    private fun computeStandbyScreenSignature(
+        fgPkg: String,
+        nodes: List<com.adamstudio.workspace.service.IndexedScreenNode>,
+    ): Long {
+        var hash = -3750763034362895579L
+        val prime = 1099511628211L
+        hash = (hash xor fgPkg.hashCode().toLong()) * prime
+        hash = (hash xor nodes.size.toLong()) * prime
+        val sampleLimit = minOf(nodes.size, 32)
+        for (i in 0 until sampleLimit) {
+            val n = nodes[i]
+            hash = (hash xor n.text.hashCode().toLong()) * prime
+            hash = (hash xor n.desc.hashCode().toLong()) * prime
+            hash = (hash xor n.xNorm.toLong()) * prime
+            hash = (hash xor n.yNorm.toLong()) * prime
+            hash = (hash xor (if (n.enabled) 1L else 0L)) * prime
+        }
+        return hash
     }
 
     private fun handleIncomingToolCalls(calls: List<LiveToolCall>) {
@@ -1228,7 +1682,13 @@ internal class LiveSessionCoordinator(
                         val activePkg = LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage()
                             ?.takeIf { it.isNotBlank() }
                             ?: _uiState.value.foregroundPackage
-                        if (LivePrivacyGuard.requiresUserApproval(canonicalTool, parsedArgs, activePkg)) {
+                        if (LivePrivacyGuard.requiresUserApproval(
+                                canonicalTool = canonicalTool,
+                                args = parsedArgs,
+                                foregroundPackage = activePkg,
+                                confirmSensitiveActions = host.settings.value.liveConfirmSensitiveActions,
+                            )
+                        ) {
                             val approval = LivePendingActionApproval(
                                 callId = call.id,
                                 toolName = canonicalTool,
@@ -1298,6 +1758,9 @@ internal class LiveSessionCoordinator(
                     val remaining = activeToolCount.decrementAndGet().coerceAtLeast(0)
                     if (remaining == 0) {
                         _uiState.update { it.copy(isExecutingAction = false) }
+                        if (_uiState.value.isScreenMonitoringActive) {
+                            watcherWakeChannel.trySend(Unit)
+                        }
                     }
                     activeToolJobs.remove(jobKey)
                 }
@@ -1325,6 +1788,31 @@ internal class LiveSessionCoordinator(
         "set_timer" -> "Mengatur timer…"
         "dial_number" -> "Membuka telepon…"
         "clipboard_action" -> "Mengakses clipboard…"
+        "scroll_until_found" -> "Menggulir & mencari…"
+        "wait_and_tap" -> "Menunggu & mengetuk…"
+        "watch_screen_rule" -> "Memasang pemantau layar…"
+        "list_watch_rules" -> "Membaca pemantau aktif…"
+        "clear_watch_rules" -> "Membersihkan pemantau…"
+        "set_ringer_mode" -> "Mengatur mode dering…"
+        "set_brightness" -> "Mengatur kecerahan…"
+        "vibrate_pattern" -> "Menggetarkan perangkat…"
+        "open_quick_panel" -> "Membuka panel cepat…"
+        "extract_screen_digest" -> "Meringkas isi layar…"
+        "search_in_app" -> "Mencari di aplikasi…"
+        "get_notifications" -> "Membaca notifikasi…"
+        "reply_notification" -> "Membalas notifikasi…"
+        "dismiss_notification" -> "Membersihkan notifikasi…"
+        "find_contact" -> "Mencari kontak…"
+        "get_upcoming_events" -> "Membaca jadwal kalender…"
+        "create_calendar_event" -> "Membuat acara kalender…"
+        "get_current_location" -> "Membaca lokasi GPS…"
+        "navigate_maps" -> "Membuka navigasi peta…"
+        "capture_camera_look" -> "Melihat lewat kamera…"
+        "delegate_ui_mission" -> "Sub-agen UI sedang bekerja…"
+        "delegate_web_research" -> "Sub-agen riset web…"
+        "delegate_workspace_task" -> "Sub-agen Workspace Studio…"
+        "jarvis_memory" -> "Mengakses memori J.A.R.V.I.S.…"
+        "jarvis_routine" -> "Menjalankan rutin J.A.R.V.I.S.…"
         "wait_ms" -> "Menunggu layar…"
         else -> "Menjalankan $toolName…"
     }
@@ -1431,6 +1919,7 @@ internal class LiveSessionCoordinator(
     private fun finalizeActiveUserTranscript() {
         val id = activeUserTranscriptId ?: return
         activeUserTranscriptId = null
+        val finalText = _uiState.value.transcripts.lastOrNull { it.id == id }?.text.orEmpty()
         _uiState.update { state ->
             state.copy(
                 transcripts = state.transcripts.map { entry ->
@@ -1438,6 +1927,7 @@ internal class LiveSessionCoordinator(
                 },
             )
         }
+        maybeAutoInstallSkipAdsFromUserSpeech(finalText)
     }
 
     private fun finalizeActiveAssistantTranscript() {

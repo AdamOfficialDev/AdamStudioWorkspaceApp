@@ -323,7 +323,8 @@ class LiveAuditFixesTest {
             assertEquals(3, fakeRtc.lastConfig?.fps)
             assertEquals(80, fakeRtc.lastConfig?.jpegQuality)
             assertEquals(1024, fakeRtc.lastConfig?.maxFrameEdgePx)
-            assertEquals("Instruksi custom singkat.", fakeRtc.lastConfig?.systemInstruction)
+            assertTrue(fakeRtc.lastConfig?.systemInstruction?.contains("ADAM'S CUSTOM DIRECTIVE") == true)
+            assertTrue(fakeRtc.lastConfig?.systemInstruction?.contains("Instruksi custom singkat.") == true)
 
             // 2. Complete setup and emit telemetry + transcripts.
             val firstCb = fakeRtc.callbacksHistory.last()
@@ -787,7 +788,7 @@ class LiveAuditFixesTest {
 
             // 1. Out-of-bounds stream tuning clamping.
             coordinator.selectLiveFps(99)
-            assertEquals(3, coordinator.uiState.value.streamFps)
+            assertEquals(LiveModelCatalog.MAX_FPS, coordinator.uiState.value.streamFps)
             coordinator.selectLiveFps(0)
             assertEquals(1, coordinator.uiState.value.streamFps)
             coordinator.selectLiveJpegQuality(10)

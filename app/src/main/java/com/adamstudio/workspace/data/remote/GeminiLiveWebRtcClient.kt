@@ -180,7 +180,7 @@ open class GeminiLiveWebRtcClient(
         activeAuthToken = ""
         activeAudioMode = config.webRtcAudioMode
         activeAntiClipEnabled = config.webRtcAntiClipEnabled
-        activeScreenFps = config.fps.coerceIn(1, 3)
+        activeScreenFps = config.fps.coerceIn(1, com.adamstudio.workspace.data.model.LiveModelCatalog.MAX_FPS)
         activeScreenMaxEdgePx = config.maxFrameEdgePx.coerceIn(384, 1280)
         activeCallbacks = callbacks
         setupCompleteDispatched.set(false)
@@ -859,7 +859,6 @@ open class GeminiLiveWebRtcClient(
         timestampNs: Long,
     ): Boolean {
         if (!isConnected || width <= 0 || height <= 0 || argbPixels.size < width * height) return false
-        if (shouldThrottleVideoNow()) return false
         val hasVideoPipeline = synchronized(resourceLock) { videoSource != null && localVideoTrack != null }
         if (!hasVideoPipeline) return false
         return runCatching {

@@ -91,8 +91,8 @@ class LiveSessionUiRobolectricTest {
         composeRule.onNodeWithTag("live_model_option_${LiveModelCatalog.DUPLEX_LIVE_MODEL_ID}").performClick()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_voice_option_Puck"))
         composeRule.onNodeWithTag("live_voice_option_Puck").performClick()
-        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasText("25 TOOL"))
-        composeRule.onNodeWithText("25 TOOL").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasText("50 TOOL"))
+        composeRule.onNodeWithText("50 TOOL").assertIsDisplayed()
         composeRule.waitForIdle()
         assertEquals(LiveModelCatalog.DUPLEX_LIVE_MODEL_ID, selectedModel)
         assertEquals("Puck", selectedVoice)
@@ -789,9 +789,12 @@ class LiveSessionUiRobolectricTest {
             .assertIsDisplayed()
 
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_fps_option_3"))
+        composeRule.onNodeWithTag("live_fps_option_3").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(
+            androidx.compose.ui.test.hasText("FPS & Resolusi mengatur ketajaman dan beban bandwidth berbagi layar (untuk sinyal lemah, pilih 1 FPS · 512px agar suara tetap mulus). Kualitas JPEG berlaku pada WebSocket."),
+        )
         composeRule.onNodeWithText("FPS & Resolusi mengatur ketajaman dan beban bandwidth berbagi layar (untuk sinyal lemah, pilih 1 FPS · 512px agar suara tetap mulus). Kualitas JPEG berlaku pada WebSocket.")
             .assertIsDisplayed()
-        composeRule.onNodeWithTag("live_fps_option_3").performClick()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_quality_option_80"))
         composeRule.onNodeWithTag("live_quality_option_80").performClick()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_resolution_option_1024"))
@@ -842,9 +845,12 @@ class LiveSessionUiRobolectricTest {
             .assertIsDisplayed()
         composeRule.onNodeWithTag("live_webrtc_anticlip_switch").performClick()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_audio_mode_media"))
+        composeRule.onNodeWithTag("live_webrtc_audio_mode_media").performClick()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(
+            androidx.compose.ui.test.hasText("Komunikasi cocok untuk speaker HP tanpa headset karena memakai Echo Canceller penuh. Jika awal kata terasa kepotong gate HP, coba Media Anti-Gate."),
+        )
         composeRule.onNodeWithText("Komunikasi cocok untuk speaker HP tanpa headset karena memakai Echo Canceller penuh. Jika awal kata terasa kepotong gate HP, coba Media Anti-Gate.")
             .assertIsDisplayed()
-        composeRule.onNodeWithTag("live_webrtc_audio_mode_media").performClick()
         composeRule.waitForIdle()
 
         assertEquals(false, toggledAntiClip)

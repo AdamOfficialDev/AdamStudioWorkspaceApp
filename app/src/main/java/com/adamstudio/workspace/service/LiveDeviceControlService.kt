@@ -77,6 +77,9 @@ object LiveDeviceControlBridge {
     @Volatile
     internal var activeService: LiveDeviceControlService? = null
 
+    @Volatile
+    internal var onAccessibilityScreenPulse: (() -> Unit)? = null
+
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
@@ -141,14 +144,43 @@ object LiveDeviceControlBridge {
  * Only executes actions explicitly requested during an active Live session; does nothing
  * passively in the background. Intended for personal/sideload use.
  */
-class LiveDeviceControlService : AccessibilityService() {
+open class LiveDeviceControlService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lastIndexedNodes = ConcurrentHashMap<Int, IndexedScreenNode>()
 
     @Volatile
     private var lastObservedPackage: String = ""
 
+    data class StandbyScreenSnapshot(
+        val packageName: String,
+        val nodes: List<IndexedScreenNode>,
+        val capturedAtMs: Long,
+    )
+
+    @Volatile
+    private var latestStandbySnapshot: StandbyScreenSnapshot? = null
+
+    fun getStandbySnapshot(): StandbyScreenSnapshot? = latestStandbySnapshot
+
+    internal fun updateStandbySnapshot(packageName: String, nodes: List<IndexedScreenNode>, capturedAtMs: Long = System.currentTimeMillis()) {
+        if (packageName.isBlank() || com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(packageName)) {
+            latestStandbySnapshot = null
+            return
+        }
+        latestStandbySnapshot = StandbyScreenSnapshot(
+            packageName = packageName,
+            nodes = nodes,
+            capturedAtMs = capturedAtMs,
+        )
+        lastObservedPackage = packageName
+    }
+
+    internal fun clearStandbySnapshot() {
+        latestStandbySnapshot = null
+    }
+
     private val lastFrameTriggerMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lastWatcherPulseMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -156,14 +188,20 @@ class LiveDeviceControlService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Zero passive recording or keylogging: only pause screen share on sensitive apps and hint immediate frame refreshes.
-        if (event == null || !LiveScreenShareBridge.isScreenSharing.value) return
+        // Zero passive recording or keylogging: only run while screen share or an explicit Live watch rule is active.
+        if (event == null) return
+        val sharingActive = LiveScreenShareBridge.isScreenSharing.value
+        val watcherCallback = LiveDeviceControlBridge.onAccessibilityScreenPulse
+        if (!sharingActive && watcherCallback == null) return
+
         val type = event.eventType
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val eventPkg = event.packageName?.toString().orEmpty()
             if (eventPkg.isNotBlank()) {
                 val isSensitive = com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(eventPkg)
-                LiveScreenShareBridge.setPrivacyPaused(isSensitive)
+                if (sharingActive) {
+                    LiveScreenShareBridge.setPrivacyPaused(isSensitive)
+                }
                 if (isSensitive) return
             }
         }
@@ -173,11 +211,20 @@ class LiveDeviceControlService : AccessibilityService() {
         ) {
             return
         }
-        val minGapMs = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 150L else 350L
         val now = System.currentTimeMillis()
-        val prev = lastFrameTriggerMs.get()
-        if (now - prev >= minGapMs && lastFrameTriggerMs.compareAndSet(prev, now)) {
-            LiveScreenShareBridge.requestImmediateFrame()
+        if (sharingActive) {
+            val minGapMs = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 120L else 280L
+            val prev = lastFrameTriggerMs.get()
+            if (now - prev >= minGapMs && lastFrameTriggerMs.compareAndSet(prev, now)) {
+                LiveScreenShareBridge.requestImmediateFrame()
+            }
+        }
+        if (watcherCallback != null) {
+            val minWatchGapMs = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 180L else 320L
+            val prevWatch = lastWatcherPulseMs.get()
+            if (now - prevWatch >= minWatchGapMs && lastWatcherPulseMs.compareAndSet(prevWatch, now)) {
+                watcherCallback.invoke()
+            }
         }
     }
 
@@ -187,26 +234,28 @@ class LiveDeviceControlService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         lastIndexedNodes.clear()
+        clearStandbySnapshot()
         LiveDeviceControlBridge.setService(null)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         lastIndexedNodes.clear()
+        clearStandbySnapshot()
         LiveDeviceControlBridge.setService(null)
         super.onDestroy()
     }
 
-    fun getSnapshotNode(index: Int): IndexedScreenNode? = lastIndexedNodes[index]
+    open fun getSnapshotNode(index: Int): IndexedScreenNode? = lastIndexedNodes[index]
 
-    fun getSnapshotNodes(): List<IndexedScreenNode> = lastIndexedNodes.values.sortedBy { it.index }
+    open fun getSnapshotNodes(): List<IndexedScreenNode> = lastIndexedNodes.values.sortedBy { it.index }
 
     private fun screenDimensions(): Pair<Int, Int> {
         val real = LiveDisplayGeometry.resolveRealDisplayMetrics(this)
         return Pair(real.widthPx.coerceAtLeast(360), real.heightPx.coerceAtLeast(640))
     }
 
-    fun getCurrentForegroundPackage(): String = currentPrimaryAppPackage()
+    open fun getCurrentForegroundPackage(): String = currentPrimaryAppPackage()
 
     private fun currentPrimaryAppPackage(): String {
         val roots = collectCandidateRoots()
@@ -265,13 +314,36 @@ class LiveDeviceControlService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
-    fun dumpScreenElements(maxElements: Int = DEFAULT_MAX_ELEMENTS): JSONObject {
+    open fun dumpScreenElements(maxElements: Int = DEFAULT_MAX_ELEMENTS): JSONObject {
+        val result = scanScreenTree(maxElements = maxElements, commitToCache = true)
+        return result.json
+    }
+
+    open fun collectWatcherSnapshot(maxElements: Int = HARD_MAX_ELEMENTS): Pair<String, List<IndexedScreenNode>> {
+        val result = scanScreenTree(maxElements = maxElements, commitToCache = false)
+        return result.primaryPackage to result.nodes
+    }
+
+    private data class ScannedTreeResult(
+        val primaryPackage: String,
+        val nodes: List<IndexedScreenNode>,
+        val json: JSONObject,
+    )
+
+    private fun scanScreenTree(
+        maxElements: Int,
+        commitToCache: Boolean,
+    ): ScannedTreeResult {
         val cappedMax = maxElements.coerceIn(10, HARD_MAX_ELEMENTS)
         val roots = collectCandidateRoots()
         if (roots.isEmpty()) {
-            return JSONObject()
-                .put("ok", false)
-                .put("error", "Layar aktif tidak bisa dibaca saat ini.")
+            return ScannedTreeResult(
+                primaryPackage = "",
+                nodes = emptyList(),
+                json = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Layar aktif tidak bisa dibaca saat ini."),
+            )
         }
 
         data class DraftEntry(
@@ -488,9 +560,11 @@ class LiveDeviceControlService : AccessibilityService() {
             collectedJson.add(entry.json)
         }
 
-        lastIndexedNodes.clear()
-        collectedNodes.forEach { lastIndexedNodes[it.index] = it }
-        lastObservedPackage = primaryPackage
+        if (commitToCache) {
+            lastIndexedNodes.clear()
+            collectedNodes.forEach { lastIndexedNodes[it.index] = it }
+            lastObservedPackage = primaryPackage
+        }
 
         val arr = JSONArray()
         collectedJson.forEach { arr.put(it) }
@@ -501,7 +575,7 @@ class LiveDeviceControlService : AccessibilityService() {
             LiveScreenShareBridge.setPrivacyPaused(sensitiveForeground)
         }
 
-        return JSONObject()
+        val json = JSONObject()
             .put("ok", true)
             .put("package", primaryPackage)
             .put("sensitiveScreen", sensitiveForeground)
@@ -517,6 +591,12 @@ class LiveDeviceControlService : AccessibilityService() {
             }
             .put("elementCount", collectedJson.size)
             .put("elements", arr)
+
+        return ScannedTreeResult(
+            primaryPackage = primaryPackage,
+            nodes = collectedNodes,
+            json = json,
+        )
     }
 
     suspend fun tapPixel(px: Int, py: Int, durationMs: Long = 80L): JSONObject {
@@ -546,7 +626,7 @@ class LiveDeviceControlService : AccessibilityService() {
         return tapPixel(px, py, durationMs)
     }
 
-    suspend fun tapNodeByIndex(index: Int): JSONObject {
+    open suspend fun tapNodeByIndex(index: Int): JSONObject {
         val snapshot = lastIndexedNodes[index]
             ?: return JSONObject()
                 .put("ok", false)
@@ -624,7 +704,7 @@ class LiveDeviceControlService : AccessibilityService() {
             )
     }
 
-    suspend fun tapElementByText(query: String): JSONObject {
+    open suspend fun tapElementByText(query: String): JSONObject {
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) {
             return JSONObject().put("ok", false).put("error", "Teks elemen kosong.")
@@ -668,6 +748,62 @@ class LiveDeviceControlService : AccessibilityService() {
         return tapPixel(rect.centerX(), rect.centerY())
             .put("matched", matchedLabel)
             .put("method", "gesture_tap_exact")
+    }
+
+    open suspend fun tapScreenNode(snapshot: IndexedScreenNode): JSONObject {
+        val (screenW, screenH) = screenDimensions()
+        val liveMatch = findLiveNodeMatching(snapshot)
+        if (liveMatch != null) {
+            val snapWasFullScreen = LiveGeometryGuard.isFullScreenContainer(snapshot.rect, screenW, screenH)
+            var clickableNode: AccessibilityNodeInfo? = liveMatch
+            var depthUp = 0
+            while (clickableNode != null && depthUp < 6) {
+                val candRect = Rect()
+                clickableNode.getBoundsInScreen(candRect)
+                if (depthUp > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH)) {
+                    break
+                }
+                if (depthUp == 0 && !snapWasFullScreen && LiveGeometryGuard.isFullScreenContainer(candRect, screenW, screenH)) {
+                    break
+                }
+                if (clickableNode.isClickable && clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    val cx = candRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
+                    val cy = candRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
+                    val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("matched", snapshot.bestLabel)
+                        .put("method", "action_click")
+                        .put("x", lx)
+                        .put("y", ly)
+                        .put("px", cx)
+                        .put("py", cy)
+                }
+                clickableNode = clickableNode.parent
+                depthUp += 1
+            }
+
+            val liveRect = Rect()
+            liveMatch.getBoundsInScreen(liveRect)
+            if (liveRect.width() > 0 && liveRect.height() > 0) {
+                return tapPixel(liveRect.centerX(), liveRect.centerY())
+                    .put("matched", snapshot.bestLabel)
+                    .put("method", "gesture_tap_exact")
+            }
+        }
+        val currentPkg = currentPrimaryAppPackage()
+        if (!isSnapshotStale(snapshot, currentPkg, screenW, screenH) &&
+            snapshot.rect.width() > 4 &&
+            snapshot.rect.height() > 4 &&
+            !LiveGeometryGuard.isFullScreenContainer(snapshot.rect, screenW, screenH)
+        ) {
+            return tapPixel(snapshot.rect.centerX(), snapshot.rect.centerY())
+                .put("matched", snapshot.bestLabel)
+                .put("method", "gesture_tap_snapshot")
+        }
+        return JSONObject()
+            .put("ok", false)
+            .put("error", "Elemen \"${snapshot.bestLabel}\" tidak lagi tersedia di layar aktif.")
     }
 
     suspend fun longPressNormalized(xNorm: Double, yNorm: Double, durationMs: Long = 700L): JSONObject {
@@ -859,7 +995,164 @@ class LiveDeviceControlService : AccessibilityService() {
             .put("error", "Gesture scroll gagal dijalankan.")
     }
 
-    suspend fun typeTextIntoField(
+    suspend fun scrollUntilFound(
+        query: String,
+        direction: String = "down",
+        amount: String = "medium",
+        maxScrolls: Int = 10,
+        tapIfFound: Boolean = false,
+    ): JSONObject {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Parameter query wajib diisi.")
+        }
+        val cleanDir = direction.trim().lowercase().ifBlank { "down" }
+        val cleanAmt = amount.trim().lowercase().ifBlank { "medium" }
+        val boundedMax = maxScrolls.coerceIn(1, 20)
+
+        var prevDigest = ""
+        var stagnantSteps = 0
+        var scrollsPerformed = 0
+        var lastPkg = ""
+        var lastMatch: IndexedScreenNode? = null
+
+        for (step in 0..boundedMax) {
+            val dump = dumpScreenElements(HARD_MAX_ELEMENTS)
+            if (!dump.optBoolean("ok", false)) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("scrollsPerformed", scrollsPerformed)
+                    .put("error", dump.optString("error", "Gagal membaca layar saat menggulir."))
+            }
+            lastPkg = dump.optString("package")
+            val nodes = getSnapshotNodes()
+            val match = com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.findMatchingNode(
+                rawQuery = cleanQuery,
+                nodes = nodes,
+                requireActionable = false,
+            )
+            if (match != null) {
+                lastMatch = match
+                break
+            }
+
+            val digest = nodes.joinToString("|") { n -> "${n.text}:${n.desc}:${n.yNorm}" }
+            if (step > 0 && digest == prevDigest) {
+                stagnantSteps += 1
+                if (stagnantSteps >= 2) {
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("found", false)
+                        .put("reachedEndOfList", true)
+                        .put("query", cleanQuery)
+                        .put("package", lastPkg)
+                        .put("scrollsPerformed", scrollsPerformed)
+                        .put("visibleCount", nodes.size)
+                }
+            } else {
+                stagnantSteps = 0
+            }
+            prevDigest = digest
+
+            if (step == boundedMax) break
+
+            val swipeRes = swipeDirection(cleanDir, cleanAmt)
+            if (!swipeRes.optBoolean("ok", false)) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("found", false)
+                    .put("query", cleanQuery)
+                    .put("scrollsPerformed", scrollsPerformed)
+                    .put("error", swipeRes.optString("error", "Gagal menggulir layar."))
+            }
+            scrollsPerformed += 1
+            delay(360L)
+        }
+
+        val found = lastMatch
+        if (found != null) {
+            var tapRes: JSONObject? = null
+            if (tapIfFound) {
+                tapRes = tapScreenNode(found)
+            }
+            val matchedText = found.text.ifBlank { found.desc.ifBlank { found.bestLabel } }
+            return JSONObject()
+                .put("ok", true)
+                .put("found", true)
+                .put("query", cleanQuery)
+                .put("package", lastPkg)
+                .put("scrollsPerformed", scrollsPerformed)
+                .put("matchedIndex", found.index)
+                .put("matchedText", matchedText)
+                .put("matchedBounds", JSONArray().put(found.xNorm).put(found.yNorm))
+                .apply {
+                    if (tapIfFound) {
+                        put("tapped", tapRes?.optBoolean("ok", false) == true)
+                        tapRes?.optString("method")?.takeIf { it.isNotBlank() }?.let { put("tapMethod", it) }
+                    }
+                }
+        }
+
+        return JSONObject()
+            .put("ok", true)
+            .put("found", false)
+            .put("reachedEndOfList", false)
+            .put("query", cleanQuery)
+            .put("package", lastPkg)
+            .put("scrollsPerformed", scrollsPerformed)
+    }
+
+    open suspend fun waitAndTap(
+        query: String,
+        timeoutMs: Long = 6_000L,
+        pollIntervalMs: Long = 450L,
+    ): JSONObject {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Parameter query wajib diisi.")
+        }
+        val boundedTimeout = timeoutMs.coerceIn(500L, 15_000L)
+        val boundedPoll = pollIntervalMs.coerceIn(250L, 1_500L)
+        val startMs = System.currentTimeMillis()
+        var attempts = 0
+        val looksLikeSkipAd = com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.isSkipAdQuery(cleanQuery)
+
+        while (true) {
+            attempts += 1
+            val dump = dumpScreenElements(HARD_MAX_ELEMENTS)
+            if (dump.optBoolean("ok", false)) {
+                val nodes = getSnapshotNodes()
+                val match = if (looksLikeSkipAd) {
+                    com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.findActionableSkipAdNode(nodes)
+                        ?: com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.findMatchingNode(cleanQuery, nodes, requireActionable = true)
+                } else {
+                    com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.findMatchingNode(cleanQuery, nodes, requireActionable = true)
+                }
+                if (match != null) {
+                    val tapRes = tapScreenNode(match)
+                    val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+                    if (tapRes.optBoolean("ok", false)) {
+                        return tapRes
+                            .put("waitedMs", elapsed)
+                            .put("attempts", attempts)
+                    }
+                }
+            }
+            val elapsedNow = System.currentTimeMillis() - startMs
+            if (elapsedNow >= boundedTimeout) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("timedOut", true)
+                    .put("query", cleanQuery)
+                    .put("waitedMs", elapsedNow)
+                    .put("attempts", attempts)
+                    .put("error", "Elemen \"$cleanQuery\" belum muncul/aktif setelah menunggu ${elapsedNow}ms.")
+            }
+            delay(boundedPoll)
+        }
+    }
+
+    open suspend fun typeTextIntoField(
         text: String,
         clearExisting: Boolean = false,
         pressEnter: Boolean = false,
@@ -1050,7 +1343,7 @@ class LiveDeviceControlService : AccessibilityService() {
             }
     }
 
-    fun executeGlobalAction(action: String): JSONObject {
+    open fun executeGlobalAction(action: String): JSONObject {
         val clean = action.trim().lowercase()
         val code = when (clean) {
             "back" -> GLOBAL_ACTION_BACK
@@ -1069,11 +1362,12 @@ class LiveDeviceControlService : AccessibilityService() {
             } else {
                 return JSONObject().put("ok", false).put("error", "Tangkapan layar butuh Android 9+.")
             }
+            "split_screen", "split" -> GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
             else -> return JSONObject()
                 .put("ok", false)
                 .put(
                     "error",
-                    "Aksi tidak dikenal: gunakan back, home, recents, notifications, quick_settings, power_dialog, lock_screen, atau take_screenshot.",
+                    "Aksi tidak dikenal: gunakan back, home, recents, notifications, quick_settings, split_screen, power_dialog, lock_screen, atau take_screenshot.",
                 )
         }
         val ok = performGlobalAction(code)
@@ -1081,6 +1375,67 @@ class LiveDeviceControlService : AccessibilityService() {
             .put("ok", ok)
             .put("action", clean)
             .apply { if (!ok) put("error", "Aksi global gagal dijalankan sistem.") }
+    }
+
+    open fun extractScreenDigest(maxItems: Int = 50): JSONObject {
+        val safeMax = maxItems.coerceIn(10, 120)
+        val roots = collectCandidateRoots()
+        if (roots.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Tidak ada jendela layar aktif yang terbaca.")
+        }
+        val pkg = getCurrentForegroundPackage()
+        if (com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(pkg)) {
+            return JSONObject()
+                .put("ok", true)
+                .put("package", pkg)
+                .put("privacyRedacted", true)
+                .put("items", JSONArray())
+                .put("digestText", "Layar aplikasi sensitif ($pkg) disembunyikan demi privasi.")
+        }
+
+        val lines = LinkedHashSet<String>()
+        val itemsArr = JSONArray()
+
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > MAX_TREE_DEPTH || itemsArr.length() >= safeMax) return
+            if (runCatching { node.isVisibleToUser }.getOrDefault(true)) {
+                val isPassword = runCatching { node.isPassword }.getOrDefault(false)
+                val resolved = resolveNodeTextAndHint(node)
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val text = if (isPassword) com.adamstudio.workspace.harness.live.LivePrivacyGuard.MASKED_PASSWORD_TEXT else resolved.text
+                val candidate = text.ifBlank { desc }.trim()
+                if (candidate.isNotBlank() && lines.add(candidate.lowercase())) {
+                    val item = JSONObject()
+                        .put("text", candidate.take(360))
+                        .put("clickable", node.isClickable)
+                        .put("editable", node.isEditable)
+                    itemsArr.put(item)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                if (itemsArr.length() >= safeMax) break
+                scan(node.getChild(i), depth + 1)
+            }
+        }
+
+        for ((root, _) in roots) {
+            if (itemsArr.length() >= safeMax) break
+            scan(root, 0)
+        }
+
+        val digestText = buildString {
+            for (i in 0 until itemsArr.length()) {
+                val obj = itemsArr.optJSONObject(i) ?: continue
+                if (i > 0) append('\n')
+                append("- ").append(obj.optString("text"))
+            }
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("package", pkg)
+            .put("itemCount", itemsArr.length())
+            .put("items", itemsArr)
+            .put("digestText", digestText.take(6_000))
     }
 
     private fun findBestNodeAtPixel(px: Int, py: Int): String {

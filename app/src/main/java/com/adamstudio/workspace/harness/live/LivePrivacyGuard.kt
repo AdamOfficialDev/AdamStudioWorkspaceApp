@@ -90,12 +90,10 @@ object LivePrivacyGuard {
         canonicalTool: String,
         args: JSONObject,
         foregroundPackage: String,
+        confirmSensitiveActions: Boolean = true,
     ): Boolean {
         val tool = canonicalTool.trim().lowercase()
-        if (tool == "clipboard_action") {
-            val action = args.optString("action").trim().lowercase()
-            return action == "read" || action == "get"
-        }
+        // Sensitive financial/password/system-installer apps are ALWAYS gated for UI mutations.
         if (tool in MUTATING_UI_TOOLS && isSensitivePackage(foregroundPackage)) {
             return true
         }
@@ -103,6 +101,16 @@ object LivePrivacyGuard {
             val action = args.optString("action").trim().lowercase()
             // Always allow safe navigation out of sensitive apps.
             return action !in setOf("back", "home", "recents", "") && isSensitivePackage(foregroundPackage)
+        }
+        if (!confirmSensitiveActions) {
+            return false
+        }
+        if (tool == "clipboard_action") {
+            val action = args.optString("action").trim().lowercase()
+            return action == "read" || action == "get"
+        }
+        if (tool == "reply_notification") {
+            return true
         }
         return false
     }
@@ -116,6 +124,8 @@ object LivePrivacyGuard {
         return when {
             tool == "clipboard_action" ->
                 "AI ingin membaca isi clipboard perangkat kamu."
+            tool == "reply_notification" ->
+                "AI ingin mengirim balasan cepat langsung ke notifikasi (${args.optString("message").take(40)})."
             isSensitivePackage(foregroundPackage) ->
                 "Aksi '$tool' akan dijalankan di aplikasi sensitif ($foregroundPackage)."
             else ->
@@ -131,6 +141,7 @@ object LivePrivacyGuard {
         val tool = canonicalTool.trim().lowercase()
         return when (tool) {
             "clipboard_action" -> "Baca clipboard"
+            "reply_notification" -> "Balas notifikasi (${args.optString("message").length} karakter)"
             "type_text" -> "Ketik teks (${args.optString("text").length} karakter)"
             "tap_node" -> "Ketuk elemen #${args.optInt("index", -1)}"
             "tap_element" -> "Ketuk \"${args.optString("text").take(32)}\""

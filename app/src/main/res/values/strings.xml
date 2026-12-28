@@ -30,4 +30,5 @@
     <string name="live_accessibility_service_description">Digunakan hanya saat mode Gemini Live aktif atas perintah suaramu untuk membaca elemen layar dan menjalankan aksi tap, scroll, ketik, serta navigasi lintas aplikasi.</string>
     <string name="live_accessibility_dialog_title">Aktifkan Kontrol Perangkat</string>
     <string name="live_accessibility_dialog_desc">Mode ini memakai Layanan Aksesibilitas Android agar Gemini Live bisa mengetuk tombol, scroll, mengetik, dan menekan Back/Home sesuai perintah suaramu.\n\nCatatan: fitur ini ditujukan untuk penggunaan pribadi (sideload) dan tidak sesuai kebijakan Play Store untuk agen otonom. Kamu selalu bisa menghentikannya kapan saja dari overlay atau Pengaturan Aksesibilitas.</string>
+    <string name="live_notification_listener_label">Adam Studio · J.A.R.V.I.S. Notifikasi</string>
 </resources>

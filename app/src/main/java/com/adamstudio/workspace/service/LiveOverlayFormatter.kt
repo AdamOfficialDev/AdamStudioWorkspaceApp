@@ -29,6 +29,7 @@ data class LiveOverlaySnapshot(
     val approvalKey: String,
     val approvalSummary: String,
     val approvalReason: String,
+    val activeWatchSummary: String = "",
 )
 
 /**
@@ -86,6 +87,13 @@ object LiveOverlayFormatter {
             else -> "live"
         }
 
+        val watchPillLabel = when {
+            state.activeWatchSummary.contains("Skip", ignoreCase = true) -> "Pantau · Skip"
+            state.activeWatchSummary.isNotBlank() -> truncateAtWordBoundary(state.activeWatchSummary, 18)
+            state.activeWatchRulesCount > 0 -> "Pantau (${state.activeWatchRulesCount})"
+            else -> ""
+        }
+
         val pillText = when {
             state.connectionState == LiveConnectionState.CONNECTING -> "Menghubungkan…"
             state.connectionState == LiveConnectionState.RECONNECTING -> "Coba ulang"
@@ -98,8 +106,10 @@ object LiveOverlayFormatter {
             )
             state.isModelSpeaking -> "Bicara…"
             state.isMicMuted -> "Mic Bisukan"
+            watchPillLabel.isNotEmpty() -> watchPillLabel
             state.lastDeviceAction.isNotBlank() && state.deviceActionsExecuted > 0 ->
                 formatCompactActionLabel(state.lastDeviceAction, maxChars = 18)
+            state.isScreenMonitoringActive -> "Live · Pantau"
             state.isScreenSharing -> "Live · Layar"
             else -> "Live"
         }
@@ -112,6 +122,8 @@ object LiveOverlayFormatter {
                 maxChars = 28,
             )
             state.isModelSpeaking -> "Gemini sedang bicara"
+            state.isScreenMonitoringActive && state.isScreenSharing -> "Gemini Live · Pantau Layar"
+            state.isScreenMonitoringActive -> "Gemini Live · Pantau Aktif"
             state.isScreenSharing -> "Gemini Live · Layar"
             isLive -> "Gemini Live · Suara"
             state.connectionState == LiveConnectionState.RECONNECTING -> "Menyambung ulang…"
@@ -123,9 +135,15 @@ object LiveOverlayFormatter {
         val shortApp = state.foregroundPackage
             .substringAfterLast('.')
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        val watchBadge = when {
+            state.activeWatchSummary.isNotBlank() -> state.activeWatchSummary
+            state.activeWatchRulesCount > 0 -> "${state.activeWatchRulesCount} Pantau"
+            else -> ""
+        }
         val metaParts = buildList {
             add(duration)
             if (shortApp.isNotBlank()) add(truncateAtWordBoundary(shortApp, 14))
+            if (watchBadge.isNotBlank()) add(truncateAtWordBoundary(watchBadge, 18))
             if (state.audioOutputLabel.isNotBlank()) add(state.audioOutputLabel)
             if (state.framesSent > 0) add("${state.framesSent} fr")
             if (state.deviceActionsExecuted > 0) add("${state.deviceActionsExecuted} aksi")
@@ -173,7 +191,49 @@ object LiveOverlayFormatter {
             approvalKey = approval?.callId.orEmpty(),
             approvalSummary = approval?.summary.orEmpty(),
             approvalReason = approval?.reason.orEmpty(),
+            activeWatchSummary = watchBadge,
         )
+    }
+
+    fun computeResponsiveExpandedWidthPx(
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        density: Float,
+        marginPx: Int,
+    ): Int {
+        val safeW = screenWidthPx.coerceAtLeast(1)
+        val safeMargin = marginPx.coerceAtLeast(0)
+        val available = (safeW - safeMargin * 2).coerceAtLeast(1)
+        val d = density.coerceAtLeast(1f)
+        val isLandscape = safeW > screenHeightPx
+        val capPx = ((if (isLandscape) 420f else 380f) * d).toInt().coerceAtLeast(1)
+        val minPreferred = (240f * d).toInt().coerceAtMost(available)
+        return minOf(available, capPx).coerceAtLeast(minPreferred)
+    }
+
+    /**
+     * Computes horizontally centered, inset-safe coordinates when the HUD card expands so it
+     * looks symmetrical in both portrait and landscape orientations.
+     */
+    fun computeCenteredExpandedPosition(
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        viewWidthPx: Int,
+        viewHeightPx: Int,
+        currentY: Int,
+        marginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+    ): Pair<Int, Int> {
+        val safeScreenW = screenWidthPx.coerceAtLeast(1)
+        val safeViewW = viewWidthPx.coerceAtLeast(1)
+        val safeViewH = viewHeightPx.coerceAtLeast(1)
+        val maxX = (safeScreenW - safeViewW - marginPx).coerceAtLeast(marginPx)
+        val targetX = ((safeScreenW - safeViewW) / 2).coerceIn(marginPx.coerceAtMost(maxX), maxX)
+        val minY = (topInsetPx + marginPx).coerceAtLeast(marginPx)
+        val maxY = (screenHeightPx - safeViewH - bottomInsetPx - marginPx).coerceAtLeast(minY)
+        val targetY = currentY.coerceIn(minY, maxY)
+        return targetX to targetY
     }
 
     /**

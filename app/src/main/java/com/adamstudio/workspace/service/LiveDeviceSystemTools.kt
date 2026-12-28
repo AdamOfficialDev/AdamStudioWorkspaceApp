@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.service
 
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -13,6 +14,9 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.view.KeyEvent
@@ -422,6 +426,215 @@ internal object LiveDeviceSystemTools {
                 responseJson = JSONObject().put("ok", false).put("error", "Gunakan action: read, write, atau clear."),
             )
         }
+    }
+
+    fun setRingerMode(context: Context?, modeRaw: String): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Mode dering gagal")
+        val mode = modeRaw.trim().lowercase()
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "AudioManager tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "AudioManager tidak tersedia."),
+            )
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val hasDndPolicy = nm?.isNotificationPolicyAccessGranted == true
+
+        return when (mode) {
+            "normal", "ring", "suara" -> {
+                val ok = runCatching {
+                    if (hasDndPolicy) {
+                        nm?.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                    }
+                    am.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                    true
+                }.getOrDefault(false)
+                LiveActionExecutionResult(
+                    summaryLabel = if (ok) "Mode dering: Normal" else "Gagal atur dering",
+                    responseJson = JSONObject().put("ok", ok).put("mode", "normal"),
+                )
+            }
+            "vibrate", "getar" -> {
+                val ok = runCatching {
+                    am.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                    true
+                }.getOrDefault(false)
+                LiveActionExecutionResult(
+                    summaryLabel = if (ok) "Mode dering: Getar" else "Gagal atur getar",
+                    responseJson = JSONObject().put("ok", ok).put("mode", "vibrate"),
+                )
+            }
+            "silent", "senyap", "mute" -> {
+                if (!hasDndPolicy) {
+                    return LiveActionExecutionResult(
+                        summaryLabel = "Butuh izin Jangan Ganggu",
+                        responseJson = JSONObject()
+                            .put("ok", false)
+                            .put("permissionMissing", "ACCESS_NOTIFICATION_POLICY")
+                            .put("error", "Mode silent/DND butuh izin Akses Jangan Ganggu di Pengaturan Live -> Panca Indera."),
+                    )
+                }
+                val ok = runCatching {
+                    am.ringerMode = AudioManager.RINGER_MODE_SILENT
+                    true
+                }.getOrDefault(false)
+                LiveActionExecutionResult(
+                    summaryLabel = if (ok) "Mode dering: Senyap" else "Gagal mode senyap",
+                    responseJson = JSONObject().put("ok", ok).put("mode", "silent"),
+                )
+            }
+            "dnd", "jangan_ganggu", "do_not_disturb" -> {
+                if (!hasDndPolicy || nm == null) {
+                    return LiveActionExecutionResult(
+                        summaryLabel = "Butuh izin Jangan Ganggu",
+                        responseJson = JSONObject()
+                            .put("ok", false)
+                            .put("permissionMissing", "ACCESS_NOTIFICATION_POLICY")
+                            .put("error", "Mode DND butuh izin Akses Jangan Ganggu di Pengaturan Live."),
+                    )
+                }
+                val ok = runCatching {
+                    nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+                    true
+                }.getOrDefault(false)
+                LiveActionExecutionResult(
+                    summaryLabel = if (ok) "Mode Jangan Ganggu aktif" else "Gagal atur DND",
+                    responseJson = JSONObject().put("ok", ok).put("mode", "dnd"),
+                )
+            }
+            else -> LiveActionExecutionResult(
+                summaryLabel = "Mode dering tidak valid",
+                responseJson = JSONObject().put("ok", false).put("error", "Gunakan mode: normal, vibrate, silent, atau dnd."),
+            )
+        }
+    }
+
+    @Volatile
+    internal var writeSettingsGrantedProvider: (Context) -> Boolean = { Settings.System.canWrite(it) }
+
+    fun setBrightness(context: Context?, percent: Int?, auto: Boolean?): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Kecerahan gagal")
+        if (!writeSettingsGrantedProvider(ctx)) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Butuh izin Ubah Pengaturan",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("permissionMissing", "WRITE_SETTINGS")
+                    .put("error", "Izin Ubah Pengaturan Sistem (WRITE_SETTINGS) belum diberikan. Aktifkan di Pengaturan Live atau gunakan open_settings(page='display')."),
+            )
+        }
+        val cr = ctx.contentResolver
+        val ok = runCatching {
+            if (auto != null) {
+                Settings.System.putInt(
+                    cr,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    if (auto) {
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                    } else {
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                    },
+                )
+            }
+            if (percent != null) {
+                if (auto == null) {
+                    Settings.System.putInt(
+                        cr,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    )
+                }
+                val clamped = percent.coerceIn(5, 100)
+                val raw = ((clamped / 100f) * 255f).roundToInt().coerceIn(5, 255)
+                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, raw)
+            }
+            true
+        }.getOrDefault(false)
+        val currentPct = runCatching {
+            val raw = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS)
+            ((raw / 255f) * 100f).roundToInt().coerceIn(0, 100)
+        }.getOrDefault(percent ?: 50)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) {
+                if (auto == true && percent == null) "Kecerahan Otomatis" else "Kecerahan $currentPct%"
+            } else {
+                "Gagal atur kecerahan"
+            },
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("brightnessPercent", currentPct)
+                .apply { if (auto != null) put("auto", auto) },
+        )
+    }
+
+    fun vibratePattern(context: Context?, patternRaw: String): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Getar gagal")
+        val pattern = patternRaw.trim().lowercase().ifBlank { "short" }
+        val timings = when (pattern) {
+            "short", "tick" -> longArrayOf(0L, 90L)
+            "double", "ping" -> longArrayOf(0L, 80L, 80L, 100L)
+            "alert", "urgent" -> longArrayOf(0L, 180L, 90L, 180L, 90L, 260L)
+            "sos" -> longArrayOf(0L, 90L, 70L, 90L, 70L, 90L, 160L, 260L, 70L, 260L, 70L, 260L)
+            else -> return LiveActionExecutionResult(
+                summaryLabel = "Pola getar tidak valid",
+                responseJson = JSONObject().put("ok", false).put("error", "Gunakan pattern: short, double, alert, atau sos."),
+            )
+        }
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Motor getar tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "Perangkat tidak memiliki motor getar."),
+            )
+        }
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+            true
+        }.getOrDefault(false)
+        return LiveActionExecutionResult(
+            summaryLabel = if (ok) "Getar ($pattern)" else "Gagal menggetarkan HP",
+            responseJson = JSONObject().put("ok", ok).put("pattern", pattern),
+        )
+    }
+
+    fun openQuickPanel(context: Context?, panelRaw: String): LiveActionExecutionResult {
+        val ctx = context ?: return missingContext("Panel cepat gagal")
+        val panel = panelRaw.trim().lowercase().ifBlank { "internet" }
+        val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when (panel) {
+                "wifi", "wi-fi" -> Settings.Panel.ACTION_WIFI
+                "internet", "data", "network" -> Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+                "volume", "sound", "audio" -> Settings.Panel.ACTION_VOLUME
+                "nfc" -> Settings.Panel.ACTION_NFC
+                else -> return LiveActionExecutionResult(
+                    summaryLabel = "Panel tidak valid",
+                    responseJson = JSONObject().put("ok", false).put("error", "Gunakan panel: wifi, internet, volume, atau nfc."),
+                )
+            }
+        } else {
+            resolveSettingsAction(panel) ?: Settings.ACTION_SETTINGS
+        }
+        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "panel $panel")
+        return LiveActionExecutionResult(
+            summaryLabel = if (launchResult.ok) "Buka panel $panel" else "Gagal buka panel $panel",
+            responseJson = JSONObject()
+                .put("ok", launchResult.ok)
+                .put("panel", panel)
+                .apply {
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Sistem menolak membuka panel '$panel'." })
+                },
+        )
     }
 
     private fun streamPercent(am: AudioManager, stream: Int): Int {

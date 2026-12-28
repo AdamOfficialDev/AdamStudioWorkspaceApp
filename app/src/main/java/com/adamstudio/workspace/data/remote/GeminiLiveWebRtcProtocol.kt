@@ -247,7 +247,7 @@ object GeminiLiveWebRtcProtocol {
         maxEdgePx: Int,
         quality: LiveNetworkQuality = LiveNetworkQuality.GOOD,
     ): VideoRtpBudget {
-        val clampedFps = fps.coerceIn(1, 3)
+        val clampedFps = fps.coerceIn(1, com.adamstudio.workspace.data.model.LiveModelCatalog.MAX_FPS)
         val baseBps = when {
             maxEdgePx <= 512 -> 240_000 + (clampedFps - 1) * 70_000
             maxEdgePx <= 768 -> 340_000 + (clampedFps - 1) * 100_000

@@ -5,10 +5,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import com.adamstudio.workspace.data.local.JarvisMemoryStore
+import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.LiveWorkspaceDelegate
+import com.adamstudio.workspace.harness.core.AgentToolResult
+import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.harness.live.LiveGeometryGuard
 import com.adamstudio.workspace.harness.live.LiveHarnessOrchestrator
 import com.adamstudio.workspace.harness.live.LiveHarnessRuntime
+import com.adamstudio.workspace.harness.live.LiveToggleSnapshot
 import com.adamstudio.workspace.harness.live.LiveToolRegistry
+import com.adamstudio.workspace.harness.live.LiveWatchRuleEngine
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,11 +38,21 @@ data class LiveActionExecutionResult(
  * MediaProjection frame, and attaches a compact `screenAfter` Accessibility snapshot
  * directly into the tool response when Accessibility is active.
  */
-open class LiveDeviceActionExecutor(
+internal open class LiveDeviceActionExecutor(
     private val context: Context?,
     private val settleDelayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
     private val onRequestImmediateFrame: () -> Unit = { LiveScreenShareBridge.requestImmediateFrame() },
     private val screenSnapshotProvider: ((Int) -> JSONObject?)? = null,
+    val watchRuleEngine: LiveWatchRuleEngine = LiveWatchRuleEngine(),
+    private val onWatchRulesChanged: () -> Unit = {},
+    val memoryStore: JarvisMemoryStore? = null,
+    private val onMemoryStoreChanged: () -> Unit = {},
+    private val workspaceDelegateProvider: (() -> LiveWorkspaceDelegate?)? = null,
+    private val harnessRuntimeProvider: (() -> HarnessRuntime?)? = null,
+    private val settingsProvider: (() -> AppSettings)? = null,
+    private val liveSettingsSnapshotProvider: (() -> LiveToggleSnapshot)? = null,
+    private val uiPlanner: (suspend (String) -> Result<String>)? = null,
+    private val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
 ) {
     private val orchestrator = LiveHarnessOrchestrator(
         runtime = LiveHarnessRuntime(
@@ -46,6 +63,16 @@ open class LiveDeviceActionExecutor(
             snapshotProvider = screenSnapshotProvider,
             foregroundPackageProvider = { LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty() },
             launcherPackagesProvider = { queryLauncherPackages(context) },
+            watchRuleEngine = watchRuleEngine,
+            onWatchRulesChanged = onWatchRulesChanged,
+            memoryStore = memoryStore,
+            onMemoryStoreChanged = onMemoryStoreChanged,
+            workspaceDelegateProvider = workspaceDelegateProvider,
+            harnessRuntimeProvider = harnessRuntimeProvider,
+            settingsProvider = settingsProvider,
+            liveSettingsSnapshotProvider = liveSettingsSnapshotProvider,
+            uiPlanner = uiPlanner,
+            webResearchExecutor = webResearchExecutor,
         ),
         openAppHandler = ::handleOpenApp,
         listAppsHandler = ::handleListApps,
@@ -223,6 +250,31 @@ open class LiveDeviceActionExecutor(
         const val TOOL_ADJUST_VOLUME = "adjust_volume"
         const val TOOL_SET_FLASHLIGHT = "set_flashlight"
         const val TOOL_CLIPBOARD_ACTION = "clipboard_action"
+        const val TOOL_SCROLL_UNTIL_FOUND = "scroll_until_found"
+        const val TOOL_WAIT_AND_TAP = "wait_and_tap"
+        const val TOOL_WATCH_SCREEN_RULE = "watch_screen_rule"
+        const val TOOL_LIST_WATCH_RULES = "list_watch_rules"
+        const val TOOL_CLEAR_WATCH_RULES = "clear_watch_rules"
+        const val TOOL_SET_RINGER_MODE = "set_ringer_mode"
+        const val TOOL_SET_BRIGHTNESS = "set_brightness"
+        const val TOOL_VIBRATE_PATTERN = "vibrate_pattern"
+        const val TOOL_OPEN_QUICK_PANEL = "open_quick_panel"
+        const val TOOL_EXTRACT_SCREEN_DIGEST = "extract_screen_digest"
+        const val TOOL_SEARCH_IN_APP = "search_in_app"
+        const val TOOL_GET_NOTIFICATIONS = "get_notifications"
+        const val TOOL_REPLY_NOTIFICATION = "reply_notification"
+        const val TOOL_DISMISS_NOTIFICATION = "dismiss_notification"
+        const val TOOL_FIND_CONTACT = "find_contact"
+        const val TOOL_GET_UPCOMING_EVENTS = "get_upcoming_events"
+        const val TOOL_CREATE_CALENDAR_EVENT = "create_calendar_event"
+        const val TOOL_GET_CURRENT_LOCATION = "get_current_location"
+        const val TOOL_NAVIGATE_MAPS = "navigate_maps"
+        const val TOOL_CAPTURE_CAMERA_LOOK = "capture_camera_look"
+        const val TOOL_DELEGATE_UI_MISSION = "delegate_ui_mission"
+        const val TOOL_DELEGATE_WEB_RESEARCH = "delegate_web_research"
+        const val TOOL_DELEGATE_WORKSPACE_TASK = "delegate_workspace_task"
+        const val TOOL_JARVIS_MEMORY = "jarvis_memory"
+        const val TOOL_JARVIS_ROUTINE = "jarvis_routine"
 
         val ALL_CANONICAL_TOOLS: Set<String> = LiveToolRegistry.ALL_CANONICAL_NAMES
 

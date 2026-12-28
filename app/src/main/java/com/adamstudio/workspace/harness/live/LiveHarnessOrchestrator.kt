@@ -4,6 +4,9 @@ import com.adamstudio.workspace.service.LiveActionExecutionResult
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
 import com.adamstudio.workspace.service.LiveDeviceControlService
 import com.adamstudio.workspace.service.LiveDeviceSystemTools
+import com.adamstudio.workspace.service.LiveNotificationBridge
+import com.adamstudio.workspace.service.LivePersonalSenseTools
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -18,7 +21,7 @@ import kotlin.math.roundToInt
  * - Runs snappy post-action settle delays, triggers an immediate MediaProjection frame, and
  *   injects a compact `screenAfter` snapshot into every mutating tool response.
  */
-class LiveHarnessOrchestrator(
+internal class LiveHarnessOrchestrator(
     private val runtime: LiveHarnessRuntime,
     private val openAppHandler: (String) -> LiveActionExecutionResult,
     private val listAppsHandler: (String) -> LiveActionExecutionResult,
@@ -222,6 +225,114 @@ class LiveHarnessOrchestrator(
                 actionRaw = args.optString("action"),
                 text = args.optString("text"),
             )
+            "scroll_until_found" -> {
+                val query = args.optString("query")
+                val direction = args.optString("direction", "down")
+                val amount = args.optString("amount", "medium")
+                val maxScrolls = args.optInt("max_scrolls", 10)
+                val tapIfFound = args.optBoolean("tap_if_found", false)
+                withAccessibility("Cari \"$query\"") { svc ->
+                    svc.scrollUntilFound(
+                        query = query,
+                        direction = direction,
+                        amount = amount,
+                        maxScrolls = maxScrolls,
+                        tapIfFound = tapIfFound,
+                    )
+                }
+            }
+            "wait_and_tap" -> handleWaitAndTap(
+                query = args.optString("query"),
+                timeoutMs = args.optLong("timeout_ms", 6_000L),
+                pollMs = args.optLong("poll_interval_ms", 450L),
+            )
+            "watch_screen_rule" -> handleWatchScreenRule(args)
+            "list_watch_rules" -> handleListWatchRules()
+            "clear_watch_rules" -> handleClearWatchRules(args)
+            "set_ringer_mode" -> LiveDeviceSystemTools.setRingerMode(runtime.context, args.optString("mode"))
+            "set_brightness" -> LiveDeviceSystemTools.setBrightness(
+                context = runtime.context,
+                percent = if (args.has("percent") && !args.isNull("percent")) args.optInt("percent") else null,
+                auto = if (args.has("auto") && !args.isNull("auto")) args.optBoolean("auto") else null,
+            )
+            "vibrate_pattern" -> LiveDeviceSystemTools.vibratePattern(runtime.context, args.optString("pattern", "short"))
+            "open_quick_panel" -> LiveDeviceSystemTools.openQuickPanel(runtime.context, args.optString("panel", "internet"))
+            "extract_screen_digest" -> withAccessibility("Meringkas teks layar…") { svc ->
+                svc.extractScreenDigest(args.optInt("max_items", 50).coerceIn(10, 120))
+            }
+            "search_in_app" -> handleSearchInApp(
+                appNameRaw = args.optString("app_name"),
+                queryRaw = args.optString("query"),
+                submit = args.optBoolean("submit", true),
+            )
+            "get_notifications" -> handleGetNotifications(args)
+            "reply_notification" -> handleReplyNotification(args)
+            "dismiss_notification" -> handleDismissNotification(args)
+            "find_contact" -> withPersonalSensesCheck("Cari Kontak") {
+                LivePersonalSenseTools.findContacts(
+                    context = runtime.context,
+                    queryRaw = args.optString("query"),
+                    limit = args.optInt("limit", 10),
+                )
+            }
+            "get_upcoming_events" -> withPersonalSensesCheck("Agenda Kalender") {
+                LivePersonalSenseTools.getUpcomingEvents(
+                    context = runtime.context,
+                    daysAhead = args.optInt("days_ahead", 7),
+                    limit = args.optInt("limit", 12),
+                )
+            }
+            "create_calendar_event" -> withPersonalSensesCheck("Buat Agenda") {
+                LivePersonalSenseTools.createCalendarEvent(
+                    context = runtime.context,
+                    title = args.optString("title"),
+                    startOffsetMinutes = args.optInt("start_offset_minutes", 60),
+                    durationMinutes = args.optInt("duration_minutes", 60),
+                    location = args.optString("location"),
+                    description = args.optString("description"),
+                )
+            }
+            "get_current_location" -> withPersonalSensesCheck("Lokasi GPS") {
+                LivePersonalSenseTools.getCurrentLocation(runtime.context)
+            }
+            "navigate_maps" -> withPersonalSensesCheck("Navigasi Maps") {
+                LivePersonalSenseTools.navigateMaps(
+                    context = runtime.context,
+                    destinationRaw = args.optString("destination"),
+                    modeRaw = args.optString("mode", "driving"),
+                )
+            }
+            "capture_camera_look" -> handleCaptureCameraLook(args)
+            "delegate_ui_mission" -> LiveSubAgentEngine.runUiNavigatorMission(
+                goalRaw = args.optString("goal"),
+                maxStepsRaw = args.optInt("max_steps", 6),
+                startAppRaw = args.optString("start_app"),
+                runtime = runtime,
+                openAppHandler = openAppHandler,
+                executeStepFn = { subTool, subArgs -> executeStep(subTool, subArgs).result },
+            )
+            "delegate_web_research" -> LiveSubAgentEngine.runResearchIntel(
+                actionRaw = args.optString("action"),
+                queryOrUrlRaw = args.optString("query_or_url"),
+                maxChars = args.optInt("max_chars", 6_000),
+                offsetChars = args.optInt("offset_chars", 0),
+                runtime = runtime,
+            )
+            "delegate_workspace_task" -> LiveSubAgentEngine.runWorkspaceArchitect(args, runtime)
+            "jarvis_memory" -> LiveSubAgentEngine.runPersonalMemoryAction(args, runtime)
+            "jarvis_routine" -> LiveSubAgentEngine.runJarvisRoutineAction(
+                args = args,
+                runtime = runtime,
+                executeStepFn = { subTool, subArgs ->
+                    val nestedOrchestrator = LiveHarnessOrchestrator(
+                        runtime = runtime.copy(isInsideRoutineExecution = true),
+                        openAppHandler = openAppHandler,
+                        listAppsHandler = listAppsHandler,
+                        openUrlHandler = openUrlHandler,
+                    )
+                    nestedOrchestrator.executeStep(subTool, subArgs).result
+                },
+            )
             else -> LiveActionExecutionResult(
                 summaryLabel = "Tool tidak dikenal",
                 responseJson = JSONObject().put("ok", false).put("error", "Tool '$name' tidak didukung."),
@@ -355,6 +466,198 @@ class LiveHarnessOrchestrator(
         )
     }
 
+    private suspend fun handleWatchScreenRule(args: JSONObject): LiveActionExecutionResult {
+        val engine = runtime.watchRuleEngine
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "Pemantau layar tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "LiveWatchRuleEngine belum terpasang."),
+            )
+        val rawType = args.optString("rule_type").trim().lowercase()
+        val ruleType = when (rawType) {
+            "auto_skip_ads", "skip_ads", "skip_ad" -> LiveWatchRuleType.AUTO_SKIP_ADS
+            "tap_on_appear" -> LiveWatchRuleType.TAP_ON_APPEAR
+            "notify_on_appear" -> LiveWatchRuleType.NOTIFY_ON_APPEAR
+            else -> return LiveActionExecutionResult(
+                summaryLabel = "Jenis pantauan tidak valid",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", "rule_type harus auto_skip_ads, tap_on_appear, atau notify_on_appear."),
+            )
+        }
+        val query = args.optString("query").trim()
+        if ((ruleType == LiveWatchRuleType.TAP_ON_APPEAR || ruleType == LiveWatchRuleType.NOTIFY_ON_APPEAR) && query.isEmpty()) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Query pantauan kosong",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Parameter query wajib diisi untuk $rawType."),
+            )
+        }
+        val targetPackage = args.optString("target_package").trim()
+        val oneShot = if (args.has("one_shot") && !args.isNull("one_shot")) {
+            args.optBoolean("one_shot", false)
+        } else {
+            false
+        }
+        val rule = engine.addOrUpdateRule(
+            type = ruleType,
+            query = query,
+            targetPackage = targetPackage,
+            oneShot = oneShot,
+        )
+        runtime.onWatchRulesChanged?.invoke()
+
+        var immediateTriggered = false
+        var immediateLabel = ""
+        var immediateTapOk = false
+        val svc = runtime.accessibilityProvider()
+        if (svc != null) {
+            val (fgPkg, nodes) = runCatching {
+                svc.collectWatcherSnapshot(LiveDeviceControlService.HARD_MAX_ELEMENTS)
+            }.getOrDefault("" to emptyList())
+            val match = engine.evaluate(fgPkg, nodes)
+            if (match != null && match.rule.id == rule.id) {
+                immediateLabel = match.matchedLabel
+                if (match.shouldTap) {
+                    val tapRes = runCatching { svc.tapScreenNode(match.matchedNode) }.getOrNull()
+                    if (tapRes?.optBoolean("ok", false) == true) {
+                        engine.markTriggered(rule.id)
+                        runtime.onWatchRulesChanged?.invoke()
+                        runtime.requestImmediateFrame()
+                        immediateTriggered = true
+                        immediateTapOk = true
+                    }
+                } else {
+                    engine.markTriggered(rule.id)
+                    runtime.onWatchRulesChanged?.invoke()
+                    immediateTriggered = true
+                }
+            }
+        }
+
+        val label = when (ruleType) {
+            LiveWatchRuleType.AUTO_SKIP_ADS -> if (immediateTapOk) "Auto-Skip aktif & lewati iklan" else "Auto-Skip iklan aktif"
+            LiveWatchRuleType.TAP_ON_APPEAR -> "Pantau tap \"${query.take(18)}\""
+            LiveWatchRuleType.NOTIFY_ON_APPEAR -> "Pantau teks \"${query.take(18)}\""
+        }
+        return LiveActionExecutionResult(
+            summaryLabel = label,
+            responseJson = JSONObject()
+                .put("ok", true)
+                .put("rule", rule.toJson())
+                .put("activeCount", engine.activeRules().size)
+                .put("activeSummary", engine.activeSummaryLabel())
+                .put("watchingContinuously", !rule.oneShot)
+                .put("immediateTriggered", immediateTriggered)
+                .apply {
+                    if (immediateLabel.isNotBlank()) put("matchedLabel", immediateLabel)
+                    if (immediateTapOk) put("tappedNow", true)
+                },
+        )
+    }
+
+    private suspend fun handleWaitAndTap(
+        query: String,
+        timeoutMs: Long,
+        pollMs: Long,
+    ): LiveActionExecutionResult {
+        val svc = runtime.accessibilityProvider() ?: return accessibilityMissingResult()
+        val isSkipAd = LiveWatchRuleEngine.isSkipAdQuery(query)
+        val engine = runtime.watchRuleEngine
+        var persistentRule: LiveWatchRule? = null
+        if (isSkipAd && engine != null) {
+            persistentRule = engine.addOrUpdateRule(
+                type = LiveWatchRuleType.AUTO_SKIP_ADS,
+                query = "",
+                targetPackage = "",
+                oneShot = false,
+            )
+            runtime.onWatchRulesChanged?.invoke()
+        }
+        val effectiveTimeout = if (isSkipAd) timeoutMs.coerceIn(500L, 6_000L) else timeoutMs
+        val res = runCatching {
+            svc.waitAndTap(
+                query = query,
+                timeoutMs = effectiveTimeout,
+                pollIntervalMs = pollMs,
+            )
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("error", err.message ?: "Gagal menjalankan aksi perangkat.")
+        }
+        val ok = res.optBoolean("ok", false)
+        if (persistentRule != null && engine != null) {
+            if (ok) {
+                engine.markTriggered(persistentRule.id)
+                runtime.onWatchRulesChanged?.invoke()
+            }
+            res.put("autoWatchInstalled", true)
+            res.put("watchingContinuously", true)
+            res.put("watchRuleId", persistentRule.id)
+            res.put("activeSummary", engine.activeSummaryLabel())
+            if (!ok && res.optBoolean("timedOut", false)) {
+                res.put(
+                    "message",
+                    "Tombol skip belum aktif saat ini, tetapi pemantau latar belakang Auto-Skip Iklan tetap aktif terus-menerus dan akan otomatis mengetuknya begitu tombol muncul.",
+                )
+            }
+        }
+        val summary = when {
+            ok && isSkipAd -> "Auto-Skip aktif & lewati iklan"
+            persistentRule != null && res.optBoolean("timedOut", false) -> "Auto-Skip iklan terus memantau"
+            else -> "Tunggu & tap \"$query\""
+        }
+        return LiveActionExecutionResult(summaryLabel = summary, responseJson = res)
+    }
+
+    private fun handleListWatchRules(): LiveActionExecutionResult {
+        val engine = runtime.watchRuleEngine
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "Pemantau tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "LiveWatchRuleEngine belum terpasang."),
+            )
+        val active = engine.activeRules()
+        return LiveActionExecutionResult(
+            summaryLabel = if (active.isEmpty()) "Tidak ada pantauan" else "${active.size} pantauan aktif",
+            responseJson = JSONObject()
+                .put("ok", true)
+                .put("count", active.size)
+                .put("summary", engine.activeSummaryLabel())
+                .put("rules", engine.toRulesJsonArray()),
+        )
+    }
+
+    private fun handleClearWatchRules(args: JSONObject): LiveActionExecutionResult {
+        val engine = runtime.watchRuleEngine
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "Pemantau tidak tersedia",
+                responseJson = JSONObject().put("ok", false).put("error", "LiveWatchRuleEngine belum terpasang."),
+            )
+        val ruleId = args.optString("rule_id").trim()
+        if (ruleId.isNotEmpty()) {
+            val removed = engine.removeRule(ruleId)
+            runtime.onWatchRulesChanged?.invoke()
+            return LiveActionExecutionResult(
+                summaryLabel = if (removed) "Hapus pantauan #$ruleId" else "Pantauan tidak ditemukan",
+                responseJson = JSONObject()
+                    .put("ok", removed)
+                    .put("ruleId", ruleId)
+                    .put("remaining", engine.activeRules().size)
+                    .apply {
+                        if (!removed) put("error", "Aturan '$ruleId' tidak ditemukan.")
+                    },
+            )
+        }
+        val cleared = engine.clearAll()
+        runtime.onWatchRulesChanged?.invoke()
+        return LiveActionExecutionResult(
+            summaryLabel = if (cleared > 0) "Hentikan $cleared pantauan" else "Pantauan sudah kosong",
+            responseJson = JSONObject()
+                .put("ok", true)
+                .put("clearedCount", cleared)
+                .put("remaining", 0),
+        )
+    }
+
     private suspend fun withAccessibility(
         label: String,
         block: suspend (LiveDeviceControlService) -> JSONObject,
@@ -364,6 +667,183 @@ class LiveHarnessOrchestrator(
             JSONObject().put("ok", false).put("error", err.message ?: "Gagal menjalankan aksi perangkat.")
         }
         return LiveActionExecutionResult(summaryLabel = label, responseJson = res)
+    }
+
+    private suspend fun handleSearchInApp(
+        appNameRaw: String,
+        queryRaw: String,
+        submit: Boolean,
+    ): LiveActionExecutionResult {
+        val query = queryRaw.trim()
+        if (query.isEmpty()) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Kata kunci pencarian kosong",
+                responseJson = JSONObject().put("ok", false).put("error", "Parameter query wajib diisi."),
+            )
+        }
+        val appName = appNameRaw.trim()
+        if (appName.isNotEmpty()) {
+            val openRes = openAppHandler(appName)
+            if (!openRes.responseJson.optBoolean("ok", false)) {
+                return openRes
+            }
+            runtime.settleDelayFn(720L)
+        }
+
+        val svc = runtime.accessibilityProvider() ?: return accessibilityMissingResult()
+        runCatching { svc.dumpScreenElements(65) }
+        var targetEditIndex = findSearchInputNodeIndex(svc)
+        if (targetEditIndex == null) {
+            val tapSearch = runCatching { svc.tapElementByText("search") }.getOrNull()
+            if (tapSearch?.optBoolean("ok", false) == true) {
+                runtime.settleDelayFn(380L)
+                runCatching { svc.dumpScreenElements(65) }
+                targetEditIndex = findSearchInputNodeIndex(svc)
+            }
+        }
+
+        val typeRes = runCatching {
+            svc.typeTextIntoField(
+                text = query,
+                clearExisting = true,
+                pressEnter = submit,
+                targetIndex = targetEditIndex,
+            )
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("error", err.message ?: "Gagal mengetik pencarian.")
+        }
+        if (!typeRes.optBoolean("ok", false)) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Cari \"$query\" gagal",
+                responseJson = typeRes,
+            )
+        }
+        if (submit) {
+            runtime.settleDelayFn(450L)
+        }
+        val digest = runCatching { svc.extractScreenDigest(25) }.getOrNull()
+        val combined = JSONObject(typeRes.toString())
+            .put("query", query)
+            .apply {
+                if (appName.isNotEmpty()) put("appName", appName)
+                if (digest != null && digest.optBoolean("ok", false)) {
+                    put("digestText", digest.optString("digestText").take(2_500))
+                }
+            }
+        return LiveActionExecutionResult(
+            summaryLabel = if (appName.isNotEmpty()) "Cari \"$query\" di $appName" else "Cari \"$query\"",
+            responseJson = combined,
+        )
+    }
+
+    private fun findSearchInputNodeIndex(svc: LiveDeviceControlService): Int? {
+        val nodes = svc.getSnapshotNodes()
+        val searchTokens = setOf("search", "cari", "telusuri", "query")
+        val prioritized = nodes.firstOrNull { node ->
+            node.editable && (
+                searchTokens.any { tok ->
+                    node.viewId.contains(tok, ignoreCase = true) ||
+                        node.hint.contains(tok, ignoreCase = true) ||
+                        node.desc.contains(tok, ignoreCase = true)
+                }
+            )
+        }
+        return (prioritized ?: nodes.firstOrNull { it.editable })?.index
+    }
+
+    private fun checkNotificationsToggle(): LiveActionExecutionResult? {
+        val snap = runtime.liveSettingsSnapshotProvider?.invoke() ?: return null
+        if (!snap.notificationAccessEnabled) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Akses Notifikasi nonaktif",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("disabledBySetting", "liveNotificationAccessEnabled")
+                    .put("error", "Akses & Baca Notifikasi dimatikan oleh Adam di Pengaturan Live."),
+            )
+        }
+        return null
+    }
+
+    private fun handleGetNotifications(args: JSONObject): LiveActionExecutionResult {
+        checkNotificationsToggle()?.let { return it }
+        val ctx = runtime.context
+        if (ctx != null && !LiveNotificationBridge.isNotificationListenerEnabled(ctx) &&
+            LiveNotificationBridge.activeService == null &&
+            LiveNotificationBridge.getActiveNotifications(ctx, "", 1).isEmpty()
+        ) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Butuh izin Notifikasi",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("permissionMissing", "NOTIFICATION_LISTENER")
+                    .put("error", "Akses Notifikasi ('Adam Studio · J.A.R.V.I.S. Notifikasi') belum diaktifkan di Android."),
+            )
+        }
+        val filter = args.optString("package_filter")
+        val limit = args.optInt("limit", 20).coerceIn(1, 50)
+        val items = LiveNotificationBridge.getActiveNotifications(ctx, filter, limit)
+        val arr = JSONArray()
+        items.forEach { arr.put(it.toJson()) }
+        return LiveActionExecutionResult(
+            summaryLabel = "${items.size} notifikasi aktif",
+            responseJson = JSONObject()
+                .put("ok", true)
+                .put("count", items.size)
+                .put("notifications", arr),
+        )
+    }
+
+    private fun handleReplyNotification(args: JSONObject): LiveActionExecutionResult {
+        checkNotificationsToggle()?.let { return it }
+        return LiveNotificationBridge.replyToNotification(
+            key = args.optString("notification_key"),
+            message = args.optString("message"),
+        )
+    }
+
+    private fun handleDismissNotification(args: JSONObject): LiveActionExecutionResult {
+        checkNotificationsToggle()?.let { return it }
+        return LiveNotificationBridge.dismissNotification(args.optString("notification_key"))
+    }
+
+    private suspend inline fun withPersonalSensesCheck(
+        featureLabel: String,
+        block: () -> LiveActionExecutionResult,
+    ): LiveActionExecutionResult {
+        val snap = runtime.liveSettingsSnapshotProvider?.invoke()
+        if (snap != null && !snap.personalSensesEnabled) {
+            return LiveActionExecutionResult(
+                summaryLabel = "$featureLabel nonaktif",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("disabledBySetting", "livePersonalSensesEnabled")
+                    .put("error", "Akses Panca Indera Pribadi (Kontak, Kalender, Lokasi) dimatikan di Pengaturan Live."),
+            )
+        }
+        return block()
+    }
+
+    private suspend fun handleCaptureCameraLook(args: JSONObject): LiveActionExecutionResult {
+        val snap = runtime.liveSettingsSnapshotProvider?.invoke()
+        if (snap != null && !snap.cameraLookEnabled) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Kamera J.A.R.V.I.S. nonaktif",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("disabledBySetting", "liveCameraLookEnabled")
+                    .put("error", "Kamera Fisik J.A.R.V.I.S. dimatikan di Pengaturan Live."),
+            )
+        }
+        val hRuntime = runtime.harnessRuntimeProvider?.invoke()
+        return LivePersonalSenseTools.captureCameraLook(
+            context = runtime.context,
+            lensRaw = args.optString("lens", "back"),
+            promptRaw = args.optString("prompt"),
+            settings = runtime.settingsProvider?.invoke(),
+            keyPoolManager = hRuntime?.keyPoolManager,
+            httpClient = hRuntime?.quickClient,
+        )
     }
 
     private fun accessibilityMissingResult(): LiveActionExecutionResult = LiveActionExecutionResult(

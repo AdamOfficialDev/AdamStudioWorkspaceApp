@@ -5,10 +5,13 @@ import com.adamstudio.workspace.audio.AndroidSpeechHelper
 import com.adamstudio.workspace.audio.LiveDuplexAudioEngine
 import com.adamstudio.workspace.audio.StudioTtsController
 import com.adamstudio.workspace.audio.WavAudioRecorder
+import com.adamstudio.workspace.data.local.JarvisMemoryStore
 import com.adamstudio.workspace.data.local.McpConnectorStore
 import com.adamstudio.workspace.data.local.SettingsStore
 import com.adamstudio.workspace.data.local.StudioDatabase
 import com.adamstudio.workspace.data.local.StudioRepository
+import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.LiveWorkspaceDelegate
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GeminiLiveClient
@@ -44,6 +47,10 @@ class AppContainer(val application: Application) {
 
     val mcpConnectorStore: McpConnectorStore by lazy {
         McpConnectorStore(application)
+    }
+
+    val jarvisMemoryStore: JarvisMemoryStore by lazy {
+        JarvisMemoryStore(application)
     }
 
     val keyPoolManager: KeyPoolCooldownManager by lazy {
@@ -98,8 +105,23 @@ class AppContainer(val application: Application) {
     fun createLiveOverlayController(): com.adamstudio.workspace.service.LiveOverlayController =
         com.adamstudio.workspace.service.LiveOverlayController(application)
 
-    fun createLiveActionExecutor(): com.adamstudio.workspace.service.LiveDeviceActionExecutor =
-        com.adamstudio.workspace.service.LiveDeviceActionExecutor(application)
+    internal fun createLiveActionExecutor(
+        memoryStore: JarvisMemoryStore = jarvisMemoryStore,
+        onMemoryStoreChanged: () -> Unit = {},
+        workspaceDelegateProvider: (() -> LiveWorkspaceDelegate?)? = null,
+        harnessRuntimeProvider: (() -> com.adamstudio.workspace.harness.core.HarnessRuntime?)? = null,
+        settingsProvider: (() -> AppSettings)? = null,
+        liveSettingsSnapshotProvider: (() -> com.adamstudio.workspace.harness.live.LiveToggleSnapshot)? = null,
+    ): com.adamstudio.workspace.service.LiveDeviceActionExecutor =
+        com.adamstudio.workspace.service.LiveDeviceActionExecutor(
+            context = application,
+            memoryStore = memoryStore,
+            onMemoryStoreChanged = onMemoryStoreChanged,
+            workspaceDelegateProvider = workspaceDelegateProvider,
+            harnessRuntimeProvider = harnessRuntimeProvider,
+            settingsProvider = settingsProvider,
+            liveSettingsSnapshotProvider = liveSettingsSnapshotProvider,
+        )
 
     companion object {
         @Volatile

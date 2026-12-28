@@ -901,7 +901,7 @@ class GeminiLiveScreenShareTest {
     @Test
     fun `live harness registry prompt geometry guard and orchestrator stay strictly aligned`() = runTest(testDispatcher) {
         // 1. Registry parity with protocol JSON and canonical set.
-        assertEquals(25, LiveToolRegistry.DESCRIPTORS.size)
+        assertEquals(50, LiveToolRegistry.DESCRIPTORS.size)
         assertEquals(LiveToolRegistry.ALL_CANONICAL_NAMES, LiveDeviceActionExecutor.ALL_CANONICAL_TOOLS)
         assertEquals("observe_screen", LiveToolRegistry.resolve("get_screen_elements")?.name)
         assertNull(LiveToolRegistry.resolve("does_not_exist"))
@@ -1590,7 +1590,7 @@ class GeminiLiveScreenShareTest {
         assertEquals("Kore", genCfg.getJSONArray("speech_config").getJSONObject(0).getString("voice"))
         assertEquals("audio/pcm;rate=16000", genCfg.getJSONObject("audio_config").getString("input_stream"))
         val tools = createObj.getJSONArray("tools")
-        assertEquals(25, tools.length())
+        assertEquals(50, tools.length())
         val firstTool = tools.getJSONObject(0)
         assertEquals("function", firstTool.getString("type"))
         assertEquals("object", firstTool.getJSONObject("parameters").getString("type"))
@@ -3061,8 +3061,9 @@ class GeminiLiveScreenShareTest {
             // Verify interaction.create contains tool declarations + anti-hallucination rule.
             val setupPayload = JSONObject(ws.sent.first())
             assertEquals("interaction.create", setupPayload.getString("event_type"))
-            assertTrue(setupPayload.getString("system_instruction").contains("KEJUJURAN EKSEKUSI TOOL"))
-            assertEquals(25, setupPayload.getJSONArray("tools").length())
+            assertTrue(setupPayload.getString("system_instruction").contains("EXECUTION HONESTY"))
+            assertTrue(setupPayload.getString("system_instruction").contains("NEVER claim an action succeeded"))
+            assertEquals(50, setupPayload.getJSONArray("tools").length())
 
             // Stream open_app("TikTok") across step.start -> 2x step.delta -> step.stop.
             ws.listener.onMessage(ws.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_tt_e2e","name":"open_app"}}""")

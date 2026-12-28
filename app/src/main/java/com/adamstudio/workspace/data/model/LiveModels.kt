@@ -28,6 +28,39 @@ enum class LiveWebRtcAudioMode {
     MEDIA_ANTI_GATE,
 }
 
+@Serializable
+enum class LivePersonaStyle(
+    val displayName: String,
+    val badge: String,
+    val description: String,
+) {
+    JARVIS_ADAM(
+        displayName = "J.A.R.V.I.S. · Adam",
+        badge = "OTONOM",
+        description = "Asisten taktis cerdas ber-inisiatif penuh khusus untuk Adam (English harness, bicara sesuai bahasa Adam).",
+    ),
+    CASUAL_ADAM(
+        displayName = "Santai · Bro Adam",
+        badge = "SANTAI",
+        description = "Gaya santai, hangat, responsif seperti partner akrab untuk Adam.",
+    ),
+    BOSS_ADAM(
+        displayName = "Bos · Tactical",
+        badge = "BOS",
+        description = "Ringkas, sigap, langsung eksekusi memanggil Adam sebagai Bos.",
+    ),
+    FORMAL_ADAM(
+        displayName = "Formal · Sir Adam",
+        badge = "FORMAL",
+        description = "Sopan, terstruktur, elegan ala kepala pelayan pribadi untuk Sir Adam.",
+    ),
+    STANDARD(
+        displayName = "Standar · Netral",
+        badge = "NETRAL",
+        description = "Agen kontrol perangkat netral tanpa roleplay tambahan.",
+    ),
+}
+
 enum class LiveNetworkQuality {
     UNKNOWN,
     GOOD,
@@ -63,10 +96,11 @@ object LiveModelCatalog {
     const val DUPLEX_LIVE_MODEL_ID = "gemini-live-duplex-1"
     const val DEFAULT_VOICE_NAME = "Zephyr"
     const val DEFAULT_FPS = 2
+    const val MAX_FPS = 5
     const val DEFAULT_JPEG_QUALITY = 60
     const val DEFAULT_MAX_FRAME_EDGE_PX = 768
-    const val DEFAULT_MIN_CHANGE_INTERVAL_MS = 450L
-    const val DEFAULT_KEEPALIVE_INTERVAL_MS = 2_000L
+    const val DEFAULT_MIN_CHANGE_INTERVAL_MS = 220L
+    const val DEFAULT_KEEPALIVE_INTERVAL_MS = 900L
 
     const val DEFAULT_SYSTEM_INSTRUCTION = LivePromptCatalog.DEFAULT_SYSTEM_INSTRUCTION
 
@@ -95,7 +129,7 @@ object LiveModelCatalog {
         LiveTransportPreset(
             mode = LiveTransportMode.WEBSOCKET,
             name = "WebSocket (TCP)",
-            description = "Fallback stabil jika jaringan/firewall memblokir UDP. Mendukung teks terpisah pada Gemini Live 1.",
+            description = "Fallback stabil jika jaringan/firewall memblokir UDP. Mendukung teks & event proaktif pada Gemini Live 1.",
             badge = "STABLE",
         ),
     )
@@ -155,12 +189,20 @@ data class LiveSessionConfig(
     val modelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
     val systemInstruction: String = LiveModelCatalog.DEFAULT_SYSTEM_INSTRUCTION,
+    val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
     val fps: Int = LiveModelCatalog.DEFAULT_FPS,
     val jpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
     val maxFrameEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
     val enableDeviceControl: Boolean = true,
     val webRtcAudioMode: LiveWebRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
     val webRtcAntiClipEnabled: Boolean = true,
+    val memoryEnabled: Boolean = true,
+    val notificationAccessEnabled: Boolean = true,
+    val proactiveNotifAlerts: Boolean = false,
+    val confirmSensitiveActions: Boolean = true,
+    val workspaceBridgeEnabled: Boolean = true,
+    val cameraLookEnabled: Boolean = true,
+    val personalSensesEnabled: Boolean = true,
 )
 
 data class LiveSessionUiState(
@@ -173,6 +215,7 @@ data class LiveSessionUiState(
     val activeModelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val activeTransportMode: LiveTransportMode = LiveTransportMode.WEBRTC,
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
+    val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
     val framesSent: Int = 0,
     val audioChunksSent: Int = 0,
     val audioChunksReceived: Int = 0,
@@ -187,6 +230,9 @@ data class LiveSessionUiState(
     val foregroundPackage: String = "",
     val lastDeviceAction: String = "",
     val deviceActionsExecuted: Int = 0,
+    val activeWatchRulesCount: Int = 0,
+    val activeWatchSummary: String = "",
+    val isScreenMonitoringActive: Boolean = false,
     val audioOutputLabel: String = "",
     val streamFps: Int = LiveModelCatalog.DEFAULT_FPS,
     val streamJpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
@@ -200,6 +246,16 @@ data class LiveSessionUiState(
     val webRtcJitterBufferMs: Int = 0,
     val webRtcConcealedSamples: Long = 0L,
     val webRtcAcceleratedSamples: Long = 0L,
+    val jarvisMemoryEnabled: Boolean = true,
+    val jarvisNotificationAccessEnabled: Boolean = true,
+    val jarvisProactiveNotifAlerts: Boolean = false,
+    val jarvisConfirmSensitiveActions: Boolean = true,
+    val jarvisWorkspaceBridgeEnabled: Boolean = true,
+    val jarvisCameraLookEnabled: Boolean = true,
+    val jarvisPersonalSensesEnabled: Boolean = true,
+    val capabilitiesStatus: LiveCapabilitiesStatus = LiveCapabilitiesStatus(),
+    val savedMemoriesCount: Int = 0,
+    val savedRoutinesCount: Int = 0,
     val pendingActionApproval: LivePendingActionApproval? = null,
     val statusMessage: String = "Siap memulai sesi Gemini Live",
     val errorMessage: String? = null,

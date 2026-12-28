@@ -108,6 +108,8 @@ class LiveScreenShareService : Service() {
     @Volatile
     private var lastEncodedJpeg: ByteArray? = null
     @Volatile
+    private var lastArgbFrame: LiveScreenFrameEncoder.ArgbFrame? = null
+    @Volatile
     private var activeRawWidth: Int = 0
     @Volatile
     private var activeRawHeight: Int = 0
@@ -119,6 +121,20 @@ class LiveScreenShareService : Service() {
     private var keepaliveIntervalMs: Long = LiveModelCatalog.DEFAULT_KEEPALIVE_INTERVAL_MS
     private var jpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY
     private var maxEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX
+
+    private val captureHeartbeatRunnable = object : Runnable {
+        override fun run() {
+            val handler = captureHandler ?: return
+            if (virtualDisplay == null) return
+            try {
+                runCatching { pushCachedFrameIfDue(fromHeartbeat = true) }
+            } finally {
+                if (captureHandler === handler && virtualDisplay != null) {
+                    handler.postDelayed(this, keepaliveIntervalMs.coerceIn(350L, 900L))
+                }
+            }
+        }
+    }
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
@@ -186,8 +202,8 @@ class LiveScreenShareService : Service() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
-                val fps = intent.getIntExtra(EXTRA_FPS, LiveModelCatalog.DEFAULT_FPS).coerceIn(1, 3)
-                minFrameIntervalMs = (1000L / fps).coerceIn(333L, 1000L)
+                val fps = intent.getIntExtra(EXTRA_FPS, LiveModelCatalog.DEFAULT_FPS).coerceIn(1, LiveModelCatalog.MAX_FPS)
+                minFrameIntervalMs = (1000L / fps).coerceIn(200L, 1000L)
                 keepaliveIntervalMs = LiveModelCatalog.DEFAULT_KEEPALIVE_INTERVAL_MS
                 jpegQuality = intent.getIntExtra(EXTRA_JPEG_QUALITY, LiveModelCatalog.DEFAULT_JPEG_QUALITY)
                 maxEdgePx = intent.getIntExtra(EXTRA_MAX_EDGE_PX, LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX)
@@ -293,6 +309,7 @@ class LiveScreenShareService : Service() {
         lastFrameSignature.set(0L)
         hasFrameSignature.set(false)
         lastEncodedJpeg = null
+        lastArgbFrame = null
 
         val display = runCatching {
             projection.createVirtualDisplay(
@@ -320,8 +337,10 @@ class LiveScreenShareService : Service() {
         displayManager = dm
         runCatching { dm?.registerDisplayListener(displayListener, handler) }
         LiveScreenShareBridge.onImmediateFrameRequested = {
-            captureHandler?.post { pushCachedFrameIfDue() }
+            captureHandler?.post { pushCachedFrameIfDue(fromHeartbeat = false) }
         }
+        handler.removeCallbacks(captureHeartbeatRunnable)
+        handler.postDelayed(captureHeartbeatRunnable, keepaliveIntervalMs.coerceIn(350L, 900L))
         LiveScreenShareBridge.setSharingActive(true, "${scaled.width}×${scaled.height}")
     }
 
@@ -369,6 +388,11 @@ class LiveScreenShareService : Service() {
                 if (argbCallback != null) {
                     val frame = LiveScreenFrameEncoder.extractArgbPixels(image, frameScratch)
                     if (frame != null) {
+                        lastArgbFrame = LiveScreenFrameEncoder.ArgbFrame(
+                            pixels = frame.pixels.copyOf(),
+                            width = frame.width,
+                            height = frame.height,
+                        )
                         val enqueued = argbCallback(frame.pixels, frame.width, frame.height)
                         if (shouldCommitFrameState(enqueued)) {
                             if (forced) {
@@ -397,7 +421,7 @@ class LiveScreenShareService : Service() {
                         lastFrameSentMs.set(now)
                     } else {
                         // Backpressure dropped this frame: keep forceNextFrame armed so the fresh screen
-                        // retries immediately once the WebSocket egress queue drains instead of waiting 2s.
+                        // retries immediately once the WebSocket egress queue drains instead of waiting.
                         LiveScreenShareBridge.forceNextFrame.set(true)
                     }
                 }
@@ -409,21 +433,35 @@ class LiveScreenShareService : Service() {
     }
 
     /**
-     * When user requests an immediate frame and the last uploaded frame is already stale (>=1.2s old),
-     * re-send the cached JPEG while keeping `forceNextFrame = true` so the upcoming compositor frame
-     * shoots straight out without being blocked by an old frame on recent transitions.
+     * Keeps the real-time screen stream uninterrupted even when SurfaceFlinger is momentarily idle,
+     * and responds immediately to [LiveScreenShareBridge.requestImmediateFrame] across both
+     * WebRTC ARGB VideoTrack and WebSocket JPEG transports.
      */
-    private fun pushCachedFrameIfDue() {
+    private fun pushCachedFrameIfDue(fromHeartbeat: Boolean) {
         if (LiveScreenShareBridge.isPrivacyPaused.value) return
-        if (LiveScreenShareBridge.onFrameArgb != null) return
-        val cached = lastEncodedJpeg ?: return
         val now = System.currentTimeMillis()
-        val elapsed = now - lastFrameSentMs.get()
-        if (elapsed >= CACHED_REPUSH_MIN_MS && LiveScreenShareBridge.forceNextFrame.get()) {
-            val sent = runCatching { LiveScreenShareBridge.onFrameEncoded?.invoke(cached) == true }.getOrDefault(false)
+        val elapsed = (now - lastFrameSentMs.get()).coerceAtLeast(0L)
+        val forced = LiveScreenShareBridge.forceNextFrame.get()
+        val due = (forced && elapsed >= minFrameIntervalMs.coerceAtMost(CACHED_REPUSH_MIN_MS)) ||
+            (fromHeartbeat && elapsed >= keepaliveIntervalMs)
+        if (!due) return
+
+        val argbCallback = LiveScreenShareBridge.onFrameArgb
+        if (argbCallback != null) {
+            val cachedArgb = lastArgbFrame ?: return
+            val sent = runCatching {
+                argbCallback(cachedArgb.pixels, cachedArgb.width, cachedArgb.height)
+            }.getOrDefault(false)
             if (sent) {
                 lastFrameSentMs.set(now)
             }
+            return
+        }
+
+        val cached = lastEncodedJpeg ?: return
+        val sent = runCatching { LiveScreenShareBridge.onFrameEncoded?.invoke(cached) == true }.getOrDefault(false)
+        if (sent) {
+            lastFrameSentMs.set(now)
         }
     }
 
@@ -470,6 +508,7 @@ class LiveScreenShareService : Service() {
         activeScaledHeight = scaled.height
         hasFrameSignature.set(false)
         lastEncodedJpeg = null
+        lastArgbFrame = null
         LiveScreenShareBridge.forceNextFrame.set(true)
         LiveScreenShareBridge.setSharingActive(true, "${scaled.width}×${scaled.height}")
     }
@@ -481,6 +520,7 @@ class LiveScreenShareService : Service() {
 
     private fun teardownCapture() {
         LiveScreenShareBridge.onImmediateFrameRequested = null
+        captureHandler?.removeCallbacks(captureHeartbeatRunnable)
         runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         displayManager = null
         runCatching { virtualDisplay?.release() }
@@ -497,6 +537,7 @@ class LiveScreenShareService : Service() {
         mediaProjection = null
         frameScratch.release()
         lastEncodedJpeg = null
+        lastArgbFrame = null
         activeRawWidth = 0
         activeRawHeight = 0
         activeScaledWidth = 0
@@ -550,7 +591,7 @@ class LiveScreenShareService : Service() {
     companion object {
         const val CHANNEL_ID = "adam_live_screen_share_channel"
         const val NOTIFICATION_ID = 4208
-        private const val CACHED_REPUSH_MIN_MS = 1_200L
+        private const val CACHED_REPUSH_MIN_MS = 450L
 
         internal fun shouldCommitFrameState(enqueued: Boolean): Boolean = enqueued
 

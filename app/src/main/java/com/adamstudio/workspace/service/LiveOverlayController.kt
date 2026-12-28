@@ -11,6 +11,7 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -18,6 +19,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -50,6 +52,18 @@ open class LiveOverlayController(
     private var rootContainer: LinearLayout? = null
     private var collapsedPill: LinearLayout? = null
     private var expandedCard: LinearLayout? = null
+    private val overlayDisplayManager: DisplayManager? = appContext.getSystemService(DisplayManager::class.java)
+    private var displayListenerRegistered = false
+
+    private val overlayDisplayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY || displayId == Display.INVALID_DISPLAY) {
+                mainHandler.post { relayoutForCurrentBounds() }
+            }
+        }
+    }
 
     private var pillIcon: OverlayIconView? = null
     private var pillEqualizer: OverlayEqualizerView? = null
@@ -128,12 +142,13 @@ open class LiveOverlayController(
 
     internal fun activeSnapshotForTest(): LiveOverlaySnapshot? = lastSnapshot
     internal fun isExpandedForTest(): Boolean = isExpanded
+    internal fun expandedCardWidthForTest(): Int = expandedCard?.layoutParams?.width ?: 0
 
     private fun attachOverlayInternal() {
         val wm = windowManager ?: return
         removeOverlayInternal()
 
-        val (screenW, _, topInset, _) = resolveWindowMetrics()
+        val (screenW, screenH, topInset, _) = resolveWindowMetrics()
         val initialX = (screenW - dp(156) - dp(12)).coerceAtLeast(dp(12))
         val initialY = (topInset + dp(88)).coerceAtLeast(dp(64))
 
@@ -328,9 +343,7 @@ open class LiveOverlayController(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(4)
-                marginStart = dp(2)
-                marginEnd = dp(4)
+                topMargin = dp(6)
             }
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = buildGlassBg(COLOR_SURFACE_ELEVATED, COLOR_BORDER_SOFT, dp(12).toFloat(), dp(1f))
@@ -384,8 +397,6 @@ open class LiveOverlayController(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 topMargin = dp(8)
-                marginStart = dp(2)
-                marginEnd = dp(4)
             }
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = buildGlassBg(COLOR_AMBER_SOFT, COLOR_AMBER, dp(12).toFloat(), dp(1f))
@@ -403,8 +414,6 @@ open class LiveOverlayController(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 topMargin = dp(8)
-                marginStart = dp(2)
-                marginEnd = dp(4)
             }
         }
 
@@ -475,10 +484,19 @@ open class LiveOverlayController(
         actionsRow.addView(openBtn, LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(5) })
         actionsRow.addView(stopBtn, LinearLayout.LayoutParams(0, dp(52), 1f))
 
+        val cardWidthPx = LiveOverlayFormatter.computeResponsiveExpandedWidthPx(
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            density = appContext.resources.displayMetrics.density,
+            marginPx = dp(12),
+        )
         val card = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
-            minimumWidth = dp(292)
-            setPadding(dp(12), dp(6), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                cardWidthPx,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            setPadding(dp(14), dp(10), dp(14), dp(12))
             elevation = dp(16).toFloat()
             background = buildGlassBg(COLOR_SURFACE_DARK, COLOR_EMERALD, dp(20).toFloat(), dp(1.4f))
             visibility = View.GONE
@@ -488,6 +506,7 @@ open class LiveOverlayController(
             addView(actionsRow)
         }
         expandedCard = card
+        attachDragAndTapListener(card, toggleExpandOnTap = false)
 
         container.addView(pill)
         container.addView(card)
@@ -502,6 +521,12 @@ open class LiveOverlayController(
             isShowing = true
             isExpanded = false
             isDimmed = false
+            if (!displayListenerRegistered) {
+                displayListenerRegistered = runCatching {
+                    overlayDisplayManager?.registerDisplayListener(overlayDisplayListener, mainHandler)
+                    true
+                }.getOrDefault(false)
+            }
             startPulseAnimation(dot)
             resetIdleDimTimer()
         }
@@ -665,14 +690,62 @@ open class LiveOverlayController(
             resetIdleDimTimer()
         }
 
+        relayoutForCurrentBounds(forceCenterWhenExpanded = expand)
+    }
+
+    private fun relayoutForCurrentBounds(forceCenterWhenExpanded: Boolean = false) {
         val container = rootContainer ?: return
         val params = layoutParams ?: return
+        if (!isShowing) return
         val (screenW, screenH, topInset, bottomInset) = resolveWindowMetrics()
-        val estWidth = if (expand) dp(304) else dp(156)
-        val estHeight = if (expand) dp(216) else dp(50)
         val margin = dp(12)
-        val targetX = if (expand) {
-            params.x.coerceIn(margin, (screenW - estWidth - margin).coerceAtLeast(margin))
+        val targetCardWidth = LiveOverlayFormatter.computeResponsiveExpandedWidthPx(
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            density = appContext.resources.displayMetrics.density,
+            marginPx = margin,
+        )
+        expandedCard?.let { card ->
+            val lp = card.layoutParams
+            if (lp != null && lp.width != targetCardWidth) {
+                lp.width = targetCardWidth
+                card.layoutParams = lp
+            }
+        }
+
+        val wSpec = View.MeasureSpec.makeMeasureSpec(screenW, View.MeasureSpec.AT_MOST)
+        val hSpec = View.MeasureSpec.makeMeasureSpec(screenH, View.MeasureSpec.AT_MOST)
+        runCatching { container.measure(wSpec, hSpec) }
+
+        val estWidth = if (isExpanded) {
+            container.measuredWidth.takeIf { it > 0 } ?: targetCardWidth
+        } else {
+            container.measuredWidth.takeIf { it > 0 } ?: dp(156)
+        }
+        val estHeight = if (isExpanded) {
+            container.measuredHeight.takeIf { it > 0 } ?: dp(216)
+        } else {
+            container.measuredHeight.takeIf { it > 0 } ?: dp(50)
+        }
+
+        val (targetX, targetY) = if (isExpanded) {
+            if (forceCenterWhenExpanded) {
+                LiveOverlayFormatter.computeCenteredExpandedPosition(
+                    screenWidthPx = screenW,
+                    screenHeightPx = screenH,
+                    viewWidthPx = estWidth,
+                    viewHeightPx = estHeight,
+                    currentY = params.y,
+                    marginPx = margin,
+                    topInsetPx = topInset,
+                    bottomInsetPx = bottomInset,
+                )
+            } else {
+                val maxX = (screenW - estWidth - margin).coerceAtLeast(margin)
+                val minY = (topInset + margin).coerceAtLeast(margin)
+                val maxY = (screenH - estHeight - bottomInset - margin).coerceAtLeast(minY)
+                params.x.coerceIn(margin.coerceAtMost(maxX), maxX) to params.y.coerceIn(minY, maxY)
+            }
         } else {
             LiveOverlayFormatter.computeSafeSnapPosition(
                 screenWidthPx = screenW,
@@ -684,16 +757,15 @@ open class LiveOverlayController(
                 marginPx = margin,
                 topInsetPx = topInset,
                 bottomInsetPx = bottomInset,
-            ).first
+            )
         }
-        val targetY = params.y.coerceIn(
-            (topInset + margin).coerceAtLeast(margin),
-            (screenH - estHeight - bottomInset - margin).coerceAtLeast(margin),
-        )
-        if (LiveOverlayFormatter.shouldUpdateWindowLayout(lastAppliedExpanded, expand, lastAppliedX, targetX, lastAppliedY, targetY)) {
+
+        if (LiveOverlayFormatter.shouldUpdateWindowLayout(lastAppliedExpanded, isExpanded, lastAppliedX, targetX, lastAppliedY, targetY) ||
+            forceCenterWhenExpanded
+        ) {
             params.x = targetX
             params.y = targetY
-            lastAppliedExpanded = expand
+            lastAppliedExpanded = isExpanded
             lastAppliedX = targetX
             lastAppliedY = targetY
             runCatching { windowManager?.updateViewLayout(container, params) }
@@ -785,17 +857,25 @@ open class LiveOverlayController(
         val (screenW, screenH, topInset, bottomInset) = resolveWindowMetrics()
         val viewW = container.width.takeIf { it > 0 } ?: dp(140)
         val viewH = container.height.takeIf { it > 0 } ?: dp(48)
-        val (targetX, targetY) = LiveOverlayFormatter.computeSafeSnapPosition(
-            screenWidthPx = screenW,
-            screenHeightPx = screenH,
-            viewWidthPx = viewW,
-            viewHeightPx = viewH,
-            currentX = params.x,
-            currentY = params.y,
-            marginPx = dp(12),
-            topInsetPx = topInset,
-            bottomInsetPx = bottomInset,
-        )
+        val margin = dp(12)
+        val (targetX, targetY) = if (isExpanded) {
+            val maxX = (screenW - viewW - margin).coerceAtLeast(margin)
+            val minY = (topInset + margin).coerceAtLeast(margin)
+            val maxY = (screenH - viewH - bottomInset - margin).coerceAtLeast(minY)
+            params.x.coerceIn(margin.coerceAtMost(maxX), maxX) to params.y.coerceIn(minY, maxY)
+        } else {
+            LiveOverlayFormatter.computeSafeSnapPosition(
+                screenWidthPx = screenW,
+                screenHeightPx = screenH,
+                viewWidthPx = viewW,
+                viewHeightPx = viewH,
+                currentX = params.x,
+                currentY = params.y,
+                marginPx = margin,
+                topInsetPx = topInset,
+                bottomInsetPx = bottomInset,
+            )
+        }
         val startX = params.x
         val startY = params.y
         if (startX == targetX && startY == targetY) return
@@ -862,6 +942,10 @@ open class LiveOverlayController(
 
     private fun removeOverlayInternal() {
         mainHandler.removeCallbacks(idleDimRunnable)
+        if (displayListenerRegistered) {
+            runCatching { overlayDisplayManager?.unregisterDisplayListener(overlayDisplayListener) }
+            displayListenerRegistered = false
+        }
         snapAnimator?.cancel()
         snapAnimator = null
         pulseAnimator?.cancel()

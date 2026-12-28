@@ -23,14 +23,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
@@ -54,7 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.model.LiveCapabilitiesStatus
 import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LivePersonaStyle
 import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
@@ -83,6 +88,17 @@ internal data class LiveSettingsSnapshot(
     val webRtcAudioMode: LiveWebRtcAudioMode,
     val webRtcAntiClipEnabled: Boolean,
     val isLocked: Boolean,
+    val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
+    val memoryEnabled: Boolean = true,
+    val notificationAccessEnabled: Boolean = true,
+    val proactiveNotifAlerts: Boolean = false,
+    val confirmSensitiveActions: Boolean = true,
+    val workspaceBridgeEnabled: Boolean = true,
+    val cameraLookEnabled: Boolean = true,
+    val personalSensesEnabled: Boolean = true,
+    val capabilitiesStatus: LiveCapabilitiesStatus = LiveCapabilitiesStatus(),
+    val savedMemoriesCount: Int = 0,
+    val savedRoutinesCount: Int = 0,
 )
 
 internal fun bandwidthProfileLabel(fps: Int, jpegQuality: Int, maxEdgePx: Int): String {
@@ -121,6 +137,22 @@ internal fun LiveSessionSettingsPanel(
     onSelectMaxEdgePx: (Int) -> Unit,
     onUpdateSystemInstruction: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onSelectPersonaStyle: (LivePersonaStyle) -> Unit = {},
+    onToggleMemoryEnabled: (Boolean) -> Unit = {},
+    onClearJarvisMemories: () -> Unit = {},
+    onToggleNotificationAccessEnabled: (Boolean) -> Unit = {},
+    onToggleProactiveNotifAlerts: (Boolean) -> Unit = {},
+    onToggleConfirmSensitiveActions: (Boolean) -> Unit = {},
+    onToggleWorkspaceBridgeEnabled: (Boolean) -> Unit = {},
+    onToggleCameraLookEnabled: (Boolean) -> Unit = {},
+    onTogglePersonalSensesEnabled: (Boolean) -> Unit = {},
+    onRequestNotificationAccessPermission: () -> Unit = {},
+    onRequestDndPolicyPermission: () -> Unit = {},
+    onRequestWriteSettingsPermission: () -> Unit = {},
+    onRequestCameraPermission: () -> Unit = {},
+    onRequestContactsPermission: () -> Unit = {},
+    onRequestCalendarPermission: () -> Unit = {},
+    onRequestLocationPermission: () -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     val editable = !snapshot.isLocked
@@ -359,6 +391,85 @@ internal fun LiveSessionSettingsPanel(
                         } else {
                             "WebSocket (TCP) mengutamakan paket utuh di jaringan lemah dan mendukung input teks terpisah pada Gemini Live 1."
                         },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
+                }
+            }
+
+            // Card 1B: Roleplay Persona & Adaptive Free-Will Harness (Adam)
+            item(key = "section_persona_harness") {
+                SettingsGroupCard(
+                    title = "PERSONA & ROLEPLAY HARNESS",
+                    icon = Icons.Filled.AccessibilityNew,
+                    accent = colors.violet,
+                    subtitle = if (snapshot.isLocked) "Ubah setelah mengakhiri sesi." else null,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LivePersonaStyle.entries.forEach { style ->
+                            val selected = snapshot.personaStyle == style
+                            StudioInteractiveSurface(
+                                onClick = { if (editable) onSelectPersonaStyle(style) },
+                                enabled = editable,
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) colors.violet.copy(alpha = 0.14f) else colors.secondary.copy(alpha = 0.42f),
+                                borderColor = if (selected) colors.violet.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.58f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("live_persona_option_${style.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = style.displayName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.foreground,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = colors.background.copy(alpha = 0.72f),
+                                            ) {
+                                                Text(
+                                                    text = style.badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 9.sp,
+                                                    color = if (selected) colors.violet else colors.mutedForeground,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = style.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.mutedForeground,
+                                        )
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = "Persona terpilih",
+                                            tint = colors.violet,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Instruksi inti harness ditulis dalam Bahasa Inggris agar agen otonom lebih presisi memantau layar & mengontrol perangkat untuk Adam, sementara suara tetap merespons sesuai bahasa Adam.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.mutedForeground,
                     )
@@ -643,6 +754,190 @@ internal fun LiveSessionSettingsPanel(
                 }
             }
 
+            // Card 3B: J.A.R.V.I.S. Sub-Agents & Personal Intelligence
+            item(key = "section_jarvis_intelligence") {
+                val totalSaved = snapshot.savedMemoriesCount + snapshot.savedRoutinesCount
+                SettingsGroupCard(
+                    title = "SUB-AGENT & KECERDASAN J.A.R.V.I.S.",
+                    icon = Icons.Filled.AutoAwesome,
+                    accent = colors.emerald,
+                    badge = "${snapshot.savedMemoriesCount} memori · ${snapshot.savedRoutinesCount} rutin",
+                ) {
+                    JarvisToggleRow(
+                        title = "Memori Jangka Panjang & Rutin",
+                        subtitle = "Simpan fakta preferensi Adam & jalankan rutin makro multi-langkah.",
+                        checked = snapshot.memoryEnabled,
+                        onCheckedChange = onToggleMemoryEnabled,
+                        switchTag = "live_memory_switch",
+                    )
+                    if (totalSaved > 0) {
+                        StudioInteractiveSurface(
+                            onClick = onClearJarvisMemories,
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.destructive.copy(alpha = 0.12f),
+                            borderColor = colors.destructive.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("live_clear_memory_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteSweep,
+                                    contentDescription = null,
+                                    tint = colors.destructive,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Hapus Memori & Rutin ($totalSaved)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.destructive,
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.35f))
+
+                    JarvisToggleRow(
+                        title = "Jembatan Proyek Adam Studio",
+                        subtitle = "Izinkan J.A.R.V.I.S. membuka proyek, membaca kode, membuat checkpoint & kirim tugas builder.",
+                        checked = snapshot.workspaceBridgeEnabled,
+                        onCheckedChange = onToggleWorkspaceBridgeEnabled,
+                        switchTag = "live_workspace_bridge_switch",
+                    )
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.35f))
+
+                    JarvisToggleRow(
+                        title = "Baca & Balas Notifikasi Masuk",
+                        subtitle = "Izinkan tool get_notifications, reply_notification & dismiss_notification.",
+                        checked = snapshot.notificationAccessEnabled,
+                        onCheckedChange = onToggleNotificationAccessEnabled,
+                        switchTag = "live_notif_access_switch",
+                    )
+
+                    JarvisToggleRow(
+                        title = "Peringatan Proaktif Notifikasi",
+                        subtitle = "Beritahu J.A.R.V.I.S. otomatis saat ada pesan baru masuk selama sesi Live aktif.",
+                        checked = snapshot.proactiveNotifAlerts && snapshot.notificationAccessEnabled,
+                        enabled = snapshot.notificationAccessEnabled,
+                        onCheckedChange = onToggleProactiveNotifAlerts,
+                        switchTag = "live_proactive_notif_switch",
+                    )
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.35f))
+
+                    JarvisToggleRow(
+                        title = "Kontak, Kalender & Lokasi Pribadi",
+                        subtitle = "Aktifkan find_contact, jadwal kalender, lokasi GPS, dan navigasi peta.",
+                        checked = snapshot.personalSensesEnabled,
+                        onCheckedChange = onTogglePersonalSensesEnabled,
+                        switchTag = "live_personal_senses_switch",
+                    )
+
+                    JarvisToggleRow(
+                        title = "Penglihatan Kamera Fisik",
+                        subtitle = "Izinkan capture_camera_look mengambil 1 foto lewat kamera atas perintah.",
+                        checked = snapshot.cameraLookEnabled,
+                        onCheckedChange = onToggleCameraLookEnabled,
+                        switchTag = "live_camera_look_switch",
+                    )
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.35f))
+
+                    JarvisToggleRow(
+                        title = "Konfirmasi Aksi Sensitif",
+                        subtitle = "Minta persetujuan sebelum membaca clipboard atau membalas notifikasi (app bank selalu terkunci).",
+                        checked = snapshot.confirmSensitiveActions,
+                        onCheckedChange = onToggleConfirmSensitiveActions,
+                        switchTag = "live_confirm_sensitive_switch",
+                    )
+                }
+            }
+
+            // Card 3C: Android Personal Senses & System Permission Readiness
+            item(key = "section_jarvis_permissions") {
+                val caps = snapshot.capabilitiesStatus
+                val readyCount = listOf(
+                    caps.notificationListenerGranted,
+                    caps.cameraGranted,
+                    caps.contactsGranted,
+                    caps.calendarGranted,
+                    caps.locationGranted,
+                    caps.dndPolicyGranted,
+                    caps.writeSettingsGranted,
+                ).count { it }
+                SettingsGroupCard(
+                    title = "IZIN PANCA INDERA ANDROID",
+                    icon = Icons.Filled.Security,
+                    accent = colors.amber,
+                    badge = "$readyCount/7 aktif",
+                ) {
+                    JarvisPermissionRow(
+                        label = "Akses Notifikasi",
+                        detail = "Baca & balas cepat notifikasi WhatsApp / Telegram",
+                        granted = caps.notificationListenerGranted,
+                        buttonText = "Aktifkan",
+                        buttonTag = "live_perm_notif_button",
+                        onRequest = onRequestNotificationAccessPermission,
+                    )
+                    JarvisPermissionRow(
+                        label = "Kamera Fisik",
+                        detail = "Ambil snapshot kamera saat diminta",
+                        granted = caps.cameraGranted,
+                        buttonText = "Izinkan",
+                        buttonTag = "live_perm_camera_button",
+                        onRequest = onRequestCameraPermission,
+                    )
+                    JarvisPermissionRow(
+                        label = "Kontak",
+                        detail = "Cari nomor telepon & email teman",
+                        granted = caps.contactsGranted,
+                        buttonText = "Izinkan",
+                        buttonTag = "live_perm_contacts_button",
+                        onRequest = onRequestContactsPermission,
+                    )
+                    JarvisPermissionRow(
+                        label = "Kalender",
+                        detail = "Cek agenda hari ini & buat pengingat",
+                        granted = caps.calendarGranted,
+                        buttonText = "Izinkan",
+                        buttonTag = "live_perm_calendar_button",
+                        onRequest = onRequestCalendarPermission,
+                    )
+                    JarvisPermissionRow(
+                        label = "Lokasi GPS",
+                        detail = "Baca koordinat & jarak lokasi saat ini",
+                        granted = caps.locationGranted,
+                        buttonText = "Izinkan",
+                        buttonTag = "live_perm_location_button",
+                        onRequest = onRequestLocationPermission,
+                    )
+                    JarvisPermissionRow(
+                        label = "Mode Dering & DND",
+                        detail = "Ubah dering/senyap & Jangan Ganggu",
+                        granted = caps.dndPolicyGranted,
+                        buttonText = "Buka Izin",
+                        buttonTag = "live_perm_dnd_button",
+                        onRequest = onRequestDndPolicyPermission,
+                    )
+                    JarvisPermissionRow(
+                        label = "Ubah Kecerahan Layar",
+                        detail = "Atur kecerahan layar lewat perintah suara",
+                        granted = caps.writeSettingsGranted,
+                        buttonText = "Buka Izin",
+                        buttonTag = "live_perm_write_settings_button",
+                        onRequest = onRequestWriteSettingsPermission,
+                    )
+                }
+            }
+
             // Card 4: Screen Stream Quality
             item(key = "section_stream_quality") {
                 SettingsGroupCard(
@@ -653,9 +948,9 @@ internal fun LiveSessionSettingsPanel(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf(1, 2, 3).forEach { fps ->
+                        listOf(1, 2, 3, 4, 5).forEach { fps ->
                             OptionChip48(
                                 label = "$fps FPS",
                                 selected = snapshot.streamFps == fps,
@@ -936,9 +1231,124 @@ private fun OptionChip48(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                maxLines = 1,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected) colors.primary else colors.foreground,
             )
         }
     }
 }
+
+@Composable
+private fun JarvisToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    switchTag: String,
+    enabled: Boolean = true,
+) {
+    val colors = LocalStudioColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (enabled) colors.foreground else colors.mutedForeground,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+            )
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(switchTag),
+        )
+    }
+}
+
+@Composable
+private fun JarvisPermissionRow(
+    label: String,
+    detail: String,
+    granted: Boolean,
+    buttonText: String,
+    buttonTag: String,
+    onRequest: () -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.foreground,
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (granted) colors.emerald.copy(alpha = 0.14f) else colors.amber.copy(alpha = 0.14f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (granted) colors.emerald.copy(alpha = 0.45f) else colors.amber.copy(alpha = 0.45f),
+                    ),
+                ) {
+                    Text(
+                        text = if (granted) "Aktif" else "Perlu Izin",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (granted) colors.emerald else colors.amber,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+            )
+        }
+        if (!granted) {
+            StudioInteractiveSurface(
+                onClick = onRequest,
+                shape = RoundedCornerShape(10.dp),
+                color = colors.primary.copy(alpha = 0.14f),
+                borderColor = colors.primary.copy(alpha = 0.48f),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag(buttonTag),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) {
+                    Text(
+                        text = buttonText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary,
+                    )
+                }
+            }
+        }
+    }
+}
+
