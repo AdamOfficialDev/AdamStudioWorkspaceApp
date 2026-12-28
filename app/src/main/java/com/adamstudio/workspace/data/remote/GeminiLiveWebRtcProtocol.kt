@@ -219,6 +219,58 @@ object GeminiLiveWebRtcProtocol {
         return currentCount - previousCount
     }
 
+    fun computeActiveConcealedDelta(
+        previousTotalConcealed: Long,
+        currentTotalConcealed: Long,
+        previousSilentConcealed: Long,
+        currentSilentConcealed: Long,
+        hasSilentField: Boolean,
+    ): Long {
+        val totalDelta = computeLongDelta(previousTotalConcealed, currentTotalConcealed)
+        if (!hasSilentField || totalDelta == 0L) return totalDelta
+        val silentDelta = computeLongDelta(previousSilentConcealed, currentSilentConcealed)
+        return (totalDelta - silentDelta).coerceAtLeast(0L)
+    }
+
+    data class VideoRtpBudget(
+        val maxBitrateBps: Int,
+        val maxFramerate: Int,
+    )
+
+    /**
+     * Caps WebRTC screen-share video bandwidth and framerate strictly below voice priority so
+     * bursty screen keyframes cannot crowd out audio RTP packets on Wi-Fi or degraded UDP links.
+     * Never switches transport mode.
+     */
+    fun computeVideoRtpBudget(
+        fps: Int,
+        maxEdgePx: Int,
+        quality: LiveNetworkQuality = LiveNetworkQuality.GOOD,
+    ): VideoRtpBudget {
+        val clampedFps = fps.coerceIn(1, 3)
+        val baseBps = when {
+            maxEdgePx <= 512 -> 240_000 + (clampedFps - 1) * 70_000
+            maxEdgePx <= 768 -> 340_000 + (clampedFps - 1) * 100_000
+            else -> 460_000 + (clampedFps - 1) * 130_000
+        }
+        return when (quality) {
+            LiveNetworkQuality.POOR -> VideoRtpBudget(
+                maxBitrateBps = (baseBps * 0.45).toInt().coerceAtLeast(140_000),
+                maxFramerate = 1,
+            )
+            LiveNetworkQuality.DEGRADED -> VideoRtpBudget(
+                maxBitrateBps = (baseBps * 0.70).toInt().coerceAtLeast(180_000),
+                maxFramerate = clampedFps.coerceAtMost(2),
+            )
+            LiveNetworkQuality.UNKNOWN,
+            LiveNetworkQuality.GOOD,
+            -> VideoRtpBudget(
+                maxBitrateBps = baseBps,
+                maxFramerate = clampedFps,
+            )
+        }
+    }
+
     fun classifyNetworkQuality(
         packetsLostDelta: Int,
         packetsRecvDelta: Int,
@@ -252,7 +304,7 @@ object GeminiLiveWebRtcProtocol {
     }
 
     /**
-     * Tunes ONLY the `m=audio` section of an SDP offer/answer to prevent clipped opening syllables:
+     * Tunes ONLY the `m=audio` section of an SDP offer to prevent clipped opening syllables:
      * - Disables Opus DTX (`usedtx=0`), enables in-band FEC (`useinbandfec=1`), sets `minptime=10`.
      * - Negotiates the WebRTC `playout-delay` RTP header extension with a safe jitter floor
      *   (default 180ms–600ms) so initial talkspurt packets aren't discarded/accelerated by NetEq.
@@ -330,6 +382,59 @@ object GeminiLiveWebRtcProtocol {
         }
 
         val resultLines = ArrayList<String>(lines.size + 4)
+        resultLines.addAll(lines.subList(0, audioStart))
+        resultLines.addAll(audioLines)
+        resultLines.addAll(lines.subList(audioEndExclusive, lines.size))
+        return resultLines.joinToString(separator = "\r\n", postfix = "\r\n")
+    }
+
+    /**
+     * Tunes the server's SDP answer strictly inside `m=audio` (`a=fmtp` for Opus) without injecting
+     * non-standard SDP lines or modifying `extmap`, ensuring Android's local Opus encoder disables
+     * DTX (`usedtx=0`) and enables FEC (`useinbandfec=1`) even if the server omits them.
+     */
+    fun tuneRemoteAudioAnswerSdp(
+        rawSdp: String,
+        antiClipEnabled: Boolean = true,
+    ): String {
+        val normalized = normalizeSdp(rawSdp)
+        if (!normalized.startsWith("v=0") || !antiClipEnabled) return normalized
+
+        val lines = normalized.trimEnd('\r', '\n').split("\r\n").toMutableList()
+        val audioStart = lines.indexOfFirst { it.startsWith("m=audio ") }
+        if (audioStart < 0) return normalized
+        val audioEndExclusive = ((audioStart + 1) until lines.size)
+            .firstOrNull { lines[it].startsWith("m=") }
+            ?: lines.size
+
+        val audioLines = lines.subList(audioStart, audioEndExclusive).toMutableList()
+        val opusRtpmapRegex = Regex("^a=rtpmap:(\\d+)\\s+opus/\\d+", RegexOption.IGNORE_CASE)
+        val opusPayloadTypes = audioLines.mapNotNull { line ->
+            opusRtpmapRegex.find(line)?.groupValues?.getOrNull(1)
+        }.distinct()
+        if (opusPayloadTypes.isEmpty()) return normalized
+
+        val desiredOpusParams = linkedMapOf(
+            "minptime" to "10",
+            "usedtx" to "0",
+            "useinbandfec" to "1",
+        )
+        for (pt in opusPayloadTypes) {
+            val fmtpPrefix = "a=fmtp:$pt "
+            val fmtpIdx = audioLines.indexOfFirst { it.startsWith(fmtpPrefix) }
+            if (fmtpIdx >= 0) {
+                val existingParamsRaw = audioLines[fmtpIdx].removePrefix(fmtpPrefix).trim()
+                val merged = mergeSdpFmtpParams(existingParamsRaw, desiredOpusParams)
+                audioLines[fmtpIdx] = "$fmtpPrefix$merged"
+            } else {
+                val rtpmapIdx = audioLines.indexOfFirst { it.startsWith("a=rtpmap:$pt ") }
+                val insertAt = if (rtpmapIdx >= 0) rtpmapIdx + 1 else audioLines.size
+                val merged = desiredOpusParams.entries.joinToString(";") { "${it.key}=${it.value}" }
+                audioLines.add(insertAt, "$fmtpPrefix$merged")
+            }
+        }
+
+        val resultLines = ArrayList<String>(lines.size + opusPayloadTypes.size)
         resultLines.addAll(lines.subList(0, audioStart))
         resultLines.addAll(audioLines)
         resultLines.addAll(lines.subList(audioEndExclusive, lines.size))

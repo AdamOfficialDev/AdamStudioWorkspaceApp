@@ -785,10 +785,12 @@ class LiveSessionUiRobolectricTest {
         composeRule.onNodeWithTag("live_config_toggle_button").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("WebRTC terhubung lewat endpoint Interactions API real-time. Untuk input teks terpisah, gunakan WebSocket.")
+        composeRule.onNodeWithText("WebRTC (UDP) memberi latensi paling responsif dan tetap terkunci sesuai pilihanmu (tanpa pindah otomatis). Gunakan WebSocket (TCP) jika firewall memblokir UDP atau butuh input teks terpisah.")
             .assertIsDisplayed()
 
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_fps_option_3"))
+        composeRule.onNodeWithText("FPS & Resolusi mengatur ketajaman dan beban bandwidth berbagi layar (untuk sinyal lemah, pilih 1 FPS · 512px agar suara tetap mulus). Kualitas JPEG berlaku pada WebSocket.")
+            .assertIsDisplayed()
         composeRule.onNodeWithTag("live_fps_option_3").performClick()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_quality_option_80"))
         composeRule.onNodeWithTag("live_quality_option_80").performClick()
@@ -836,8 +838,12 @@ class LiveSessionUiRobolectricTest {
         composeRule.onNodeWithTag("live_config_toggle_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_anticlip_switch"))
+        composeRule.onNodeWithText("Kunci Opus nonstop (tanpa DTX), aktifkan FEC pemulih paket hilang, QoS audio prioritas tinggi, & tahan burst video agar awal kata WebRTC mulus.")
+            .assertIsDisplayed()
         composeRule.onNodeWithTag("live_webrtc_anticlip_switch").performClick()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_audio_mode_media"))
+        composeRule.onNodeWithText("Komunikasi cocok untuk speaker HP tanpa headset karena memakai Echo Canceller penuh. Jika awal kata terasa kepotong gate HP, coba Media Anti-Gate.")
+            .assertIsDisplayed()
         composeRule.onNodeWithTag("live_webrtc_audio_mode_media").performClick()
         composeRule.waitForIdle()
 

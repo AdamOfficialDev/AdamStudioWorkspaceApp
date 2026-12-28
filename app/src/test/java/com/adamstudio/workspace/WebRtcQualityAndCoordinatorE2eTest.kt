@@ -205,6 +205,287 @@ class WebRtcQualityAndCoordinatorE2eTest {
 
         assertFalse(GeminiLiveWebRtcProtocol.shouldThrottleVideoForSpeechOnset(1000L, 1010L, windowMs = 0L))
         assertFalse(GeminiLiveWebRtcProtocol.shouldThrottleVideoForSpeechOnset(1000L, 1010L, windowMs = -10L))
+
+        // computeActiveConcealedDelta: ignores silence padding when silentConcealedSamples is reported
+        assertEquals(
+            0L,
+            GeminiLiveWebRtcProtocol.computeActiveConcealedDelta(
+                previousTotalConcealed = 1_000L,
+                currentTotalConcealed = 17_800L,
+                previousSilentConcealed = 1_000L,
+                currentSilentConcealed = 17_800L,
+                hasSilentField = true,
+            ),
+        )
+        assertEquals(
+            4_500L,
+            GeminiLiveWebRtcProtocol.computeActiveConcealedDelta(
+                previousTotalConcealed = 1_000L,
+                currentTotalConcealed = 7_500L,
+                previousSilentConcealed = 500L,
+                currentSilentConcealed = 2_500L,
+                hasSilentField = true,
+            ),
+        )
+        assertEquals(
+            16_800L,
+            GeminiLiveWebRtcProtocol.computeActiveConcealedDelta(
+                previousTotalConcealed = 1_000L,
+                currentTotalConcealed = 17_800L,
+                previousSilentConcealed = 0L,
+                currentSilentConcealed = 0L,
+                hasSilentField = false,
+            ),
+        )
+        assertEquals(
+            0L,
+            GeminiLiveWebRtcProtocol.computeActiveConcealedDelta(
+                previousTotalConcealed = 5_000L,
+                currentTotalConcealed = 2_000L,
+                previousSilentConcealed = 2_000L,
+                currentSilentConcealed = 1_000L,
+                hasSilentField = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `tuneRemoteAudioAnswerSdp enforces Opus DTX off and FEC on without touching extmap or video`() {
+        val answerSdp = listOf(
+            "v=0",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111 112",
+            "a=rtpmap:111 opus/48000/2",
+            "a=fmtp:111 maxplaybackrate=48000;usedtx=1;stereo=0",
+            "a=rtpmap:112 OPUS/48000/1",
+            "m=video 9 UDP/TLS/RTP/SAVPF 96",
+            "a=rtpmap:96 VP8/90000",
+        ).joinToString("\n")
+
+        val tuned = GeminiLiveWebRtcProtocol.tuneRemoteAudioAnswerSdp(answerSdp, antiClipEnabled = true)
+        assertTrue(tuned.contains("a=fmtp:111 maxplaybackrate=48000;usedtx=0;stereo=0;minptime=10;useinbandfec=1\r\n"))
+        assertTrue(tuned.contains("a=fmtp:112 minptime=10;usedtx=0;useinbandfec=1\r\n"))
+        assertFalse(tuned.contains("a=playout-delay:"))
+        assertFalse(tuned.contains("a=extmap:"))
+        assertTrue(tuned.contains("m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000\r\n"))
+
+        // Idempotent on second pass
+        assertEquals(tuned, GeminiLiveWebRtcProtocol.tuneRemoteAudioAnswerSdp(tuned, antiClipEnabled = true))
+
+        // antiClipEnabled = false returns normalized SDP without modifying usedtx=1
+        val untuned = GeminiLiveWebRtcProtocol.tuneRemoteAudioAnswerSdp(answerSdp, antiClipEnabled = false)
+        assertTrue(untuned.contains("usedtx=1"))
+        assertFalse(untuned.contains("a=fmtp:112"))
+    }
+
+    @Test
+    fun `computeVideoRtpBudget scales caps across resolution fps and network quality`() {
+        val good512 = GeminiLiveWebRtcProtocol.computeVideoRtpBudget(fps = 1, maxEdgePx = 512, quality = LiveNetworkQuality.GOOD)
+        assertEquals(240_000, good512.maxBitrateBps)
+        assertEquals(1, good512.maxFramerate)
+
+        val good1024 = GeminiLiveWebRtcProtocol.computeVideoRtpBudget(fps = 3, maxEdgePx = 1024, quality = LiveNetworkQuality.GOOD)
+        assertEquals(720_000, good1024.maxBitrateBps)
+        assertEquals(3, good1024.maxFramerate)
+
+        val degraded768 = GeminiLiveWebRtcProtocol.computeVideoRtpBudget(fps = 3, maxEdgePx = 768, quality = LiveNetworkQuality.DEGRADED)
+        assertEquals((540_000 * 0.70).toInt(), degraded768.maxBitrateBps)
+        assertEquals(2, degraded768.maxFramerate)
+
+        val poor512 = GeminiLiveWebRtcProtocol.computeVideoRtpBudget(fps = 3, maxEdgePx = 512, quality = LiveNetworkQuality.POOR)
+        assertEquals((380_000 * 0.45).toInt(), poor512.maxBitrateBps)
+        assertEquals(1, poor512.maxFramerate)
+
+        val poorFloor = GeminiLiveWebRtcProtocol.computeVideoRtpBudget(fps = 1, maxEdgePx = 512, quality = LiveNetworkQuality.POOR)
+        assertEquals(140_000, poorFloor.maxBitrateBps)
+        assertEquals(1, poorFloor.maxFramerate)
+    }
+
+    @Test
+    fun `GeminiLiveWebRtcClient ignores silentConcealedSamples pauses detects active loss and throttles on speech onset events`() {
+        val client = GeminiLiveWebRtcClient(
+            context = null,
+            signalingClient = GeminiLiveWebRtcSignalingClient(OkHttpClient()),
+        )
+        val qualities = mutableListOf<LiveWebRtcQualityStats>()
+        val transcripts = mutableListOf<String>()
+        val callbacks = object : GeminiLiveCallbacks {
+            override fun onSocketOpened() {}
+            override fun onSetupComplete() {}
+            override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {}
+            override fun onTextPart(text: String) {}
+            override fun onInputTranscription(text: String, finished: Boolean) {}
+            override fun onOutputTranscription(text: String, finished: Boolean) {
+                transcripts.add(text)
+            }
+            override fun onInterrupted() {}
+            override fun onTurnComplete() {}
+            override fun onGoAway(timeLeft: String?) {}
+            override fun onClosed(code: Int, reason: String) {}
+            override fun onFailure(message: String, statusCode: Int?) {}
+            override fun onWebRtcQuality(stats: LiveWebRtcQualityStats) {
+                qualities.add(stats)
+            }
+        }
+
+        fun makeStats(
+            ts: Long,
+            recv: Long,
+            lost: Long,
+            concealed: Long,
+            silentConcealed: Long,
+        ): RTCStatsReport = RTCStatsReport(
+            ts,
+            mapOf(
+                "in_audio" to RTCStats(
+                    ts,
+                    "inbound-rtp",
+                    "in_audio",
+                    mapOf(
+                        "kind" to "audio",
+                        "packetsReceived" to BigInteger.valueOf(recv),
+                        "packetsLost" to BigInteger.valueOf(lost),
+                        "jitter" to 0.008,
+                        "jitterBufferDelay" to 1.0,
+                        "jitterBufferEmittedCount" to BigInteger.valueOf(10L),
+                        "concealedSamples" to BigInteger.valueOf(concealed),
+                        "silentConcealedSamples" to BigInteger.valueOf(silentConcealed),
+                    ),
+                ),
+            ),
+        )
+
+        // 1. Healthy baseline
+        client.handleStatsReport(makeStats(1, recv = 40, lost = 0, concealed = 0, silentConcealed = 0), callbacks)
+        assertEquals(1, qualities.size)
+        assertEquals(LiveNetworkQuality.GOOD, qualities.last().quality)
+
+        // 2. Inter-turn pause adds 16,800 silent concealed samples -> activeConcealedDelta == 0 -> stays GOOD, no warning emitted
+        client.handleStatsReport(makeStats(2, recv = 55, lost = 0, concealed = 16_800, silentConcealed = 16_800), callbacks)
+        assertEquals(1, qualities.size)
+        assertEquals(LiveNetworkQuality.GOOD, qualities.last().quality)
+
+        // 3. Active non-silent concealment (+11,000 non-silent) triggers POOR
+        client.handleStatsReport(makeStats(3, recv = 75, lost = 0, concealed = 28_800, silentConcealed = 17_800), callbacks)
+        assertEquals(2, qualities.size)
+        assertEquals(LiveNetworkQuality.POOR, qualities.last().quality)
+
+        // 4. Recovery back to GOOD
+        client.handleStatsReport(makeStats(4, recv = 140, lost = 0, concealed = 28_800, silentConcealed = 17_800), callbacks)
+        assertEquals(LiveNetworkQuality.GOOD, qualities.last().quality)
+
+        // 5. Disconnect resets silentConcealedSamples baseline cleanly
+        client.disconnect()
+        client.handleStatsReport(makeStats(5, recv = 20, lost = 0, concealed = 4_800, silentConcealed = 4_800), callbacks)
+        assertEquals(LiveNetworkQuality.GOOD, qualities.last().quality)
+
+        // 6. Server OutputTranscription / AudioChunk marks immediate speech onset when not already speaking
+        val speechOnsetField = GeminiLiveWebRtcClient::class.java.getDeclaredField("lastSpeechOnsetMs").apply { isAccessible = true }
+        val antiClipField = GeminiLiveWebRtcClient::class.java.getDeclaredField("activeAntiClipEnabled").apply { isAccessible = true }
+        val shouldThrottleMethod = GeminiLiveWebRtcClient::class.java.getDeclaredMethod("shouldThrottleVideoNow").apply { isAccessible = true }
+
+        antiClipField.setBoolean(client, true)
+        speechOnsetField.setLong(client, 0L)
+        client.handleServerEventJson("""{"event_type":"output.transcript.delta","text":"Halo"}""", callbacks)
+        assertEquals(listOf("Halo"), transcripts)
+        assertTrue(speechOnsetField.getLong(client) > 0L)
+        assertTrue(shouldThrottleMethod.invoke(client) as Boolean)
+
+        speechOnsetField.setLong(client, 0L)
+        client.handleServerEventJson("""{"event_type":"output.audio.append","data":"AQID","mime_type":"audio/pcm;rate=24000"}""", callbacks)
+        assertTrue(speechOnsetField.getLong(client) > 0L)
+        assertTrue(shouldThrottleMethod.invoke(client) as Boolean)
+
+        // 7. Interrupted clears speech-onset throttle immediately for responsive barge-in, then re-arms next turn
+        val modelSpeakingField = GeminiLiveWebRtcClient::class.java.getDeclaredField("lastModelSpeaking").apply { isAccessible = true }
+        modelSpeakingField.setBoolean(client, true)
+        client.handleServerEventJson("""{"event_type":"output.interrupted"}""", callbacks)
+        assertEquals(0L, speechOnsetField.getLong(client))
+        assertFalse(modelSpeakingField.getBoolean(client))
+        assertFalse(shouldThrottleMethod.invoke(client) as Boolean)
+
+        client.handleServerEventJson("""{"event_type":"output.audio.append","data":"AQID","mime_type":"audio/pcm;rate=24000"}""", callbacks)
+        assertTrue(speechOnsetField.getLong(client) > 0L)
+    }
+
+    @Test
+    fun `GeminiLiveWebRtcSignalingClient end-to-end Offer and tuned Answer SDP flow preserves Opus anti-clip and redacts tokens`() = runTest {
+        val capturedUrls = mutableListOf<String>()
+        val capturedOfferBodies = mutableListOf<String>()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                capturedUrls.add(url)
+                val bodyText = req.body?.let { body ->
+                    okio.Buffer().also { body.writeTo(it) }.readUtf8()
+                }.orEmpty()
+                val (code, jsonResp) = when {
+                    url.endsWith("/v1beta/interactions") -> 200 to """{"id":"int_123"}"""
+                    url.endsWith("/v1beta/interactions/int_123/auth_tokens") -> 200 to """{"auth_token":"tok_secret_999"}"""
+                    url.contains("/v1beta/interactions/int_123:webrtc") -> {
+                        capturedOfferBodies.add(bodyText)
+                        val answer = listOf(
+                            "v=0",
+                            "o=- 2 2 IN IP4 127.0.0.1",
+                            "s=-",
+                            "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+                            "a=rtpmap:111 opus/48000/2",
+                            "a=fmtp:111 usedtx=1;stereo=0",
+                        ).joinToString("\n")
+                        200 to JSONObject().put("answer_sdp", answer).toString()
+                    }
+                    else -> 404 to """{"error":{"message":"not found"}}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.Companion.run { jsonResp.toResponseBody(null) })
+                    .build()
+            }
+            .build()
+
+        val signaling = GeminiLiveWebRtcSignalingClient(fakeClient)
+        val cfg = LiveSessionConfig(modelId = "gemini-live-1", voiceName = "Aoede")
+        val interactionId = signaling.createInteraction("https://generativelanguage.googleapis.com", "AIzaFakeKey123", cfg).getOrThrow()
+        assertEquals("int_123", interactionId)
+
+        val token = signaling.mintAuthToken("https://generativelanguage.googleapis.com", "AIzaFakeKey123", interactionId).getOrThrow()
+        assertEquals("tok_secret_999", token)
+
+        val rawOffer = listOf(
+            "v=0",
+            "o=- 1 1 IN IP4 127.0.0.1",
+            "s=-",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+            "a=rtpmap:111 opus/48000/2",
+            "a=fmtp:111 minptime=20;usedtx=1",
+        ).joinToString("\n")
+        val tunedOffer = GeminiLiveWebRtcProtocol.tuneAudioSdp(rawOffer, antiClipEnabled = true)
+        val answerRaw = signaling.exchangeSdpOffer(
+            geminiBaseUrl = "https://generativelanguage.googleapis.com",
+            apiKey = "AIzaFakeKey123",
+            interactionId = interactionId,
+            authToken = token,
+            offerSdp = tunedOffer,
+        ).getOrThrow()
+        val tunedAnswer = GeminiLiveWebRtcProtocol.tuneRemoteAudioAnswerSdp(answerRaw, antiClipEnabled = true)
+
+        assertTrue(capturedUrls.any { it.contains("auth_token=tok_secret_999") })
+        assertTrue(capturedOfferBodies.single().contains("usedtx=0"))
+        assertTrue(capturedOfferBodies.single().contains("useinbandfec=1"))
+        assertTrue(tunedAnswer.contains("usedtx=0"))
+        assertTrue(tunedAnswer.contains("useinbandfec=1"))
+        assertFalse(tunedAnswer.contains("a=playout-delay:"))
+
+        val redacted = GeminiLiveWebRtcProtocol.redactSecrets(
+            "Failed url https://example.com?auth_token=tok_secret_999&key=AIzaFakeKey123",
+            apiKey = "AIzaFakeKey123",
+            authToken = "tok_secret_999",
+        )
+        assertFalse(redacted.contains("tok_secret_999"))
+        assertFalse(redacted.contains("AIzaFakeKey123"))
     }
 
     @Test
@@ -399,20 +680,25 @@ class WebRtcQualityAndCoordinatorE2eTest {
             assertEquals(LiveWebRtcAudioMode.MEDIA_ANTI_GATE, coordinator.uiState.value.webRtcAudioMode)
             assertFalse(coordinator.uiState.value.webRtcAntiClipEnabled)
 
-            // 4. WebRTC quality callback updates uiState; overlay throttling skips identical snapshots
-            webRtcTransport.lastCallbacks?.onWebRtcQuality(
-                LiveWebRtcQualityStats(
-                    packetsLost = 12,
-                    jitterMs = 88,
-                    jitterBufferDelayMs = 210,
-                    concealedSamples = 5000L,
-                    acceleratedSamples = 1200L,
-                    quality = LiveNetworkQuality.POOR,
-                ),
-            )
+            // 4. WebRTC quality callback updates uiState without auto-switching; overlay throttling skips identical snapshots
+            repeat(3) { idx ->
+                webRtcTransport.lastCallbacks?.onWebRtcQuality(
+                    LiveWebRtcQualityStats(
+                        packetsLost = 12 + idx,
+                        jitterMs = 88,
+                        jitterBufferDelayMs = 210,
+                        concealedSamples = 5000L,
+                        acceleratedSamples = 1200L,
+                        quality = LiveNetworkQuality.POOR,
+                    ),
+                )
+            }
             runCurrent()
             assertEquals(LiveNetworkQuality.POOR, coordinator.uiState.value.webRtcQuality)
-            assertEquals(12, coordinator.uiState.value.webRtcPacketsLost)
+            assertEquals(14, coordinator.uiState.value.webRtcPacketsLost)
+            assertEquals(LiveTransportMode.WEBRTC, coordinator.uiState.value.activeTransportMode)
+            assertEquals(LiveTransportMode.WEBRTC, host.settings.value.liveTransportMode)
+            assertFalse(webRtcTransport.disconnected)
             val beforeNoiseUpdates = overlayUpdates
             // Repeated audio chunk telemetry does not change LiveOverlaySnapshot -> no IPC spam
             webRtcTransport.lastCallbacks?.onTelemetry(micSentDelta = 3, speakerReceivedDelta = 0, isModelSpeaking = false)

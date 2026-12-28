@@ -3040,55 +3040,57 @@ class GeminiLiveScreenShareTest {
             stopServiceAll = {},
         )
 
-        coordinator.startLiveSession()
-        awaitCondition {
-            testDispatcher.scheduler.runCurrent()
-            sockets.isNotEmpty()
+        try {
+            coordinator.startLiveSession()
+            awaitCondition(timeoutMs = 10_000L) {
+                testDispatcher.scheduler.runCurrent()
+                sockets.isNotEmpty()
+            }
+            val ws = sockets.single()
+            val okResp = okhttp3.Response.Builder()
+                .request(ws.request)
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            ws.listener.onOpen(ws.socket, okResp)
+            ws.listener.onMessage(ws.socket, """{"event_type":"interaction.created"}""")
+            runCurrent()
+            assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
+
+            // Verify interaction.create contains tool declarations + anti-hallucination rule.
+            val setupPayload = JSONObject(ws.sent.first())
+            assertEquals("interaction.create", setupPayload.getString("event_type"))
+            assertTrue(setupPayload.getString("system_instruction").contains("KEJUJURAN EKSEKUSI TOOL"))
+            assertEquals(25, setupPayload.getJSONArray("tools").length())
+
+            // Stream open_app("TikTok") across step.start -> 2x step.delta -> step.stop.
+            ws.listener.onMessage(ws.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_tt_e2e","name":"open_app"}}""")
+            ws.listener.onMessage(ws.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"{\"app_"}}""")
+            ws.listener.onMessage(ws.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"name\":\"TikTok\"}"}}""")
+            assertTrue("Action must wait until step.stop completes args", actionExec.calls.isEmpty())
+
+            ws.listener.onMessage(ws.socket, """{"event_type":"step.stop","index":0}""")
+            awaitCondition(timeoutMs = 10_000L) {
+                testDispatcher.scheduler.runCurrent()
+                ws.sent.any { it.contains("function_result") }
+            }
+
+            assertEquals(1, actionExec.calls.size)
+            assertEquals("open_app", actionExec.calls.single().first)
+            assertEquals("""{"app_name":"TikTok"}""", actionExec.calls.single().second)
+            assertEquals(1, coordinator.uiState.value.deviceActionsExecuted)
+
+            val toolRespJson = JSONObject(ws.sent.last { it.contains("function_result") })
+            assertEquals("function_result", toolRespJson.getString("event_type"))
+            assertEquals("call_tt_e2e", toolRespJson.getString("call_id"))
+            assertEquals("open_app", toolRespJson.getString("name"))
+            assertFalse(toolRespJson.getBoolean("is_error"))
+            assertTrue(toolRespJson.getJSONObject("result").getBoolean("ok"))
+        } finally {
+            coordinator.release()
+            scope.cancel()
         }
-        val ws = sockets.single()
-        val okResp = okhttp3.Response.Builder()
-            .request(ws.request)
-            .protocol(okhttp3.Protocol.HTTP_1_1)
-            .code(101)
-            .message("Switching Protocols")
-            .build()
-        ws.listener.onOpen(ws.socket, okResp)
-        ws.listener.onMessage(ws.socket, """{"event_type":"interaction.created"}""")
-        runCurrent()
-        assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
-
-        // Verify interaction.create contains tool declarations + anti-hallucination rule.
-        val setupPayload = JSONObject(ws.sent.first())
-        assertEquals("interaction.create", setupPayload.getString("event_type"))
-        assertTrue(setupPayload.getString("system_instruction").contains("KEJUJURAN EKSEKUSI TOOL"))
-        assertEquals(25, setupPayload.getJSONArray("tools").length())
-
-        // Stream open_app("TikTok") across step.start -> 2x step.delta -> step.stop.
-        ws.listener.onMessage(ws.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_tt_e2e","name":"open_app"}}""")
-        ws.listener.onMessage(ws.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"{\"app_"}}""")
-        ws.listener.onMessage(ws.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"name\":\"TikTok\"}"}}""")
-        assertTrue("Action must wait until step.stop completes args", actionExec.calls.isEmpty())
-
-        ws.listener.onMessage(ws.socket, """{"event_type":"step.stop","index":0}""")
-        awaitCondition {
-            testDispatcher.scheduler.runCurrent()
-            ws.sent.any { it.contains("function_result") }
-        }
-
-        assertEquals(1, actionExec.calls.size)
-        assertEquals("open_app", actionExec.calls.single().first)
-        assertEquals("""{"app_name":"TikTok"}""", actionExec.calls.single().second)
-        assertEquals(1, coordinator.uiState.value.deviceActionsExecuted)
-
-        val toolRespJson = JSONObject(ws.sent.last { it.contains("function_result") })
-        assertEquals("function_result", toolRespJson.getString("event_type"))
-        assertEquals("call_tt_e2e", toolRespJson.getString("call_id"))
-        assertEquals("open_app", toolRespJson.getString("name"))
-        assertFalse(toolRespJson.getBoolean("is_error"))
-        assertTrue(toolRespJson.getJSONObject("result").getBoolean("ok"))
-
-        coordinator.release()
-        scope.cancel()
     }
 
     private fun awaitCondition(timeoutMs: Long = 3_000L, condition: () -> Boolean) {

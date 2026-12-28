@@ -353,15 +353,15 @@ internal fun LiveSessionSettingsPanel(
                         }
                     }
 
-                    if (snapshot.activeTransportMode == LiveTransportMode.WEBRTC &&
-                        snapshot.activeModelId.equals(LiveModelCatalog.DEFAULT_LIVE_MODEL_ID, ignoreCase = true)
-                    ) {
-                        Text(
-                            text = "WebRTC terhubung lewat endpoint Interactions API real-time. Untuk input teks terpisah, gunakan WebSocket.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedForeground,
-                        )
-                    }
+                    Text(
+                        text = if (snapshot.activeTransportMode == LiveTransportMode.WEBRTC) {
+                            "WebRTC (UDP) memberi latensi paling responsif dan tetap terkunci sesuai pilihanmu (tanpa pindah otomatis). Gunakan WebSocket (TCP) jika firewall memblokir UDP atau butuh input teks terpisah."
+                        } else {
+                            "WebSocket (TCP) mengutamakan paket utuh di jaringan lemah dan mendukung input teks terpisah pada Gemini Live 1."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
                 }
             }
 
@@ -437,7 +437,7 @@ internal fun LiveSessionSettingsPanel(
                                 )
                             }
                             Text(
-                                text = "Nonaktifkan DTX Opus, aktifkan FEC & playout delay 180–600ms untuk mencegah awal kata WebRTC terpotong.",
+                                text = "Kunci Opus nonstop (tanpa DTX), aktifkan FEC pemulih paket hilang, QoS audio prioritas tinggi, & tahan burst video agar awal kata WebRTC mulus.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.mutedForeground,
                             )
@@ -462,7 +462,7 @@ internal fun LiveSessionSettingsPanel(
                     ) {
                         WebRtcAudioModeChip(
                             title = "Komunikasi",
-                            subtitle = "AEC bawaan (default)",
+                            subtitle = "AEC speaker penuh",
                             selected = snapshot.webRtcAudioMode == LiveWebRtcAudioMode.COMMUNICATION,
                             enabled = editable,
                             onClick = { onSelectWebRtcAudioMode(LiveWebRtcAudioMode.COMMUNICATION) },
@@ -481,13 +481,19 @@ internal fun LiveSessionSettingsPanel(
                                 .testTag("live_webrtc_audio_mode_media"),
                         )
                     }
-                    if (snapshot.webRtcAudioMode == LiveWebRtcAudioMode.MEDIA_ANTI_GATE) {
-                        Text(
-                            text = "Mode Media menggunakan USAGE_MEDIA agar speaker HyperOS/MIUI tidak tidur saat jeda — disarankan memakai headset bila gema terdengar.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.amber,
-                        )
-                    }
+                    Text(
+                        text = if (snapshot.webRtcAudioMode == LiveWebRtcAudioMode.MEDIA_ANTI_GATE) {
+                            "Media Anti-Gate memakai jalur USAGE_MEDIA agar speaker tidak 'tidur' saat jeda — paling jernih dengan headset/TWS agar gema tidak masuk ke mic."
+                        } else {
+                            "Komunikasi cocok untuk speaker HP tanpa headset karena memakai Echo Canceller penuh. Jika awal kata terasa kepotong gate HP, coba Media Anti-Gate."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (snapshot.webRtcAudioMode == LiveWebRtcAudioMode.MEDIA_ANTI_GATE) {
+                            colors.amber
+                        } else {
+                            colors.mutedForeground
+                        },
+                    )
                 }
             }
 
@@ -693,6 +699,11 @@ internal fun LiveSessionSettingsPanel(
                             )
                         }
                     }
+                    Text(
+                        text = "FPS & Resolusi mengatur ketajaman dan beban bandwidth berbagi layar (untuk sinyal lemah, pilih 1 FPS · 512px agar suara tetap mulus). Kualitas JPEG berlaku pada WebSocket.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
                 }
             }
 

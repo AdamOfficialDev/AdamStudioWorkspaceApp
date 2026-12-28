@@ -99,11 +99,11 @@ object LiveToolRegistry {
             name = "type_text",
             kind = LiveToolKind.UI_MUTATION,
             settleDelayMs = 280L,
-            description = "Mengetik teks ke kolom input aktif atau target_index dari observe_screen. Otomatis fallback ke clipboard paste jika setText ditolak.",
+            description = "Mengetik teks ke kolom input aktif atau target_index dari observe_screen. Untuk pencarian baru atau mengganti isi lama, selalu set clear_existing=true agar placeholder/teks lama tidak ikut terbawa. Otomatis fallback ke clipboard paste jika setText ditolak.",
             params = listOf(
                 LiveToolParamSpec("text", "STRING", "Teks yang ingin diketik.", required = true),
                 LiveToolParamSpec("target_index", "INTEGER", "Opsional: index kolom input dari observe_screen."),
-                LiveToolParamSpec("clear_existing", "BOOLEAN", "Hapus isi lama terlebih dahulu."),
+                LiveToolParamSpec("clear_existing", "BOOLEAN", "Hapus isi lama terlebih dahulu (disarankan true untuk kolom pencarian/input baru)."),
                 LiveToolParamSpec("press_enter", "BOOLEAN", "Tekan Enter/Search setelah mengetik."),
             ),
         ),

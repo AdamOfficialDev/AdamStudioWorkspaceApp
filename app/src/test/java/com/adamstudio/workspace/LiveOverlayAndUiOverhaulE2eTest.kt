@@ -292,7 +292,7 @@ class LiveOverlayAndUiOverhaulE2eTest {
         composeRule.onNodeWithText("Pengaturan Live").assertIsDisplayed()
         composeRule.onNodeWithText("Terkunci").assertIsNotDisplayed()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_webrtc_audio_mode_media"))
-        composeRule.onNodeWithText("Mode Media menggunakan USAGE_MEDIA agar speaker HyperOS/MIUI tidak tidur saat jeda — disarankan memakai headset bila gema terdengar.")
+        composeRule.onNodeWithText("Media Anti-Gate memakai jalur USAGE_MEDIA agar speaker tidak 'tidur' saat jeda — paling jernih dengan headset/TWS agar gema tidak masuk ke mic.")
             .assertIsDisplayed()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_system_instruction_reset_button"))
         composeRule.onNodeWithText("Tajam").assertIsDisplayed()

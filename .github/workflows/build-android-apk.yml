@@ -25,13 +25,6 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17 (Toolchain)
-        id: setup_jdk17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -92,9 +85,7 @@ jobs:
           fi
 
       - name: Build Signed Release APK
-        env:
-          JAVA_HOME_17: ${{ steps.setup_jdk17.outputs.path }}
-        run: gradle assembleRelease --no-daemon --no-build-cache --no-configuration-cache -Dorg.gradle.java.installations.auto-download=false -Dorg.gradle.java.installations.paths="$JAVA_HOME_17"
+        run: gradle assembleRelease --no-daemon --no-build-cache --no-configuration-cache
 
       - name: Verify & Stage Release APK
         run: |

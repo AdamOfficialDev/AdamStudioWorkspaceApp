@@ -150,24 +150,32 @@ object LiveElementMatcher {
         liveText: String,
         liveDesc: String,
         liveViewId: String,
+        liveHint: String = "",
     ): Boolean {
         val snapText = snapshot.text.trim()
         val snapDesc = snapshot.desc.trim()
+        val snapHint = snapshot.hint.trim()
         val curText = liveText.trim()
         val curDesc = liveDesc.trim()
+        val curHint = liveHint.trim()
 
         val normSnapText = normalizeDynamicText(snapText)
         val normCurText = normalizeDynamicText(curText)
         val normSnapDesc = normalizeDynamicText(snapDesc)
         val normCurDesc = normalizeDynamicText(curDesc)
+        val normSnapHint = normalizeDynamicText(snapHint)
+        val normCurHint = normalizeDynamicText(curHint)
 
         val exactTextMatch = snapText.isNotEmpty() && curText.equals(snapText, ignoreCase = true)
         val exactDescMatch = snapDesc.isNotEmpty() && curDesc.equals(snapDesc, ignoreCase = true)
+        val exactHintMatch = snapHint.isNotEmpty() && curHint.equals(snapHint, ignoreCase = true)
         val dynamicTextMatch = normSnapText.length >= 3 && normSnapText == normCurText
         val dynamicDescMatch = normSnapDesc.length >= 3 && normSnapDesc == normCurDesc
+        val dynamicHintMatch = normSnapHint.length >= 3 && normSnapHint == normCurHint
         val phraseDescMatch = normSnapDesc.length >= 4 && containsWholePhrase(normCurDesc, normSnapDesc)
         val phraseTextMatch = normSnapText.length >= 4 && containsWholePhrase(normCurText, normSnapText)
-        val semanticMatch = exactTextMatch || exactDescMatch || dynamicTextMatch || dynamicDescMatch ||
+        val semanticMatch = exactTextMatch || exactDescMatch || exactHintMatch ||
+            dynamicTextMatch || dynamicDescMatch || dynamicHintMatch ||
             phraseDescMatch || phraseTextMatch
 
         if (semanticMatch) return true
@@ -175,8 +183,8 @@ object LiveElementMatcher {
         val snapViewId = snapshot.viewId.trim()
         val cleanLiveId = liveViewId.substringAfter(":id/", liveViewId.substringAfterLast('/')).trim()
         if (snapViewId.isNotEmpty() && cleanLiveId.equals(snapViewId, ignoreCase = true)) {
-            val snapHasWords = normSnapText.length >= 2 || normSnapDesc.length >= 2
-            val liveHasWords = normCurText.length >= 2 || normCurDesc.length >= 2
+            val snapHasWords = normSnapText.length >= 2 || normSnapDesc.length >= 2 || normSnapHint.length >= 2
+            val liveHasWords = normCurText.length >= 2 || normCurDesc.length >= 2 || normCurHint.length >= 2
             // Reject contradictory semantic labels sharing an obfuscated TikTok/RecyclerView viewId.
             return !(snapHasWords && liveHasWords)
         }

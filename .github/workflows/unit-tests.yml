@@ -31,13 +31,6 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17 (Toolchain)
-        id: setup_jdk17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -81,12 +74,11 @@ jobs:
       - name: Run Unit Tests
         env:
           TEST_FILTER: ${{ inputs.test_filter }}
-          JAVA_HOME_17: ${{ steps.setup_jdk17.outputs.path }}
         run: |
           if [ -n "$TEST_FILTER" ]; then
-            gradle testDebugUnitTest --tests "$TEST_FILTER" --no-daemon --no-build-cache --no-configuration-cache -Dorg.gradle.java.installations.auto-download=false -Dorg.gradle.java.installations.paths="$JAVA_HOME_17"
+            gradle testDebugUnitTest --tests "$TEST_FILTER" --no-daemon --no-build-cache --no-configuration-cache
           else
-            gradle testDebugUnitTest --no-daemon --no-build-cache --no-configuration-cache -Dorg.gradle.java.installations.auto-download=false -Dorg.gradle.java.installations.paths="$JAVA_HOME_17"
+            gradle testDebugUnitTest --no-daemon --no-build-cache --no-configuration-cache
           fi
 
       - name: Upload Unit Test Report on Failure

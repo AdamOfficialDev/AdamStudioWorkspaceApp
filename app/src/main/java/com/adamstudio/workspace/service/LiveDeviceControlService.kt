@@ -296,18 +296,43 @@ class LiveDeviceControlService : AccessibilityService() {
             val nodePkg = node.packageName?.toString().orEmpty().ifBlank { winPkg }
             val isSensitiveApp = com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(nodePkg)
             val rawText = node.text?.toString()?.trim().orEmpty()
-            val text = when {
-                isPassword && rawText.isNotEmpty() -> com.adamstudio.workspace.harness.live.LivePrivacyGuard.MASKED_PASSWORD_TEXT
-                isSensitiveApp && rawText.isNotEmpty() -> "[SENSITIVE]"
-                else -> rawText
-            }
             val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
             val desc = if (isSensitiveApp && rawDesc.isNotEmpty()) "[SENSITIVE]" else rawDesc
-            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isSensitiveApp) {
+            val rawHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isSensitiveApp) {
                 node.hintText?.toString()?.trim().orEmpty()
             } else {
                 ""
             }
+            val isShowingHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { node.isShowingHintText }.getOrDefault(false)
+            } else {
+                false
+            }
+            val rawViewId = node.viewIdResourceName?.toString().orEmpty()
+            val resolvedTextHint = when {
+                isSensitiveApp -> ResolvedFieldTextAndHint(
+                    text = if (rawText.isNotEmpty()) "[SENSITIVE]" else "",
+                    hint = "",
+                )
+                isPassword -> ResolvedFieldTextAndHint(
+                    text = if (rawText.isNotEmpty() && !isShowingHint) {
+                        com.adamstudio.workspace.harness.live.LivePrivacyGuard.MASKED_PASSWORD_TEXT
+                    } else {
+                        ""
+                    },
+                    hint = rawHint.ifBlank { if (isShowingHint) rawText else "" },
+                )
+                else -> resolveEffectiveTextAndHint(
+                    rawText = rawText,
+                    hintText = rawHint,
+                    isShowingHintText = isShowingHint,
+                    isEditable = node.isEditable,
+                    contentDescription = rawDesc,
+                    viewId = rawViewId,
+                )
+            }
+            val text = resolvedTextHint.text
+            val hint = resolvedTextHint.hint
             val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 node.stateDescription?.toString()?.trim().orEmpty()
             } else {
@@ -322,7 +347,6 @@ class LiveDeviceControlService : AccessibilityService() {
                 activeWindowTitles.add(paneTitle.take(60))
             }
 
-            val rawViewId = node.viewIdResourceName?.toString().orEmpty()
             val shortViewId = rawViewId.substringAfter(":id/", rawViewId.substringAfterLast('/'))
             val className = node.className?.toString()?.substringAfterLast('.').orEmpty()
             val clickable = node.isClickable
@@ -610,9 +634,10 @@ class LiveDeviceControlService : AccessibilityService() {
                 .put("ok", false)
                 .put("error", "Elemen \"$cleanQuery\" tidak ditemukan di layar aktif.")
 
-        val matchedLabel = best.text?.toString()?.takeIf { it.isNotBlank() }
-            ?: best.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) best.hintText?.toString().orEmpty() else ""
+        val bestResolved = resolveNodeTextAndHint(best)
+        val matchedLabel = bestResolved.text.takeIf { it.isNotBlank() }
+            ?: best.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            ?: bestResolved.hint
 
         // Try direct ACTION_CLICK on node or compact clickable ancestor; never climb into a
         // full-screen video player container (prevents pausing playing TikTok/Reels videos).
@@ -840,14 +865,22 @@ class LiveDeviceControlService : AccessibilityService() {
         pressEnter: Boolean = false,
         targetIndex: Int? = null,
     ): JSONObject {
+        var snapshotHint = ""
+        var clickedWrapper = false
         val target: AccessibilityNodeInfo? = when {
             targetIndex != null -> {
                 val snap = lastIndexedNodes[targetIndex]
                 if (snap != null) {
+                    snapshotHint = when {
+                        snap.hint.isNotBlank() -> snap.hint
+                        !snap.editable && isGenericPlaceholderPhrase(normalizePlaceholderComparable(snap.text)) -> snap.text
+                        else -> ""
+                    }
                     val live = findLiveNodeMatching(snap)
                     if (live != null && !live.isEditable) {
-                        // Tap to focus container/search bar and re-check editable focus
-                        live.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        // Tap to focus container/search bar, let inner EditText spawn, and re-check editable focus
+                        clickedWrapper = live.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        if (clickedWrapper) delay(60L)
                     }
                     live?.takeIf { it.isEditable } ?: findFocusedOrFirstEditableAcrossWindows()
                 } else {
@@ -871,18 +904,16 @@ class LiveDeviceControlService : AccessibilityService() {
         }
 
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!clickedWrapper || !target.isFocused) {
+            val clickedField = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (clickedField) delay(60L)
+        }
+        runCatching { target.refresh() }
 
         val currentText = if (clearExisting) {
             ""
         } else {
-            val current = target.text?.toString().orEmpty()
-            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                target.hintText?.toString().orEmpty()
-            } else {
-                ""
-            }
-            if (current.isNotEmpty() && current != hint) current else ""
+            resolveEffectiveFieldText(target, snapshotHint = snapshotHint)
         }
 
         val valueToSet = if (clearExisting || currentText.isEmpty()) text else "$currentText$text"
@@ -892,21 +923,22 @@ class LiveDeviceControlService : AccessibilityService() {
         var setOk = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         var method = "action_set_text"
 
-        // Fallback: copy to clipboard + ACTION_PASTE (essential for WebViews / custom editors).
+        // Fallback: copy to clipboard + select existing buffer (including fake placeholders) + ACTION_PASTE.
         if (!setOk) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             if (cm != null) {
                 runCatching {
+                    runCatching { target.refresh() }
+                    val rawLen = target.text?.length ?: 0
                     cm.setPrimaryClip(ClipData.newPlainText("adam_live_input", valueToSet))
-                    if (clearExisting) {
+                    if (rawLen > 0) {
+                        // Since valueToSet already holds the full target string (either replacement or currentText + text),
+                        // select the entire buffer so placeholders are replaced and real text is never duplicated.
                         target.performAction(
                             AccessibilityNodeInfo.ACTION_SET_SELECTION,
                             Bundle().apply {
                                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                                putInt(
-                                    AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,
-                                    (target.text?.length ?: 0),
-                                )
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, rawLen)
                             },
                         )
                     }
@@ -957,7 +989,8 @@ class LiveDeviceControlService : AccessibilityService() {
             }
             "backspace", "delete_char" -> {
                 if (focused != null) {
-                    val cur = focused.text?.toString().orEmpty()
+                    runCatching { focused.refresh() }
+                    val cur = resolveEffectiveFieldText(focused)
                     if (cur.isNotEmpty()) {
                         val updated = cur.dropLast(1)
                         focused.performAction(
@@ -982,14 +1015,19 @@ class LiveDeviceControlService : AccessibilityService() {
             "cut" -> focused?.performAction(AccessibilityNodeInfo.ACTION_CUT) ?: false
             "select_all" -> {
                 if (focused != null) {
-                    val len = focused.text?.length ?: 0
-                    focused.performAction(
-                        AccessibilityNodeInfo.ACTION_SET_SELECTION,
-                        Bundle().apply {
-                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
-                        },
-                    )
+                    runCatching { focused.refresh() }
+                    val len = resolveEffectiveFieldText(focused).length
+                    if (len == 0) {
+                        true
+                    } else {
+                        focused.performAction(
+                            AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                            Bundle().apply {
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                            },
+                        )
+                    }
                 } else {
                     false
                 }
@@ -1082,7 +1120,8 @@ class LiveDeviceControlService : AccessibilityService() {
         var best: Pair<AccessibilityNodeInfo, Int>? = null
         val targetCx = snapshot.rect.centerX()
         val targetCy = snapshot.rect.centerY()
-        val hasIdentity = snapshot.viewId.isNotEmpty() || snapshot.text.isNotEmpty() || snapshot.desc.isNotEmpty()
+        val hasIdentity = snapshot.viewId.isNotEmpty() || snapshot.text.isNotEmpty() ||
+            snapshot.desc.isNotEmpty() || snapshot.hint.isNotEmpty()
         val snapWasFullScreen = LiveGeometryGuard.isFullScreenContainer(snapshot.rect, screenW, screenH)
         // Modest DPI-aware tolerance for semantically verified buttons that shift slightly during video playback.
         val maxDist = if (hasIdentity) maxOf(64, (minOf(screenW, screenH) * 0.08).toInt()) else 64
@@ -1099,14 +1138,15 @@ class LiveDeviceControlService : AccessibilityService() {
             if (onScreen && dist <= maxDist && (snapWasFullScreen || !LiveGeometryGuard.isFullScreenContainer(rect, screenW, screenH))) {
                 val rawViewId = node.viewIdResourceName?.toString().orEmpty()
                 val shortId = rawViewId.substringAfter(":id/", rawViewId.substringAfterLast('/'))
-                val text = node.text?.toString()?.trim().orEmpty()
+                val resolved = resolveNodeTextAndHint(node, snapshotHint = snapshot.hint)
                 val desc = node.contentDescription?.toString()?.trim().orEmpty()
                 val viewIdMatch = snapshot.viewId.isNotEmpty() && shortId == snapshot.viewId
                 val semanticMatch = LiveElementMatcher.matchesSnapshotIdentity(
                     snapshot = snapshot,
-                    liveText = text,
+                    liveText = resolved.text,
                     liveDesc = desc,
                     liveViewId = shortId,
+                    liveHint = resolved.hint,
                 )
 
                 // Reject unrelated nodes occupying the same coordinates after a scroll/navigation.
@@ -1157,19 +1197,14 @@ class LiveDeviceControlService : AccessibilityService() {
                     rect.right > 0 && rect.bottom > 0 &&
                     rect.left < screenW && rect.top < screenH
                 if (onScreen) {
-                    val text = node.text?.toString()?.trim().orEmpty()
+                    val resolved = resolveNodeTextAndHint(node)
                     val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                    val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        node.hintText?.toString()?.trim().orEmpty()
-                    } else {
-                        ""
-                    }
                     val rawViewId = node.viewIdResourceName?.toString().orEmpty()
                     val score = LiveElementMatcher.scoreCandidate(
                         query = cleanQuery,
-                        text = text,
+                        text = resolved.text,
                         desc = desc,
-                        hint = hint,
+                        hint = resolved.hint,
                         viewId = rawViewId,
                         clickable = node.isClickable,
                         editable = node.isEditable,
@@ -1341,5 +1376,200 @@ class LiveDeviceControlService : AccessibilityService() {
             screenW: Int,
             screenH: Int,
         ): FloatArray? = LiveGeometryGuard.computeSwipeCoords(direction, amount, screenW, screenH)
+
+        data class ResolvedFieldTextAndHint(
+            val text: String,
+            val hint: String,
+        )
+
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val GENERIC_PLACEHOLDER_PHRASES = setOf(
+            "search",
+            "cari",
+            "find",
+            "telusuri",
+            "search chats",
+            "cari chat",
+            "cari obrolan",
+            "search contacts",
+            "cari kontak",
+            "search people",
+            "cari orang",
+            "search users",
+            "cari pengguna",
+            "search whatsapp",
+            "cari di whatsapp",
+            "search tiktok",
+            "cari di tiktok",
+            "search instagram",
+            "cari di instagram",
+            "search youtube",
+            "cari di youtube",
+            "ask meta ai or search",
+            "search or ask meta ai",
+            "tanya meta ai atau cari",
+            "cari atau tanya meta ai",
+            "search or type url",
+            "search or type web address",
+            "cari atau ketik alamat web",
+            "telusuri atau ketik url",
+            "type a message",
+            "ketik pesan",
+            "write a message",
+            "tulis pesan",
+            "add comment",
+            "add a comment",
+            "tambahkan komentar",
+            "tulis komentar",
+            "message",
+            "pesan",
+        )
+        private val SEARCH_VIEW_ID_TOKENS = listOf("search", "query", "filter", "find", "cari", "et_search")
+
+        fun normalizePlaceholderComparable(raw: String): String {
+            return raw
+                .replace('\u00A0', ' ')
+                .replace('\u2007', ' ')
+                .replace('\u202F', ' ')
+                .replace("\u2026", "...")
+                .replace(WHITESPACE_REGEX, " ")
+                .trim()
+                .trimEnd('.')
+                .trim()
+                .lowercase()
+        }
+
+        fun isGenericPlaceholderPhrase(normalized: String): Boolean {
+            return normalized.isNotEmpty() && normalized in GENERIC_PLACEHOLDER_PHRASES
+        }
+
+        fun isSearchLikeViewId(viewId: String): Boolean {
+            val short = viewId.substringAfter(":id/", viewId.substringAfterLast('/')).lowercase()
+            return short.isNotEmpty() && SEARCH_VIEW_ID_TOKENS.any { it in short }
+        }
+
+        /**
+         * Distinguishes real user-entered text from placeholder/hint text leaked through `node.text`
+         * by Android framework hints, custom EditTexts, Compose, Flutter, React Native, or WebViews.
+         * Non-editable buttons/labels are preserved untouched unless `isShowingHintText` is explicitly true.
+         */
+        fun resolveEffectiveTextAndHint(
+            rawText: String,
+            hintText: String = "",
+            isShowingHintText: Boolean = false,
+            isEditable: Boolean = false,
+            contentDescription: String = "",
+            snapshotHint: String = "",
+            viewId: String = "",
+        ): ResolvedFieldTextAndHint {
+            val trimmedText = rawText.trim()
+            val trimmedHint = hintText.trim()
+            val trimmedSnapshotHint = snapshotHint.trim()
+            val trimmedDesc = contentDescription.trim()
+
+            if (trimmedText.isEmpty()) {
+                return ResolvedFieldTextAndHint(text = "", hint = trimmedHint.ifBlank { trimmedSnapshotHint })
+            }
+
+            if (isShowingHintText) {
+                return ResolvedFieldTextAndHint(text = "", hint = trimmedHint.ifBlank { trimmedText })
+            }
+
+            if (!isEditable) {
+                return ResolvedFieldTextAndHint(text = trimmedText, hint = trimmedHint)
+            }
+
+            val normText = normalizePlaceholderComparable(trimmedText)
+            val normHint = normalizePlaceholderComparable(trimmedHint)
+            val normSnapHint = normalizePlaceholderComparable(trimmedSnapshotHint)
+            val normDesc = normalizePlaceholderComparable(trimmedDesc)
+
+            val matchesHint = normHint.isNotEmpty() && normText == normHint
+            val matchesSnapHint = normSnapHint.isNotEmpty() && normText == normSnapHint
+            val matchesGenericDesc = normDesc.isNotEmpty() && normText == normDesc && isGenericPlaceholderPhrase(normText)
+            val matchesSearchViewIdFakeHint = normHint.isEmpty() &&
+                isSearchLikeViewId(viewId) &&
+                isGenericPlaceholderPhrase(normText)
+
+            return if (matchesHint || matchesSnapHint || matchesGenericDesc || matchesSearchViewIdFakeHint) {
+                ResolvedFieldTextAndHint(
+                    text = "",
+                    hint = trimmedHint.ifBlank { trimmedSnapshotHint.ifBlank { trimmedText } },
+                )
+            } else {
+                ResolvedFieldTextAndHint(text = trimmedText, hint = trimmedHint)
+            }
+        }
+
+        fun resolveEffectiveFieldText(
+            rawText: String,
+            hintText: String = "",
+            isShowingHintText: Boolean = false,
+            contentDescription: String = "",
+            snapshotHint: String = "",
+            viewId: String = "",
+        ): String {
+            val resolved = resolveEffectiveTextAndHint(
+                rawText = rawText,
+                hintText = hintText,
+                isShowingHintText = isShowingHintText,
+                isEditable = true,
+                contentDescription = contentDescription,
+                snapshotHint = snapshotHint,
+                viewId = viewId,
+            )
+            return if (resolved.text.isEmpty()) "" else rawText
+        }
+
+        internal fun resolveNodeTextAndHint(
+            node: AccessibilityNodeInfo,
+            snapshotHint: String = "",
+        ): ResolvedFieldTextAndHint {
+            val rawText = node.text?.toString().orEmpty()
+            val rawHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString().orEmpty()
+            } else {
+                ""
+            }
+            val isShowingHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { node.isShowingHintText }.getOrDefault(false)
+            } else {
+                false
+            }
+            return resolveEffectiveTextAndHint(
+                rawText = rawText,
+                hintText = rawHint,
+                isShowingHintText = isShowingHint,
+                isEditable = node.isEditable,
+                contentDescription = node.contentDescription?.toString().orEmpty(),
+                snapshotHint = snapshotHint,
+                viewId = node.viewIdResourceName?.toString().orEmpty(),
+            )
+        }
+
+        internal fun resolveEffectiveFieldText(
+            node: AccessibilityNodeInfo,
+            snapshotHint: String = "",
+        ): String {
+            val rawText = node.text?.toString().orEmpty()
+            val rawHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString().orEmpty()
+            } else {
+                ""
+            }
+            val isShowingHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { node.isShowingHintText }.getOrDefault(false)
+            } else {
+                false
+            }
+            return resolveEffectiveFieldText(
+                rawText = rawText,
+                hintText = rawHint,
+                isShowingHintText = isShowingHint,
+                contentDescription = node.contentDescription?.toString().orEmpty(),
+                snapshotHint = snapshotHint,
+                viewId = node.viewIdResourceName?.toString().orEmpty(),
+            )
+        }
     }
 }
