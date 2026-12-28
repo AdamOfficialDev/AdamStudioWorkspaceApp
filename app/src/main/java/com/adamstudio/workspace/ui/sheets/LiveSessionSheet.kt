@@ -128,6 +128,12 @@ internal fun LiveSessionSheet(
     onEnterOverlayHomeMode: () -> Unit = {},
     onToggleDeviceControl: (Boolean) -> Unit = {},
     onRequestAccessibilityPermission: () -> Unit = {},
+    onSelectFps: (Int) -> Unit = {},
+    onSelectJpegQuality: (Int) -> Unit = {},
+    onSelectMaxEdgePx: (Int) -> Unit = {},
+    onUpdateSystemInstruction: (String) -> Unit = {},
+    onApprovePendingAction: () -> Unit = {},
+    onDenyPendingAction: () -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     var showConfigPanel by remember { mutableStateOf(false) }
@@ -492,6 +498,16 @@ internal fun LiveSessionSheet(
                             }
                         }
 
+                        if (state.activeTransportMode == LiveTransportMode.WEBRTC &&
+                            state.activeModelId.equals(LiveModelCatalog.DEFAULT_LIVE_MODEL_ID, ignoreCase = true)
+                        ) {
+                            Text(
+                                text = "WebRTC terhubung lewat endpoint Interactions API real-time. Untuk input teks terpisah, gunakan WebSocket.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedForeground,
+                            )
+                        }
+
                         Text(
                             text = if (isLive || isConnecting) "SUARA (berlaku untuk sesi berikutnya)" else "SUARA",
                             style = MaterialTheme.typography.labelSmall,
@@ -668,6 +684,138 @@ internal fun LiveSessionSheet(
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+
+                        Text(
+                            text = "KUALITAS STREAM LAYAR",
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 0.8.sp,
+                            color = colors.mutedForeground,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(1, 2, 3).forEach { fps ->
+                                val selected = state.streamFps == fps
+                                StudioInteractiveSurface(
+                                    onClick = { if (!isLive && !isConnecting) onSelectFps(fps) },
+                                    enabled = !isLive && !isConnecting,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.45f),
+                                    borderColor = if (selected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("live_fps_option_$fps"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Text(
+                                            text = "$fps FPS",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = if (selected) colors.primary else colors.foreground,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(45, 60, 80).forEach { quality ->
+                                val selected = state.streamJpegQuality == quality
+                                StudioInteractiveSurface(
+                                    onClick = { if (!isLive && !isConnecting) onSelectJpegQuality(quality) },
+                                    enabled = !isLive && !isConnecting,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.45f),
+                                    borderColor = if (selected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("live_quality_option_$quality"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Text(
+                                            text = "JPEG $quality",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = if (selected) colors.primary else colors.foreground,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(512, 768, 1024).forEach { edge ->
+                                val selected = state.streamMaxEdgePx == edge
+                                StudioInteractiveSurface(
+                                    onClick = { if (!isLive && !isConnecting) onSelectMaxEdgePx(edge) },
+                                    enabled = !isLive && !isConnecting,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.45f),
+                                    borderColor = if (selected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("live_resolution_option_$edge"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Text(
+                                            text = "${edge}px",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = if (selected) colors.primary else colors.foreground,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "INSTRUKSI SISTEM KUSTOM (opsional)",
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 0.8.sp,
+                            color = colors.mutedForeground,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.background.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                if (state.customSystemInstruction.isEmpty()) {
+                                    Text(
+                                        text = "Kosongkan untuk instruksi default Adam Studio Live.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedForeground.copy(alpha = 0.75f),
+                                    )
+                                }
+                                BasicTextField(
+                                    value = state.customSystemInstruction,
+                                    onValueChange = { if (!isLive && !isConnecting) onUpdateSystemInstruction(it) },
+                                    enabled = !isLive && !isConnecting,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.foreground),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("live_system_instruction_input"),
+                                )
+                            }
+                        }
                     }
                 }
             } else {
@@ -702,6 +850,102 @@ internal fun LiveSessionSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.mutedForeground,
                             )
+                        }
+                    }
+                }
+            }
+
+            if (state.isPrivacyPaused) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.amber.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("live_privacy_paused_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Berbagi layar dijeda otomatis di aplikasi sensitif demi privasi.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foreground,
+                        )
+                    }
+                }
+            }
+
+            val pendingApproval = state.pendingActionApproval
+            if (pendingApproval != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.amber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("live_pending_approval_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Konfirmasi aksi sensitif: ${pendingApproval.summary}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.foreground,
+                        )
+                        Text(
+                            text = pendingApproval.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StudioInteractiveSurface(
+                                onClick = onDenyPendingAction,
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.secondary,
+                                borderColor = colors.border,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("live_deny_action_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Text(
+                                        text = "Tolak",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.foreground,
+                                    )
+                                }
+                            }
+                            StudioInteractiveSurface(
+                                onClick = onApprovePendingAction,
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.emerald.copy(alpha = 0.18f),
+                                borderColor = colors.emerald.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("live_approve_action_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Text(
+                                        text = "Izinkan",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.emerald,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -822,8 +1066,9 @@ internal fun LiveSessionSheet(
                                 border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
                             ) {
                                 val routePrefix = state.audioOutputLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
+                                val micSegment = if (state.isMicActive) "mic ${state.audioChunksSent}" else "mic off"
                                 Text(
-                                    text = "${routePrefix}mic ${state.audioChunksSent} · suara ${state.audioChunksReceived}",
+                                    text = "${routePrefix}$micSegment · suara ${state.audioChunksReceived}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     color = if (state.audioChunksReceived > 0) colors.emerald else colors.mutedForeground,

@@ -121,6 +121,14 @@ data class LiveTranscriptEntry(
     val isFinal: Boolean = true,
 )
 
+data class LivePendingActionApproval(
+    val callId: String,
+    val toolName: String,
+    val summary: String,
+    val reason: String,
+    val targetPackage: String = "",
+)
+
 data class LiveSessionConfig(
     val modelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
@@ -134,7 +142,9 @@ data class LiveSessionConfig(
 data class LiveSessionUiState(
     val connectionState: LiveConnectionState = LiveConnectionState.IDLE,
     val isScreenSharing: Boolean = false,
+    val isPrivacyPaused: Boolean = false,
     val isMicMuted: Boolean = false,
+    val isMicActive: Boolean = true,
     val isModelSpeaking: Boolean = false,
     val activeModelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val activeTransportMode: LiveTransportMode = LiveTransportMode.WEBRTC,
@@ -154,6 +164,11 @@ data class LiveSessionUiState(
     val lastDeviceAction: String = "",
     val deviceActionsExecuted: Int = 0,
     val audioOutputLabel: String = "",
+    val streamFps: Int = LiveModelCatalog.DEFAULT_FPS,
+    val streamJpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
+    val streamMaxEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
+    val customSystemInstruction: String = "",
+    val pendingActionApproval: LivePendingActionApproval? = null,
     val statusMessage: String = "Siap memulai sesi Gemini Live",
     val errorMessage: String? = null,
     val transcripts: List<LiveTranscriptEntry> = emptyList(),

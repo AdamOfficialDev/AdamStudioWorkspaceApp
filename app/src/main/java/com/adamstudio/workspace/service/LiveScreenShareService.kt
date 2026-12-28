@@ -41,6 +41,9 @@ object LiveScreenShareBridge {
     private val _resolutionLabel = MutableStateFlow("")
     val resolutionLabel: StateFlow<String> = _resolutionLabel.asStateFlow()
 
+    private val _isPrivacyPaused = MutableStateFlow(false)
+    val isPrivacyPaused: StateFlow<Boolean> = _isPrivacyPaused.asStateFlow()
+
     @Volatile
     var onFrameEncoded: ((ByteArray) -> Boolean)? = null
 
@@ -62,14 +65,26 @@ object LiveScreenShareBridge {
     internal var onImmediateFrameRequested: (() -> Unit)? = null
 
     fun requestImmediateFrame() {
+        if (_isPrivacyPaused.value) return
         forceNextFrame.set(true)
         onImmediateFrameRequested?.invoke()
+    }
+
+    fun setPrivacyPaused(paused: Boolean) {
+        _isPrivacyPaused.value = paused
+        if (!paused && _isScreenSharing.value) {
+            forceNextFrame.set(true)
+            onImmediateFrameRequested?.invoke()
+        }
     }
 
     internal fun setSharingActive(active: Boolean, resolution: String = "") {
         _isScreenSharing.value = active
         _resolutionLabel.value = if (active) resolution else ""
-        if (!active) forceNextFrame.set(false)
+        if (!active) {
+            forceNextFrame.set(false)
+            _isPrivacyPaused.value = false
+        }
     }
 }
 
@@ -319,6 +334,9 @@ class LiveScreenShareService : Service() {
         reader.setOnImageAvailableListener({ r ->
             val image = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
             try {
+                if (LiveScreenShareBridge.isPrivacyPaused.value) {
+                    return@setOnImageAvailableListener
+                }
                 val plane = image.planes.firstOrNull() ?: return@setOnImageAvailableListener
                 val buffer = plane.buffer ?: return@setOnImageAvailableListener
                 val now = System.currentTimeMillis()
@@ -396,6 +414,7 @@ class LiveScreenShareService : Service() {
      * shoots straight out without being blocked by an old frame on recent transitions.
      */
     private fun pushCachedFrameIfDue() {
+        if (LiveScreenShareBridge.isPrivacyPaused.value) return
         if (LiveScreenShareBridge.onFrameArgb != null) return
         val cached = lastEncodedJpeg ?: return
         val now = System.currentTimeMillis()

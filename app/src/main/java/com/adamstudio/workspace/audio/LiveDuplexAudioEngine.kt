@@ -1,8 +1,11 @@
 package com.adamstudio.workspace.audio
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -13,6 +16,9 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import com.adamstudio.workspace.data.remote.GeminiLiveProtocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Full-duplex audio I/O engine for Gemini Live:
@@ -53,6 +60,8 @@ open class LiveDuplexAudioEngine(
     private var captureThread: Thread? = null
     private var sharedAudioSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
 
+    private val trackLock = Any()
+    private val trackGeneration = AtomicLong(0L)
     private var audioTrack: AudioTrack? = null
     private var currentOutputRate = GeminiLiveProtocol.DEFAULT_OUTPUT_AUDIO_SAMPLE_RATE
     private var currentUseMediaFallback = false
@@ -62,6 +71,9 @@ open class LiveDuplexAudioEngine(
     private var previousAudioMode: Int? = null
     private var previousSpeakerphone: Boolean? = null
     private var focusRequest: AudioFocusRequest? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { /* keep output alive during transient focus changes */ }
 
     private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
@@ -130,18 +142,21 @@ open class LiveDuplexAudioEngine(
     }
 
     open fun interruptPlayback() {
+        trackGeneration.incrementAndGet()
         val ch = playbackChannel
         if (ch != null) {
             while (ch.tryReceive().isSuccess) {
                 // drain queued audio chunks on barge-in
             }
         }
-        runCatching {
-            audioTrack?.let { track ->
-                if (track.state == AudioTrack.STATE_INITIALIZED) {
-                    track.pause()
-                    track.flush()
-                    track.play()
+        synchronized(trackLock) {
+            runCatching {
+                audioTrack?.let { track ->
+                    if (track.state == AudioTrack.STATE_INITIALIZED) {
+                        track.pause()
+                        track.flush()
+                        track.play()
+                    }
                 }
             }
         }
@@ -151,6 +166,7 @@ open class LiveDuplexAudioEngine(
 
     open fun stop() {
         running.set(false)
+        trackGeneration.incrementAndGet()
         micMuted.set(false)
         speakingIdleJob?.cancel()
         speakingIdleJob = null
@@ -176,11 +192,13 @@ open class LiveDuplexAudioEngine(
         audioRecord = null
         sharedAudioSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE
 
-        runCatching { audioTrack?.pause() }
-        runCatching { audioTrack?.flush() }
-        runCatching { audioTrack?.release() }
-        audioTrack = null
-        currentUseMediaFallback = false
+        synchronized(trackLock) {
+            runCatching { audioTrack?.pause() }
+            runCatching { audioTrack?.flush() }
+            runCatching { audioTrack?.release() }
+            audioTrack = null
+            currentUseMediaFallback = false
+        }
 
         restoreAudioRouting()
     }
@@ -199,14 +217,15 @@ open class LiveDuplexAudioEngine(
                 previousSpeakerphone = am.isSpeakerphoneOn
             }
 
-            // Request audio focus so other media ducks/pauses while Live speaks.
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            // Request audio focus so other media ducks while Live speaks without harsh exclusive cuts.
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
+                .setOnAudioFocusChangeListener(focusChangeListener)
                 .setAcceptsDelayedFocusGain(false)
                 .setWillPauseWhenDucked(false)
                 .build()
@@ -214,42 +233,67 @@ open class LiveDuplexAudioEngine(
             am.requestAudioFocus(req)
 
             am.mode = AudioManager.MODE_IN_COMMUNICATION
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val devices = am.availableCommunicationDevices
-                val external = devices.firstOrNull { isExternalHeadset(it.type) }
-                val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                val target = external ?: speaker
-                if (target != null) {
-                    val ok = am.setCommunicationDevice(target)
-                    routeLabel = when {
-                        !ok -> "Media"
-                        external != null -> headsetLabel(external.type)
-                        else -> "Speaker"
-                    }
-                    if (!ok) {
-                        currentUseMediaFallback = true
-                        am.mode = AudioManager.MODE_NORMAL
-                    }
-                } else {
-                    routeLabel = "Media"
-                    currentUseMediaFallback = true
-                    am.mode = AudioManager.MODE_NORMAL
-                }
-            } else {
-                val hasExternal = hasLegacyExternalHeadset(am)
-                @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = !hasExternal
-                routeLabel = if (hasExternal) "Headset" else "Speaker"
-            }
+            applyCommunicationRoute(am)
+            registerAudioDeviceCallback(am)
         }.onFailure {
             routeLabel = "Media"
             currentUseMediaFallback = true
         }
     }
 
+    private fun applyCommunicationRoute(am: AudioManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val devices = am.availableCommunicationDevices
+            val external = devices.firstOrNull { isExternalHeadset(it.type) }
+            val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            val target = external ?: speaker
+            if (target != null) {
+                val ok = am.setCommunicationDevice(target)
+                routeLabel = when {
+                    !ok -> "Media"
+                    external != null -> headsetLabel(external.type)
+                    else -> "Speaker"
+                }
+                if (!ok) {
+                    currentUseMediaFallback = true
+                    am.mode = AudioManager.MODE_NORMAL
+                }
+            } else {
+                routeLabel = "Media"
+                currentUseMediaFallback = true
+                am.mode = AudioManager.MODE_NORMAL
+            }
+        } else {
+            val hasExternal = hasLegacyExternalHeadset(am)
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = !hasExternal
+            routeLabel = if (hasExternal) "Headset" else "Speaker"
+        }
+    }
+
+    private fun registerAudioDeviceCallback(am: AudioManager) {
+        if (audioDeviceCallback != null) return
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                if (running.get()) runCatching { applyCommunicationRoute(am) }
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                if (running.get()) runCatching { applyCommunicationRoute(am) }
+            }
+        }
+        runCatching {
+            am.registerAudioDeviceCallback(cb, mainHandler)
+            audioDeviceCallback = cb
+        }
+    }
+
     private fun restoreAudioRouting() {
         val am = audioManager ?: return
+        audioDeviceCallback?.let { cb ->
+            runCatching { am.unregisterAudioDeviceCallback(cb) }
+            audioDeviceCallback = null
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 am.clearCommunicationDevice()
@@ -299,6 +343,12 @@ open class LiveDuplexAudioEngine(
         onMicChunk: (ByteArray) -> Unit,
         onError: (String) -> Unit,
     ): Boolean {
+        val ctx = appContext
+        if (ctx != null &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
         val minBuf = AudioRecord.getMinBufferSize(
             inputSampleRate,
             AudioFormat.CHANNEL_IN_MONO,
@@ -386,72 +436,105 @@ open class LiveDuplexAudioEngine(
         return callVol <= 0
     }
 
-    private fun ensureOutputTrack(sampleRateHz: Int, forceMediaUsage: Boolean = shouldPreferMediaUsage()): Boolean {
-        val existing = audioTrack
-        if (
-            existing != null &&
-            existing.state == AudioTrack.STATE_INITIALIZED &&
-            currentOutputRate == sampleRateHz &&
-            currentUseMediaFallback == forceMediaUsage
-        ) {
-            if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                runCatching { existing.play() }
+    private fun ensureOutputTrack(sampleRateHz: Int, forceMediaUsage: Boolean = shouldPreferMediaUsage()): Boolean =
+        synchronized(trackLock) {
+            val existing = audioTrack
+            if (
+                existing != null &&
+                existing.state == AudioTrack.STATE_INITIALIZED &&
+                currentOutputRate == sampleRateHz &&
+                currentUseMediaFallback == forceMediaUsage
+            ) {
+                if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    runCatching { existing.play() }
+                }
+                return true
             }
+            runCatching { existing?.release() }
+            audioTrack = null
+
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRateHz,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) return false
+
+            val usage = if (forceMediaUsage) {
+                AudioAttributes.USAGE_MEDIA
+            } else {
+                AudioAttributes.USAGE_VOICE_COMMUNICATION
+            }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(usage)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val format = AudioFormat.Builder()
+                .setSampleRate(sampleRateHz)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+
+            val track = runCatching {
+                val builder = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(maxOf(minBuf * 2, (sampleRateHz * 2) / 5))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                if (!forceMediaUsage && sharedAudioSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE && sharedAudioSessionId > 0) {
+                    builder.setSessionId(sharedAudioSessionId)
+                }
+                builder.build()
+            }.getOrNull() ?: return false
+
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                track.release()
+                return false
+            }
+
+            currentOutputRate = sampleRateHz
+            currentUseMediaFallback = forceMediaUsage
+            if (forceMediaUsage) {
+                routeLabel = "Media"
+            }
+            runCatching {
+                track.setVolume(AudioTrack.getMaxVolume())
+                track.play()
+            }
+            audioTrack = track
             return true
         }
-        runCatching { existing?.release() }
-        audioTrack = null
 
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRateHz,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        if (minBuf <= 0) return false
-
-        val usage = if (forceMediaUsage) {
-            AudioAttributes.USAGE_MEDIA
-        } else {
-            AudioAttributes.USAGE_VOICE_COMMUNICATION
-        }
-        val attrs = AudioAttributes.Builder()
-            .setUsage(usage)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        val format = AudioFormat.Builder()
-            .setSampleRate(sampleRateHz)
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .build()
-
-        val track = runCatching {
-            val builder = AudioTrack.Builder()
-                .setAudioAttributes(attrs)
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(maxOf(minBuf * 2, (sampleRateHz * 2) / 5))
-                .setTransferMode(AudioTrack.MODE_STREAM)
-            if (!forceMediaUsage && sharedAudioSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE && sharedAudioSessionId > 0) {
-                builder.setSessionId(sharedAudioSessionId)
+    private fun writePcmNonBlocking(pcm: ByteArray, rate: Int, gen: Long): Int {
+        // Slice into ~20ms chunks so interruptPlayback()/stop() never block on WRITE_BLOCKING.
+        val sliceBytes = maxOf(640, (rate * 2) / 50)
+        var offset = 0
+        while (offset < pcm.size && running.get() && trackGeneration.get() == gen) {
+            val remaining = pcm.size - offset
+            val chunkLen = minOf(sliceBytes, remaining)
+            val result = synchronized(trackLock) {
+                val track = audioTrack ?: return AudioTrack.ERROR_INVALID_OPERATION
+                if (track.state != AudioTrack.STATE_INITIALIZED) return AudioTrack.ERROR_INVALID_OPERATION
+                runCatching {
+                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        track.play()
+                    }
+                    track.write(pcm, offset, chunkLen, AudioTrack.WRITE_NON_BLOCKING)
+                }.getOrElse { AudioTrack.ERROR }
             }
-            builder.build()
-        }.getOrNull() ?: return false
-
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
-            track.release()
-            return false
+            if (result < 0) return result
+            if (result == 0) {
+                Thread.yield()
+                try {
+                    Thread.sleep(5L)
+                } catch (_: InterruptedException) {
+                    return 0
+                }
+            } else {
+                offset += result
+            }
         }
-
-        currentOutputRate = sampleRateHz
-        currentUseMediaFallback = forceMediaUsage
-        if (forceMediaUsage) {
-            routeLabel = "Media"
-        }
-        runCatching {
-            track.setVolume(AudioTrack.getMaxVolume())
-            track.play()
-        }
-        audioTrack = track
-        return true
+        return offset
     }
 
     private fun startPlaybackLoop(ch: Channel<Pair<ByteArray, Int>>) {
@@ -459,6 +542,7 @@ open class LiveDuplexAudioEngine(
             while (isActive && running.get()) {
                 val item = withTimeoutOrNull(500L) { ch.receiveCatching().getOrNull() } ?: continue
                 val (pcm, rate) = item
+                val gen = trackGeneration.get()
                 val ready = ensureOutputTrack(rate) || ensureOutputTrack(rate, forceMediaUsage = true)
                 if (!ready) {
                     reportWriteErrorOnce("Speaker audio gagal diinisialisasi pada perangkat ini.")
@@ -467,19 +551,11 @@ open class LiveDuplexAudioEngine(
                 speakingIdleJob?.cancel()
                 speakingListener?.invoke(true)
 
-                val track = audioTrack ?: continue
-                val written = runCatching {
-                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        track.play()
-                    }
-                    track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
-                }.getOrElse { AudioTrack.ERROR }
-
-                if (written < 0) {
+                val written = writePcmNonBlocking(pcm, rate, gen)
+                if (written < 0 && running.get() && trackGeneration.get() == gen) {
                     // Retry once with USAGE_MEDIA if communication track died or failed routing.
                     val retried = if (!currentUseMediaFallback && ensureOutputTrack(rate, forceMediaUsage = true)) {
-                        runCatching { audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING) ?: AudioTrack.ERROR }
-                            .getOrElse { AudioTrack.ERROR }
+                        writePcmNonBlocking(pcm, rate, gen)
                     } else {
                         written
                     }

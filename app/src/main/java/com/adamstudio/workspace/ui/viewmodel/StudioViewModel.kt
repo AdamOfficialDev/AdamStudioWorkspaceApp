@@ -500,6 +500,7 @@ class StudioViewModel(
         webRtcClient = container.geminiLiveWebRtcClient,
         overlayController = liveOverlayController,
         actionExecutor = liveActionExecutor,
+        saveTranscriptConversation = { conv -> repository.saveConversation(conv) },
     )
 
     private lateinit var daytonaWorkspaceCoordinator: DaytonaWorkspaceCoordinator
@@ -1136,9 +1137,9 @@ class StudioViewModel(
     // Gemini Live Real-Time Screen Share & Duplex Voice
     fun openLiveSessionSheet() = liveSessionCoordinator.openSheet()
     fun closeLiveSessionSheet() = liveSessionCoordinator.closeSheet()
-    fun startLiveSession() = liveSessionCoordinator.startLiveSession()
-    fun onLiveMediaProjectionResult(resultCode: Int, data: Intent?) =
-        liveSessionCoordinator.onMediaProjectionResult(resultCode, data)
+    fun startLiveSession(micAvailable: Boolean = true) = liveSessionCoordinator.startLiveSession(micAvailable = micAvailable)
+    fun onLiveMediaProjectionResult(resultCode: Int, data: Intent?, micAvailable: Boolean = true) =
+        liveSessionCoordinator.onMediaProjectionResult(resultCode, data, micAvailable = micAvailable)
     fun stopLiveScreenSharingOnly() = liveSessionCoordinator.stopScreenSharingOnly()
     fun stopLiveSession() = liveSessionCoordinator.stopLiveSession()
     fun toggleLiveMicMute() = liveSessionCoordinator.toggleMicMute()
@@ -1148,6 +1149,12 @@ class StudioViewModel(
     fun selectLiveVoice(voiceName: String) = liveSessionCoordinator.selectLiveVoice(voiceName)
     fun setLiveAutoOverlay(enabled: Boolean) = liveSessionCoordinator.setAutoOverlayEnabled(enabled)
     fun setLiveDeviceControlEnabled(enabled: Boolean) = liveSessionCoordinator.setDeviceControlEnabled(enabled)
+    fun selectLiveFps(fps: Int) = liveSessionCoordinator.selectLiveFps(fps)
+    fun selectLiveJpegQuality(quality: Int) = liveSessionCoordinator.selectLiveJpegQuality(quality)
+    fun selectLiveMaxFrameEdgePx(edgePx: Int) = liveSessionCoordinator.selectLiveMaxFrameEdgePx(edgePx)
+    fun updateLiveSystemInstruction(instruction: String) = liveSessionCoordinator.updateLiveSystemInstruction(instruction)
+    fun approveLivePendingAction() = liveSessionCoordinator.approvePendingAction()
+    fun denyLivePendingAction() = liveSessionCoordinator.denyPendingAction()
     fun refreshLiveAccessibilityStatus(): Boolean = liveSessionCoordinator.refreshAccessibilityStatus()
     fun canDrawLiveOverlay(): Boolean = liveSessionCoordinator.canDrawOverlay()
     fun enterLiveOverlayHomeMode() = liveSessionCoordinator.enterOverlayHomeMode(delayMs = 0L)

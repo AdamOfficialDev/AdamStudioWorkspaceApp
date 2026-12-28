@@ -156,9 +156,18 @@ class LiveDeviceControlService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Zero passive recording or keylogging: only hint an immediate frame refresh while screen share is active.
+        // Zero passive recording or keylogging: only pause screen share on sensitive apps and hint immediate frame refreshes.
         if (event == null || !LiveScreenShareBridge.isScreenSharing.value) return
         val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val eventPkg = event.packageName?.toString().orEmpty()
+            if (eventPkg.isNotBlank()) {
+                val isSensitive = com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(eventPkg)
+                LiveScreenShareBridge.setPrivacyPaused(isSensitive)
+                if (isSensitive) return
+            }
+        }
+        if (LiveScreenShareBridge.isPrivacyPaused.value) return
         if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) {
@@ -283,9 +292,18 @@ class LiveDeviceControlService : AccessibilityService() {
             val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
             if (!visible) return
 
-            val text = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val isPassword = runCatching { node.isPassword }.getOrDefault(false)
+            val nodePkg = node.packageName?.toString().orEmpty().ifBlank { winPkg }
+            val isSensitiveApp = com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(nodePkg)
+            val rawText = node.text?.toString()?.trim().orEmpty()
+            val text = when {
+                isPassword && rawText.isNotEmpty() -> com.adamstudio.workspace.harness.live.LivePrivacyGuard.MASKED_PASSWORD_TEXT
+                isSensitiveApp && rawText.isNotEmpty() -> "[SENSITIVE]"
+                else -> rawText
+            }
+            val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+            val desc = if (isSensitiveApp && rawDesc.isNotEmpty()) "[SENSITIVE]" else rawDesc
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isSensitiveApp) {
                 node.hintText?.toString()?.trim().orEmpty()
             } else {
                 ""
@@ -392,9 +410,11 @@ class LiveDeviceControlService : AccessibilityService() {
                             .put("y", yNorm)
                             .put("bounds", normBounds)
                         if (text.isNotEmpty()) obj.put("text", text.take(80))
+                        if (isPassword) obj.put("isPassword", true)
+                        if (isSensitiveApp) obj.put("sensitiveScreen", true)
                         if (desc.isNotEmpty()) obj.put("desc", desc.take(80))
                         if (hint.isNotEmpty()) obj.put("hint", hint.take(60))
-                        if (stateDesc.isNotEmpty()) obj.put("state", stateDesc.take(40))
+                        if (stateDesc.isNotEmpty() && !isSensitiveApp) obj.put("state", stateDesc.take(40))
                         if (shortViewId.isNotEmpty()) obj.put("viewId", shortViewId.take(48))
                         if (className.isNotEmpty()) obj.put("class", className)
                         if (clickable) obj.put("clickable", true)
@@ -451,16 +471,23 @@ class LiveDeviceControlService : AccessibilityService() {
         val arr = JSONArray()
         collectedJson.forEach { arr.put(it) }
 
+        val sensitiveForeground = com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(primaryPackage) ||
+            collectedJson.any { it.optBoolean("sensitiveScreen", false) }
+        if (LiveScreenShareBridge.isScreenSharing.value) {
+            LiveScreenShareBridge.setPrivacyPaused(sensitiveForeground)
+        }
+
         return JSONObject()
             .put("ok", true)
             .put("package", primaryPackage)
+            .put("sensitiveScreen", sensitiveForeground)
             .put("windowCount", roots.size)
             .put("keyboardOpen", isKeyboardOpen())
             .put("coordinateSpace", "real_display_0_1000")
             .put("screenWidth", screenW)
             .put("screenHeight", screenH)
             .apply {
-                if (activeWindowTitles.isNotEmpty()) {
+                if (activeWindowTitles.isNotEmpty() && !sensitiveForeground) {
                     put("titles", JSONArray(activeWindowTitles))
                 }
             }
@@ -560,20 +587,17 @@ class LiveDeviceControlService : AccessibilityService() {
             }
         }
 
-        // Safety guard: never fire blind stale coordinates when a labeled element vanished.
-        if (snapshot.bestLabel.isNotBlank()) {
-            return JSONObject()
-                .put("ok", false)
-                .put(
-                    "error",
-                    "Elemen #$index (\"${snapshot.bestLabel}\") sudah berpindah atau hilang dari layar. Panggil observe_screen ulang.",
-                )
-        }
-
-        return tapPixel(snapshot.rect.centerX(), snapshot.rect.centerY())
-            .put("index", index)
-            .put("matched", snapshot.bestLabel)
-            .put("method", "gesture_tap_cached")
+        // Safety guard: never fire blind stale coordinates when an element vanished from the live tree.
+        return JSONObject()
+            .put("ok", false)
+            .put(
+                "error",
+                if (snapshot.bestLabel.isNotBlank()) {
+                    "Elemen #$index (\"${snapshot.bestLabel}\") sudah berpindah atau hilang dari layar. Panggil observe_screen ulang."
+                } else {
+                    "Elemen #$index sudah tidak ditemukan di layar aktif. Panggil observe_screen ulang."
+                },
+            )
     }
 
     suspend fun tapElementByText(query: String): JSONObject {
@@ -668,16 +692,17 @@ class LiveDeviceControlService : AccessibilityService() {
                         .put("durationMs", bounded)
                 }
             }
-            if (snapshot.bestLabel.isNotBlank()) {
-                return JSONObject()
-                    .put("ok", false)
-                    .put("error", "Elemen #$index (\"${snapshot.bestLabel}\") sudah tidak ada di posisi semula. Panggil observe_screen ulang.")
-            }
-            return tapPixel(snapshot.rect.centerX(), snapshot.rect.centerY(), durationMs = bounded)
-                .put("index", index)
-                .put("matched", snapshot.bestLabel)
-                .put("method", "gesture_long_press_cached")
-                .put("durationMs", bounded)
+            // Safety guard: never long-press stale cached coordinates when an element vanished.
+            return JSONObject()
+                .put("ok", false)
+                .put(
+                    "error",
+                    if (snapshot.bestLabel.isNotBlank()) {
+                        "Elemen #$index (\"${snapshot.bestLabel}\") sudah tidak ada di posisi semula. Panggil observe_screen ulang."
+                    } else {
+                        "Elemen #$index sudah tidak ditemukan di layar aktif. Panggil observe_screen ulang."
+                    },
+                )
         }
 
         val q = query?.trim().orEmpty()
@@ -892,8 +917,13 @@ class LiveDeviceControlService : AccessibilityService() {
         }
 
         var enterTriggered = false
-        if (pressEnter && setOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            enterTriggered = target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        var enterUnsupportedOnApi = false
+        if (pressEnter && setOk) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                enterTriggered = target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } else {
+                enterUnsupportedOnApi = true
+            }
         }
 
         return JSONObject()
@@ -902,6 +932,10 @@ class LiveDeviceControlService : AccessibilityService() {
             .put("typedLength", text.length)
             .put("enterPressed", enterTriggered)
             .apply {
+                if (enterUnsupportedOnApi) {
+                    put("enterUnsupportedOnApi", true)
+                    put("warning", "Tombol Enter otomatis butuh Android 11+. Ketuk tombol kirim/cari di layar jika diperlukan.")
+                }
                 if (!setOk) put("error", "Gagal mengisi teks ke kolom input (baik setText maupun paste).")
             }
     }
@@ -909,9 +943,13 @@ class LiveDeviceControlService : AccessibilityService() {
     fun pressKeyAction(keyRaw: String): JSONObject {
         val key = keyRaw.trim().lowercase()
         val focused = findFocusedOrFirstEditableAcrossWindows()
+        var enterUnsupportedOnApi = false
         val ok = when (key) {
             "enter", "search", "go", "done", "send" -> {
-                if (focused != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    enterUnsupportedOnApi = true
+                    false
+                } else if (focused != null) {
                     focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                 } else {
                     false
@@ -965,7 +1003,12 @@ class LiveDeviceControlService : AccessibilityService() {
             .put("ok", ok)
             .put("key", key)
             .apply {
-                if (!ok) put("error", "Sistem/kolom aktif tidak merespons tombol '$key'.")
+                if (enterUnsupportedOnApi) {
+                    put("enterUnsupportedOnApi", true)
+                    put("error", "Tombol '$key' tidak didukung Android di bawah versi 11 (API 30). Ketuk tombol kirim/cari di layar.")
+                } else if (!ok) {
+                    put("error", "Sistem/kolom aktif tidak merespons tombol '$key'.")
+                }
             }
     }
 

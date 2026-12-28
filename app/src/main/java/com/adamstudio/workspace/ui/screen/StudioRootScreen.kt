@@ -191,7 +191,8 @@ internal fun AdamStudioRootScreen(
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        viewModel.onLiveMediaProjectionResult(result.resultCode, result.data)
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        viewModel.onLiveMediaProjectionResult(result.resultCode, result.data, micAvailable = hasMic)
     }
 
     val launchScreenShareConsent: () -> Unit = {
@@ -240,13 +241,22 @@ internal fun AdamStudioRootScreen(
         val action = pendingLiveActionAfterMic
         pendingLiveActionAfterMic = null
         if (!granted) {
-            viewModel.showToast("Izin mikrofon diperlukan untuk Gemini Live")
+            if (settings.liveTransportMode == com.adamstudio.workspace.data.model.LiveTransportMode.WEBSOCKET) {
+                viewModel.showToast("Izin mikrofon ditolak — melanjutkan dalam mode teks & layar (WebSocket).")
+                if (action == "screen") {
+                    startScreenShareWithOverlayCheck()
+                } else {
+                    viewModel.startLiveSession(micAvailable = false)
+                }
+            } else {
+                viewModel.showToast("Izin mikrofon diperlukan untuk mode WebRTC. Beralih ke WebSocket untuk mode tanpa mic.")
+            }
             return@rememberLauncherForActivityResult
         }
         if (action == "screen") {
             startScreenShareWithOverlayCheck()
         } else {
-            viewModel.startLiveSession()
+            viewModel.startLiveSession(micAvailable = true)
         }
     }
 
@@ -816,6 +826,12 @@ internal fun AdamStudioRootScreen(
                     onRequestAccessibilityPermission = {
                         showAccessibilityDisclosureDialog = true
                     },
+                    onSelectFps = viewModel::selectLiveFps,
+                    onSelectJpegQuality = viewModel::selectLiveJpegQuality,
+                    onSelectMaxEdgePx = viewModel::selectLiveMaxFrameEdgePx,
+                    onUpdateSystemInstruction = viewModel::updateLiveSystemInstruction,
+                    onApprovePendingAction = viewModel::approveLivePendingAction,
+                    onDenyPendingAction = viewModel::denyLivePendingAction,
                 )
             }
 

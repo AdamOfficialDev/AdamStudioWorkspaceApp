@@ -39,17 +39,17 @@ internal object LiveDeviceSystemTools {
                     ),
             )
         val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        val ok = runCatching {
-            ctx.startActivity(intent)
-            true
-        }.getOrDefault(false)
         val label = pageRaw.trim().ifBlank { "main" }
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "pengaturan '$label'")
         return LiveActionExecutionResult(
-            summaryLabel = if (ok) "Buka Pengaturan ($label)" else "Gagal buka Pengaturan",
+            summaryLabel = if (launchResult.ok) "Buka Pengaturan ($label)" else "Gagal buka Pengaturan",
             responseJson = JSONObject()
-                .put("ok", ok)
+                .put("ok", launchResult.ok)
                 .put("page", label)
-                .apply { if (!ok) put("error", "Sistem menolak membuka halaman pengaturan '$label'.") },
+                .apply {
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Sistem menolak membuka halaman pengaturan '$label'." })
+                },
         )
     }
 
@@ -69,16 +69,16 @@ internal object LiveDeviceSystemTools {
         val chooser = Intent.createChooser(sendIntent, title.ifBlank { "Bagikan" }).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val ok = runCatching {
-            ctx.startActivity(chooser)
-            true
-        }.getOrDefault(false)
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, chooser, "menu berbagi")
         return LiveActionExecutionResult(
-            summaryLabel = if (ok) "Membagikan teks" else "Gagal membagikan teks",
+            summaryLabel = if (launchResult.ok) "Membagikan teks" else "Gagal membagikan teks",
             responseJson = JSONObject()
-                .put("ok", ok)
+                .put("ok", launchResult.ok)
                 .put("length", clean.length)
-                .apply { if (!ok) put("error", "Tidak ada aplikasi yang bisa menerima teks.") },
+                .apply {
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Tidak ada aplikasi yang bisa menerima teks." })
+                },
         )
     }
 
@@ -97,17 +97,17 @@ internal object LiveDeviceSystemTools {
         val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$sanitized")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val ok = runCatching {
-            ctx.startActivity(intent)
-            true
-        }.getOrDefault(false)
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "dialer")
         return LiveActionExecutionResult(
-            summaryLabel = if (ok) "Buka dialer $sanitized" else "Gagal buka dialer",
+            summaryLabel = if (launchResult.ok) "Buka dialer $sanitized" else "Gagal buka dialer",
             responseJson = JSONObject()
-                .put("ok", ok)
+                .put("ok", launchResult.ok)
                 .put("number", sanitized)
                 .put("mode", "dialer_confirmation")
-                .apply { if (!ok) put("error", "Aplikasi telepon tidak tersedia.") },
+                .apply {
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Aplikasi telepon tidak tersedia." })
+                },
         )
     }
 
@@ -133,18 +133,18 @@ internal object LiveDeviceSystemTools {
             putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val ok = runCatching {
-            ctx.startActivity(intent)
-            true
-        }.getOrDefault(false)
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "alarm")
         val formatted = "%02d:%02d".format(hour, minute)
         return LiveActionExecutionResult(
-            summaryLabel = if (ok) "Alarm $formatted" else "Gagal pasang alarm",
+            summaryLabel = if (launchResult.ok) "Alarm $formatted" else "Gagal pasang alarm",
             responseJson = JSONObject()
-                .put("ok", ok)
+                .put("ok", launchResult.ok)
                 .put("time", formatted)
                 .put("label", label.trim())
-                .apply { if (!ok) put("error", "Aplikasi jam/alarm tidak merespons.") },
+                .apply {
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Aplikasi jam/alarm tidak merespons." })
+                },
         )
     }
 
@@ -168,17 +168,17 @@ internal object LiveDeviceSystemTools {
             putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val ok = runCatching {
-            ctx.startActivity(intent)
-            true
-        }.getOrDefault(false)
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "timer")
         return LiveActionExecutionResult(
-            summaryLabel = if (ok) "Timer ${seconds}d" else "Gagal pasang timer",
+            summaryLabel = if (launchResult.ok) "Timer ${seconds}d" else "Gagal pasang timer",
             responseJson = JSONObject()
-                .put("ok", ok)
+                .put("ok", launchResult.ok)
                 .put("seconds", seconds)
                 .put("label", label.trim())
-                .apply { if (!ok) put("error", "Aplikasi jam/timer tidak merespons.") },
+                .apply {
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Aplikasi jam/timer tidak merespons." })
+                },
         )
     }
 

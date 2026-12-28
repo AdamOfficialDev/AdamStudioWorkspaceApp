@@ -197,6 +197,18 @@ object GeminiLiveWebRtcProtocol {
         bufferedAmountBytes <= MAX_DATA_CHANNEL_BUFFERED_BYTES &&
             jpegSizeBytes in 1..MAX_DATA_CHANNEL_JPEG_BYTES
 
+    const val REMOTE_AUDIO_JITTER_MIN_DELAY_SEC = 0.18
+    const val REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD = 0.015
+
+    fun isRemoteAudioSpeaking(audioLevel: Double?, energyDelta: Double = 0.0): Boolean =
+        (audioLevel != null && audioLevel >= REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD) ||
+            energyDelta > 0.0005
+
+    fun computePacketDelta(previousCount: Long, currentCount: Long): Int {
+        if (previousCount < 0L || currentCount <= previousCount) return 0
+        return (currentCount - previousCount).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
     fun fillI420Planes(
         argbPixels: IntArray,
         width: Int,
@@ -218,7 +230,6 @@ object GeminiLiveWebRtcProtocol {
             val srcRow = y * width
             val dstYRow = y * yStride
             val isEvenRow = (y and 1) == 0
-            val uvRowIdx = y / 2
 
             for (x in 0 until width) {
                 val pixel = argbPixels[srcRow + x]
@@ -228,14 +239,26 @@ object GeminiLiveWebRtcProtocol {
 
                 val yVal = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
                 yPlane.put(dstYRow + x, yVal.coerceIn(0, 255).toByte())
+            }
 
-                if (isEvenRow && (x and 1) == 0) {
-                    val uvColIdx = x / 2
-                    if (uvRowIdx < uvHeight && uvColIdx < uvWidth) {
+            if (isEvenRow) {
+                val uvRowIdx = y shr 1
+                if (uvRowIdx < uvHeight) {
+                    val dstURow = uvRowIdx * uStride
+                    val dstVRow = uvRowIdx * vStride
+                    var uvCol = 0
+                    var x = 0
+                    while (x < width && uvCol < uvWidth) {
+                        val pixel = argbPixels[srcRow + x]
+                        val r = (pixel ushr 16) and 0xFF
+                        val g = (pixel ushr 8) and 0xFF
+                        val b = pixel and 0xFF
                         val uVal = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
                         val vVal = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
-                        uPlane.put(uvRowIdx * uStride + uvColIdx, uVal.coerceIn(0, 255).toByte())
-                        vPlane.put(uvRowIdx * vStride + uvColIdx, vVal.coerceIn(0, 255).toByte())
+                        uPlane.put(dstURow + uvCol, uVal.coerceIn(0, 255).toByte())
+                        vPlane.put(dstVRow + uvCol, vVal.coerceIn(0, 255).toByte())
+                        x += 2
+                        uvCol += 1
                     }
                 }
             }

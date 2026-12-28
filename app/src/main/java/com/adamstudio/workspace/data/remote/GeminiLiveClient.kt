@@ -28,6 +28,8 @@ interface GeminiLiveCallbacks {
     fun onGoAway(timeLeft: String?)
     fun onClosed(code: Int, reason: String)
     fun onFailure(message: String, statusCode: Int? = null)
+    fun onTelemetry(micSentDelta: Int, speakerReceivedDelta: Int, isModelSpeaking: Boolean) {}
+    fun onConnectionReconnecting(reason: String) {}
 }
 
 /**

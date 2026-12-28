@@ -277,6 +277,8 @@ open class LiveOverlayController(
     private fun bindStateInternal(state: LiveSessionUiState) {
         val accent = when {
             state.connectionState == LiveConnectionState.ERROR -> COLOR_DESTRUCTIVE
+            state.pendingActionApproval != null -> COLOR_AMBER
+            state.isPrivacyPaused -> COLOR_AMBER
             state.isExecutingAction -> COLOR_ACTION_VIOLET
             state.connectionState == LiveConnectionState.CONNECTING ||
                 state.connectionState == LiveConnectionState.RECONNECTING -> COLOR_AMBER
@@ -289,6 +291,8 @@ open class LiveOverlayController(
             state.connectionState == LiveConnectionState.CONNECTING -> "Hubung…"
             state.connectionState == LiveConnectionState.RECONNECTING -> "Coba ulang"
             state.connectionState == LiveConnectionState.ERROR -> "Error"
+            state.pendingActionApproval != null -> "Konfirmasi"
+            state.isPrivacyPaused -> "Privasi"
             state.isExecutingAction -> state.lastDeviceAction.ifBlank { "Aksi…" }.take(18)
             state.isModelSpeaking -> "Bicara…"
             state.isMicMuted -> "Bisukan"
@@ -302,6 +306,8 @@ open class LiveOverlayController(
         expandedCard?.background = buildRoundedBg(COLOR_SURFACE_DARK, accent, dp(18).toFloat(), dp(1.5f))
         pillLabel?.text = shortText
         expandedTitle?.text = when {
+            state.pendingActionApproval != null -> "Menunggu konfirmasi pengguna"
+            state.isPrivacyPaused -> "Privasi · Layar dijeda"
             state.isExecutingAction -> state.lastDeviceAction.ifBlank { "Menjalankan aksi…" }.take(28)
             state.lastDeviceAction.isNotBlank() -> state.lastDeviceAction.take(28)
             state.isModelSpeaking -> "Gemini Live · Bicara"

@@ -14,6 +14,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -597,5 +599,187 @@ class LiveSessionUiRobolectricTest {
 
         assertEquals(LiveTransportMode.WEBSOCKET, selectedMode)
         assertTrue(retried)
+    }
+
+    @Test
+    fun `pending approval card and privacy banner render and dispatch approve and deny callbacks`() {
+        var approved = false
+        var denied = false
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBSOCKET,
+                        isMicActive = false,
+                        isMicMuted = true,
+                        isPrivacyPaused = true,
+                        audioChunksReceived = 5,
+                        pendingActionApproval = com.adamstudio.workspace.data.model.LivePendingActionApproval(
+                            callId = "call_1",
+                            toolName = "clipboard_action",
+                            summary = "Baca clipboard",
+                            reason = "AI ingin membaca isi clipboard perangkat kamu.",
+                        ),
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                    onApprovePendingAction = { approved = true },
+                    onDenyPendingAction = { denied = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_privacy_paused_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_pending_approval_card").assertIsDisplayed()
+        composeRule.onNodeWithText("mic off · suara 5").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_approve_action_button").performClick()
+        composeRule.onNodeWithTag("live_deny_action_button").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(approved)
+        assertTrue(denied)
+    }
+
+    @Test
+    fun `stream tuning controls dispatch fps, quality, resolution, and system instruction updates`() {
+        var selectedFps = 0
+        var selectedQuality = 0
+        var selectedEdge = 0
+        var updatedInstruction = ""
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.IDLE,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                    onSelectFps = { selectedFps = it },
+                    onSelectJpegQuality = { selectedQuality = it },
+                    onSelectMaxEdgePx = { selectedEdge = it },
+                    onUpdateSystemInstruction = { updatedInstruction = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_fps_option_3").performScrollTo().performClick()
+        composeRule.onNodeWithTag("live_quality_option_80").performScrollTo().performClick()
+        composeRule.onNodeWithTag("live_resolution_option_1024").performScrollTo().performClick()
+        composeRule.onNodeWithTag("live_system_instruction_input").performScrollTo().performTextInput("Ringkas saja")
+        composeRule.waitForIdle()
+
+        assertEquals(3, selectedFps)
+        assertEquals(80, selectedQuality)
+        assertEquals(1024, selectedEdge)
+        assertEquals("Ringkas saja", updatedInstruction)
+    }
+
+    @Test
+    fun `reconnecting state renders RETRY badge and status message`() {
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.RECONNECTING,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                        statusMessage = "Menyambung ulang WebRTC…",
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("RETRY").assertIsDisplayed()
+        composeRule.onNodeWithText("Menyambung ulang WebRTC…").assertIsDisplayed()
+    }
+
+    @Test
+    fun `config panel shows Interactions API note for WebRTC default model and locks stream tuning controls while LIVE`() {
+        var fpsCalls = 0
+        var qualityCalls = 0
+        var edgeCalls = 0
+
+        composeRule.setContent {
+            AdamStudioTheme {
+                LiveSessionSheet(
+                    state = LiveSessionUiState(
+                        connectionState = LiveConnectionState.LIVE,
+                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeTransportMode = LiveTransportMode.WEBRTC,
+                    ),
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                    onSelectFps = { fpsCalls += 1 },
+                    onSelectJpegQuality = { qualityCalls += 1 },
+                    onSelectMaxEdgePx = { edgeCalls += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("WebRTC terhubung lewat endpoint Interactions API real-time. Untuk input teks terpisah, gunakan WebSocket.")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        composeRule.onNodeWithTag("live_fps_option_3").performScrollTo().performClick()
+        composeRule.onNodeWithTag("live_quality_option_80").performScrollTo().performClick()
+        composeRule.onNodeWithTag("live_resolution_option_1024").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, fpsCalls)
+        assertEquals(0, qualityCalls)
+        assertEquals(0, edgeCalls)
     }
 }

@@ -88,19 +88,18 @@ open class LiveDeviceActionExecutor(
             responseJson = JSONObject().put("ok", false).put("error", "Intent peluncuran untuk ${match.label} tidak tersedia."),
         )
 
-        val launched = runCatching {
-            ctx.startActivity(launchIntent)
-            true
-        }.getOrDefault(false)
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, launchIntent, match.label)
 
         return LiveActionExecutionResult(
-            summaryLabel = if (launched) "Membuka ${match.label}" else "Gagal membuka ${match.label}",
+            summaryLabel = if (launchResult.ok) "Membuka ${match.label}" else "Gagal membuka ${match.label}",
             responseJson = JSONObject()
-                .put("ok", launched)
+                .put("ok", launchResult.ok)
                 .put("appName", match.label)
                 .put("packageName", match.packageName)
                 .apply {
-                    if (!launched) put("error", "Sistem menolak membuka ${match.label}.")
+                    if (launchResult.viaAccessibility) put("viaAccessibility", true)
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Sistem menolak membuka ${match.label}." })
                 },
         )
     }
@@ -147,17 +146,17 @@ open class LiveDeviceActionExecutor(
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val ok = runCatching {
-            ctx.startActivity(intent)
-            true
-        }.getOrDefault(false)
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "URL")
 
         return LiveActionExecutionResult(
-            summaryLabel = if (ok) "Membuka link" else "Gagal membuka link",
+            summaryLabel = if (launchResult.ok) "Membuka link" else "Gagal membuka link",
             responseJson = JSONObject()
-                .put("ok", ok)
+                .put("ok", launchResult.ok)
                 .put("url", clean)
-                .apply { if (!ok) put("error", "Tidak ada browser yang bisa membuka URL ini.") },
+                .apply {
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Tidak ada browser yang bisa membuka URL ini." })
+                },
         )
     }
 

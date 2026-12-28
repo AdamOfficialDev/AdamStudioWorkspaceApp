@@ -279,6 +279,40 @@ class KeyPoolCooldownManager(
         }
     }
 
+    suspend fun recordLiveFailureIfApplicable(
+        apiKey: String,
+        model: String,
+        statusCode: Int?,
+        message: String,
+    ): Boolean {
+        val clean = apiKey.trim()
+        if (clean.isBlank()) return false
+        val inferredCode = statusCode ?: when {
+            message.contains("resource exhausted", ignoreCase = true) ||
+                message.contains("quota", ignoreCase = true) ||
+                message.contains("rate limit", ignoreCase = true) -> 429
+            message.contains("api key", ignoreCase = true) ||
+                message.contains("unauthenticated", ignoreCase = true) ||
+                message.contains("permission denied", ignoreCase = true) -> 403
+            else -> return false
+        }
+        val policy = classifyGeminiKeyFailure(
+            statusCode = inferredCode,
+            message = message.take(240),
+            rawBody = message,
+        ) ?: return false
+        recordCooldown(
+            apiKey = clean,
+            durationMs = policy.durationMs,
+            reason = policy.reason,
+            statusCode = policy.statusCode,
+            model = model,
+            message = message.take(160),
+            scope = policy.scope,
+        )
+        return true
+    }
+
     suspend fun clearAllCooldowns() {
         mutex.withLock {
             cooldownMap.clear()

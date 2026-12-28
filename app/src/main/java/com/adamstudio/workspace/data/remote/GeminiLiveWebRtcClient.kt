@@ -2,15 +2,21 @@ package com.adamstudio.workspace.data.remote
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -26,6 +32,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsReport
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
@@ -80,6 +87,25 @@ open class GeminiLiveWebRtcClient(
     private var previousAudioMode: Int? = null
     private var previousSpeakerphone: Boolean? = null
     private var focusRequest: AudioFocusRequest? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            // Transient focus loss during app launch; keep WebRTC pipeline warm without tearing down.
+        }
+    }
+    @Volatile
+    private var activeCallbacks: GeminiLiveCallbacks? = null
+    @Volatile
+    private var connectJob: Job? = null
+    @Volatile
+    private var iceDisconnectJob: Job? = null
+    @Volatile
+    private var statsJob: Job? = null
+    private var lastPacketsSent: Long = 0L
+    private var lastPacketsReceived: Long = 0L
+    private var lastAudioEnergy: Double = 0.0
+    private var lastModelSpeaking: Boolean = false
     private val interactionsParser = GeminiLiveInteractionsProtocol.InteractionsEventParser()
 
     override val isConnected: Boolean
@@ -112,14 +138,16 @@ open class GeminiLiveWebRtcClient(
         val myGen = generationCounter.incrementAndGet()
         activeApiKey = cleanKey
         activeAuthToken = ""
+        activeCallbacks = callbacks
         setupCompleteDispatched.set(false)
         remoteAnswerApplied.set(false)
         eventsChannelOpen.set(false)
         micMuted.set(false)
         videoEnabled.set(false)
+        resetTelemetryCounters()
         interactionsParser.reset()
 
-        ioScope.launch {
+        connectJob = ioScope.launch {
             try {
                 val interactionId = signalingClient.createInteraction(geminiBaseUrl, cleanKey, config)
                     .getOrElse { err ->
@@ -215,10 +243,57 @@ open class GeminiLiveWebRtcClient(
         ensureWebRtcInitialized(ctx)
 
         val egl = EglBase.create().also { eglBase = it }
+        // Disable hardware AEC/NS and low-latency mode to prevent double-stacking with WebRTC's
+        // software AEC3/NS and AAudio/OpenSL underruns that clip opening syllables after tool calls.
         val adm = JavaAudioDeviceModule.builder(ctx)
             .setAudioAttributes(audioAttrs)
-            .setUseHardwareAcousticEchoCanceler(true)
-            .setUseHardwareNoiseSuppressor(true)
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .setUseLowLatency(false)
+            .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                    if (isCurrent(myGen) && !errorMessage.isNullOrBlank()) {
+                        callbacks.onFailure("Inisialisasi mikrofon WebRTC gagal: $errorMessage")
+                    }
+                }
+
+                override fun onWebRtcAudioRecordStartError(
+                    errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                    errorMessage: String?,
+                ) {
+                    if (isCurrent(myGen) && !errorMessage.isNullOrBlank()) {
+                        callbacks.onFailure("Rekam mikrofon WebRTC gagal: $errorMessage")
+                    }
+                }
+
+                override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                    if (isCurrent(myGen) && !errorMessage.isNullOrBlank()) {
+                        callbacks.onFailure("Error mikrofon WebRTC: $errorMessage")
+                    }
+                }
+            })
+            .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                    if (isCurrent(myGen) && !errorMessage.isNullOrBlank()) {
+                        callbacks.onFailure("Inisialisasi speaker WebRTC gagal: $errorMessage")
+                    }
+                }
+
+                override fun onWebRtcAudioTrackStartError(
+                    errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                    errorMessage: String?,
+                ) {
+                    if (isCurrent(myGen) && !errorMessage.isNullOrBlank()) {
+                        callbacks.onFailure("Output speaker WebRTC gagal: $errorMessage")
+                    }
+                }
+
+                override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                    if (isCurrent(myGen) && !errorMessage.isNullOrBlank()) {
+                        callbacks.onFailure("Error speaker WebRTC: $errorMessage")
+                    }
+                }
+            })
             .createAudioDeviceModule()
             .also { audioDeviceModule = it }
 
@@ -245,10 +320,32 @@ open class GeminiLiveWebRtcClient(
                 override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                     if (!isCurrent(myGen)) return
                     when (state) {
-                        PeerConnection.IceConnectionState.FAILED ->
+                        PeerConnection.IceConnectionState.CONNECTED,
+                        PeerConnection.IceConnectionState.COMPLETED,
+                        -> {
+                            iceDisconnectJob?.cancel()
+                            iceDisconnectJob = null
+                        }
+                        PeerConnection.IceConnectionState.DISCONNECTED -> {
+                            iceDisconnectJob?.cancel()
+                            callbacks.onConnectionReconnecting("Jaringan WebRTC tidak stabil, mencoba memulihkan…")
+                            iceDisconnectJob = ioScope.launch {
+                                delay(ICE_DISCONNECT_GRACE_MS)
+                                if (isCurrent(myGen)) {
+                                    callbacks.onFailure("Koneksi media WebRTC terputus. Coba mulai ulang atau beralih ke WebSocket.")
+                                }
+                            }
+                        }
+                        PeerConnection.IceConnectionState.FAILED -> {
+                            iceDisconnectJob?.cancel()
+                            iceDisconnectJob = null
                             callbacks.onFailure("Koneksi media WebRTC (UDP/ICE) gagal. Coba beralih ke WebSocket di pengaturan Live.")
-                        PeerConnection.IceConnectionState.CLOSED ->
+                        }
+                        PeerConnection.IceConnectionState.CLOSED -> {
+                            iceDisconnectJob?.cancel()
+                            iceDisconnectJob = null
                             callbacks.onClosed(1000, "webrtc_closed")
+                        }
                         else -> Unit
                     }
                 }
@@ -266,8 +363,15 @@ open class GeminiLiveWebRtcClient(
                 override fun onAddStream(stream: MediaStream?) {}
                 override fun onRemoveStream(stream: MediaStream?) {}
                 override fun onRenegotiationNeeded() {}
-                override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {}
-                override fun onTrack(transceiver: RtpTransceiver?) {}
+                override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
+                    if (!isCurrent(myGen)) return
+                    configureRemoteAudioReceiver(receiver)
+                }
+
+                override fun onTrack(transceiver: RtpTransceiver?) {
+                    if (!isCurrent(myGen)) return
+                    configureRemoteAudioReceiver(transceiver?.receiver)
+                }
 
                 override fun onDataChannel(dc: DataChannel?) {
                     if (!isCurrent(myGen) || dc == null) return
@@ -348,7 +452,85 @@ open class GeminiLiveWebRtcClient(
     private fun maybeEmitSetupComplete(myGen: Long, callbacks: GeminiLiveCallbacks) {
         if (!isCurrent(myGen)) return
         if (remoteAnswerApplied.get() && eventsChannelOpen.get() && setupCompleteDispatched.compareAndSet(false, true)) {
+            startStatsPolling(myGen, callbacks)
             callbacks.onSetupComplete()
+        }
+    }
+
+    private fun configureRemoteAudioReceiver(receiver: RtpReceiver?) {
+        if (receiver == null) return
+        val track = runCatching { receiver.track() }.getOrNull()
+        if (track is AudioTrack) {
+            runCatching {
+                track.setEnabled(true)
+                track.setVolume(1.0)
+            }
+        }
+    }
+
+    private fun resetTelemetryCounters() {
+        lastPacketsSent = 0L
+        lastPacketsReceived = 0L
+        lastAudioEnergy = 0.0
+        lastModelSpeaking = false
+    }
+
+    private fun startStatsPolling(myGen: Long, callbacks: GeminiLiveCallbacks) {
+        statsJob?.cancel()
+        statsJob = ioScope.launch {
+            while (isActive && isCurrent(myGen)) {
+                val pc = synchronized(resourceLock) { peerConnection }
+                if (pc == null) break
+                val reportDeferred = CompletableDeferred<RTCStatsReport?>()
+                val requested = runCatching {
+                    pc.getStats { report -> reportDeferred.complete(report) }
+                    true
+                }.getOrDefault(false)
+                if (requested) {
+                    val report = withTimeoutOrNull(300L) { reportDeferred.await() }
+                    if (report != null && isCurrent(myGen)) {
+                        handleStatsReport(report, callbacks)
+                    }
+                }
+                delay(STATS_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    internal fun handleStatsReport(report: RTCStatsReport, callbacks: GeminiLiveCallbacks) {
+        var sentCount = lastPacketsSent
+        var recvCount = lastPacketsReceived
+        var audioLevel = 0.0
+        var totalEnergy = lastAudioEnergy
+        for (stat in report.statsMap.values) {
+            val members = stat.members
+            val kind = (members["kind"] as? String) ?: (members["mediaType"] as? String)
+            if (kind != "audio") continue
+            when (stat.type) {
+                "outbound-rtp" -> {
+                    (members["packetsSent"] as? Number)?.toLong()?.let { sentCount = it }
+                }
+                "inbound-rtp" -> {
+                    (members["packetsReceived"] as? Number)?.toLong()?.let { recvCount = it }
+                    (members["audioLevel"] as? Number)?.toDouble()?.let { audioLevel = it }
+                    (members["totalAudioEnergy"] as? Number)?.toDouble()?.let { totalEnergy = it }
+                }
+            }
+        }
+        val sentDelta = GeminiLiveWebRtcProtocol.computePacketDelta(lastPacketsSent, sentCount)
+        val recvDelta = GeminiLiveWebRtcProtocol.computePacketDelta(lastPacketsReceived, recvCount)
+        val energyDelta = (totalEnergy - lastAudioEnergy).coerceAtLeast(0.0)
+        val speaking = GeminiLiveWebRtcProtocol.isRemoteAudioSpeaking(audioLevel, energyDelta)
+        lastPacketsSent = sentCount
+        lastPacketsReceived = recvCount
+        lastAudioEnergy = totalEnergy
+        if (sentDelta > 0 || recvDelta > 0 || speaking != lastModelSpeaking) {
+            lastModelSpeaking = speaking
+            callbacks.onTelemetry(
+                micSentDelta = sentDelta,
+                speakerReceivedDelta = recvDelta,
+                isModelSpeaking = speaking,
+            )
         }
     }
 
@@ -545,12 +727,20 @@ open class GeminiLiveWebRtcClient(
 
     override fun disconnect() {
         generationCounter.incrementAndGet()
+        connectJob?.cancel()
+        connectJob = null
+        iceDisconnectJob?.cancel()
+        iceDisconnectJob = null
+        statsJob?.cancel()
+        statsJob = null
+        activeCallbacks = null
         val wasConnected = setupCompleteDispatched.getAndSet(false)
         remoteAnswerApplied.set(false)
         eventsChannelOpen.set(false)
         videoEnabled.set(false)
         activeApiKey = ""
         activeAuthToken = ""
+        resetTelemetryCounters()
         interactionsParser.reset()
 
         synchronized(resourceLock) {
@@ -655,12 +845,14 @@ open class GeminiLiveWebRtcClient(
                 .setUsage(resolvedUsage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(focusChangeListener)
                 .setWillPauseWhenDucked(false)
                 .build()
             focusRequest = req
             am.requestAudioFocus(req)
+            registerAudioDeviceCallback(am)
             attrs
         }.getOrElse {
             routeLabel = "Media"
@@ -671,8 +863,50 @@ open class GeminiLiveWebRtcClient(
         }
     }
 
+    private fun registerAudioDeviceCallback(am: AudioManager) {
+        if (audioDeviceCallback != null) return
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                reapplyCommunicationDeviceRoute(am)
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                reapplyCommunicationDeviceRoute(am)
+            }
+        }
+        runCatching {
+            am.registerAudioDeviceCallback(cb, mainHandler)
+            audioDeviceCallback = cb
+        }
+    }
+
+    private fun reapplyCommunicationDeviceRoute(am: AudioManager) {
+        if (peerConnection == null && !setupCompleteDispatched.get()) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val headset = devices.firstOrNull { isExternalHeadsetType(it.type) }
+                val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                val target = headset ?: speaker
+                if (target != null && am.setCommunicationDevice(target)) {
+                    routeLabel = if (headset != null) headsetLabelForType(headset.type) else "Speaker"
+                }
+            } else {
+                val hasExternal = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .any { isExternalHeadsetType(it.type) }
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = !hasExternal
+                routeLabel = if (hasExternal) "Headset" else "Speaker"
+            }
+        }
+    }
+
     private fun restoreAudioRouting() {
         val am = audioManager ?: return
+        audioDeviceCallback?.let { cb ->
+            runCatching { am.unregisterAudioDeviceCallback(cb) }
+            audioDeviceCallback = null
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 am.clearCommunicationDevice()
@@ -706,7 +940,9 @@ open class GeminiLiveWebRtcClient(
 
     companion object {
         private const val STREAM_ID = "adam_live_stream"
-        private const val ICE_GATHER_TIMEOUT_MS = 1_500L
+        private const val ICE_GATHER_TIMEOUT_MS = 3_000L
+        private const val ICE_DISCONNECT_GRACE_MS = 4_000L
+        private const val STATS_POLL_INTERVAL_MS = 350L
 
         private val webRtcInitialized = AtomicBoolean(false)
 
