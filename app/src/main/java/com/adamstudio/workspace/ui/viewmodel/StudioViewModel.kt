@@ -539,6 +539,7 @@ class StudioViewModel(
         actionExecutor = liveActionExecutor,
         saveTranscriptConversation = { conv -> repository.saveConversation(conv) },
         jarvisMemoryStore = jarvisMemoryStore,
+        workspaceTelemetryProvider = { liveWorkspaceBridge.buildLiveTelemetryContext() },
     )
 
     private lateinit var daytonaWorkspaceCoordinator: DaytonaWorkspaceCoordinator
@@ -1193,6 +1194,9 @@ class StudioViewModel(
     fun selectLiveJpegQuality(quality: Int) = liveSessionCoordinator.selectLiveJpegQuality(quality)
     fun selectLiveMaxFrameEdgePx(edgePx: Int) = liveSessionCoordinator.selectLiveMaxFrameEdgePx(edgePx)
     fun updateLiveSystemInstruction(instruction: String) = liveSessionCoordinator.updateLiveSystemInstruction(instruction)
+    fun updateLiveUiSubAgentModel(rawModel: String) = liveSessionCoordinator.updateLiveUiSubAgentModel(rawModel)
+    fun selectLiveUiSubAgentThinkingLevel(level: com.adamstudio.workspace.data.model.ThinkingLevel) =
+        liveSessionCoordinator.selectLiveUiSubAgentThinkingLevel(level)
     fun selectLiveWebRtcAudioMode(mode: com.adamstudio.workspace.data.model.LiveWebRtcAudioMode) =
         liveSessionCoordinator.setWebRtcAudioMode(mode)
     fun setLiveWebRtcAntiClipEnabled(enabled: Boolean) =

@@ -52,8 +52,13 @@ internal open class LiveDeviceActionExecutor(
     private val settingsProvider: (() -> AppSettings)? = null,
     private val liveSettingsSnapshotProvider: (() -> LiveToggleSnapshot)? = null,
     private val uiPlanner: (suspend (String) -> Result<String>)? = null,
+    private val uiPlannerWithImage: (suspend (prompt: String, frameJpeg: ByteArray?) -> Result<String>)? = null,
+    private val latestFrameJpegProvider: (suspend () -> ByteArray?)? = null,
     private val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
 ) {
+    @Volatile
+    var onUiMissionProgressListener: ((String) -> Unit)? = null
+
     private val orchestrator = LiveHarnessOrchestrator(
         runtime = LiveHarnessRuntime(
             context = context,
@@ -72,6 +77,17 @@ internal open class LiveDeviceActionExecutor(
             settingsProvider = settingsProvider,
             liveSettingsSnapshotProvider = liveSettingsSnapshotProvider,
             uiPlanner = uiPlanner,
+            uiPlannerWithImage = uiPlannerWithImage,
+            latestFrameJpegProvider = latestFrameJpegProvider ?: {
+                LiveScreenShareBridge.captureLatestFrameJpeg()
+                    ?: kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                        LiveDeviceControlBridge.activeService?.captureScreenshotJpeg(
+                            maxEdgePx = com.adamstudio.workspace.data.model.LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
+                            jpegQuality = 72,
+                        )
+                    }
+            },
+            onUiMissionProgress = { label -> onUiMissionProgressListener?.invoke(label) },
             webResearchExecutor = webResearchExecutor,
         ),
         openAppHandler = ::handleOpenApp,

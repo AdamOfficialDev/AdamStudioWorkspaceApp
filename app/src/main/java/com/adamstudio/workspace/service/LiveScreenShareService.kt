@@ -44,6 +44,9 @@ object LiveScreenShareBridge {
     private val _isPrivacyPaused = MutableStateFlow(false)
     val isPrivacyPaused: StateFlow<Boolean> = _isPrivacyPaused.asStateFlow()
 
+    private val _isLowBandwidthMode = MutableStateFlow(false)
+    val isLowBandwidthMode: StateFlow<Boolean> = _isLowBandwidthMode.asStateFlow()
+
     @Volatile
     var onFrameEncoded: ((ByteArray) -> Boolean)? = null
 
@@ -78,12 +81,65 @@ object LiveScreenShareBridge {
         }
     }
 
+    fun setLowBandwidthMode(enabled: Boolean) {
+        _isLowBandwidthMode.value = enabled
+    }
+
+    data class ActiveCaptureGeometry(
+        val displayWidthPx: Int = 0,
+        val displayHeightPx: Int = 0,
+        val frameWidthPx: Int = 0,
+        val frameHeightPx: Int = 0,
+        val rotationDegrees: Int = 0,
+        val orientation: String = "",
+    )
+
+    @Volatile
+    private var activeGeometry: ActiveCaptureGeometry = ActiveCaptureGeometry()
+
+    fun getActiveCaptureGeometry(): ActiveCaptureGeometry = activeGeometry
+
+    internal fun updateCaptureGeometry(
+        displayWidthPx: Int,
+        displayHeightPx: Int,
+        frameWidthPx: Int,
+        frameHeightPx: Int,
+        rotationDegrees: Int,
+        orientation: String,
+    ) {
+        activeGeometry = ActiveCaptureGeometry(
+            displayWidthPx = displayWidthPx.coerceAtLeast(0),
+            displayHeightPx = displayHeightPx.coerceAtLeast(0),
+            frameWidthPx = frameWidthPx.coerceAtLeast(0),
+            frameHeightPx = frameHeightPx.coerceAtLeast(0),
+            rotationDegrees = rotationDegrees,
+            orientation = orientation,
+        )
+    }
+
+    @Volatile
+    internal var latestFrameJpegProvider: (() -> ByteArray?)? = null
+
+    /**
+     * Returns the freshest frame directly from the active real-time MediaProjection stream
+     * (WebSocket JPEG cache or WebRTC ARGB buffer), returning null when sharing is off or paused
+     * for privacy on sensitive apps.
+     */
+    fun captureLatestFrameJpeg(): ByteArray? {
+        if (!_isScreenSharing.value || _isPrivacyPaused.value) return null
+        return runCatching { latestFrameJpegProvider?.invoke() }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     internal fun setSharingActive(active: Boolean, resolution: String = "") {
         _isScreenSharing.value = active
         _resolutionLabel.value = if (active) resolution else ""
         if (!active) {
             forceNextFrame.set(false)
             _isPrivacyPaused.value = false
+            _isLowBandwidthMode.value = false
+            latestFrameJpegProvider = null
+            activeGeometry = ActiveCaptureGeometry()
         }
     }
 }
@@ -105,6 +161,7 @@ class LiveScreenShareService : Service() {
     private val lastFrameSentMs = AtomicLong(0L)
     private val lastFrameSignature = AtomicLong(0L)
     private val hasFrameSignature = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val consecutiveStaticFrames = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile
     private var lastEncodedJpeg: ByteArray? = null
     @Volatile
@@ -130,7 +187,13 @@ class LiveScreenShareService : Service() {
                 runCatching { pushCachedFrameIfDue(fromHeartbeat = true) }
             } finally {
                 if (captureHandler === handler && virtualDisplay != null) {
-                    handler.postDelayed(this, keepaliveIntervalMs.coerceIn(350L, 900L))
+                    val adaptive = LiveScreenFrameEncoder.computeAdaptiveIntervals(
+                        baseMinIntervalMs = minFrameIntervalMs,
+                        baseKeepaliveMs = keepaliveIntervalMs,
+                        consecutiveStaticFrames = consecutiveStaticFrames.get(),
+                        isLowBandwidth = LiveScreenShareBridge.isLowBandwidthMode.value,
+                    )
+                    handler.postDelayed(this, adaptive.keepaliveMs.coerceIn(450L, 2_500L))
                 }
             }
         }
@@ -297,7 +360,10 @@ class LiveScreenShareService : Service() {
         mediaProjection = projection
         projection.registerCallback(projectionCallback, handler)
 
-        val (rawW, rawH, densityDpi) = resolveDisplayGeometry()
+        val realMetrics = LiveDisplayGeometry.resolveRealDisplayMetrics(this)
+        val rawW = realMetrics.widthPx.coerceAtLeast(320)
+        val rawH = realMetrics.heightPx.coerceAtLeast(320)
+        val densityDpi = realMetrics.densityDpi
         val scaled = LiveScreenFrameEncoder.calculateScaledSize(rawW, rawH, maxEdgePx)
         val reader = createConfiguredImageReader(scaled.width, scaled.height, handler)
         imageReader = reader
@@ -305,6 +371,14 @@ class LiveScreenShareService : Service() {
         activeRawHeight = rawH
         activeScaledWidth = scaled.width
         activeScaledHeight = scaled.height
+        LiveScreenShareBridge.updateCaptureGeometry(
+            displayWidthPx = rawW,
+            displayHeightPx = rawH,
+            frameWidthPx = scaled.width,
+            frameHeightPx = scaled.height,
+            rotationDegrees = realMetrics.rotationDegrees,
+            orientation = realMetrics.orientation,
+        )
         lastFrameSentMs.set(0L)
         lastFrameSignature.set(0L)
         hasFrameSignature.set(false)
@@ -371,12 +445,18 @@ class LiveScreenShareService : Service() {
                 )
                 val hadSig = hasFrameSignature.get()
                 val sigChanged = !hadSig || signature != lastFrameSignature.get()
+                val adaptive = LiveScreenFrameEncoder.computeAdaptiveIntervals(
+                    baseMinIntervalMs = minFrameIntervalMs,
+                    baseKeepaliveMs = keepaliveIntervalMs,
+                    consecutiveStaticFrames = consecutiveStaticFrames.get(),
+                    isLowBandwidth = LiveScreenShareBridge.isLowBandwidthMode.value,
+                )
 
                 if (!LiveScreenFrameEncoder.shouldSendFrame(
                         nowMs = now,
                         lastSentMs = prevMs,
-                        minIntervalMs = minFrameIntervalMs,
-                        keepaliveMs = keepaliveIntervalMs,
+                        minIntervalMs = adaptive.minIntervalMs,
+                        keepaliveMs = adaptive.keepaliveMs,
                         forced = forced,
                         signatureChanged = sigChanged,
                     )
@@ -393,10 +473,16 @@ class LiveScreenShareService : Service() {
                             width = frame.width,
                             height = frame.height,
                         )
+                        LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
                         val enqueued = argbCallback(frame.pixels, frame.width, frame.height)
                         if (shouldCommitFrameState(enqueued)) {
                             if (forced) {
                                 LiveScreenShareBridge.forceNextFrame.set(false)
+                            }
+                            if (sigChanged || forced) {
+                                consecutiveStaticFrames.set(0)
+                            } else {
+                                consecutiveStaticFrames.incrementAndGet()
                             }
                             lastFrameSignature.set(signature)
                             hasFrameSignature.set(true)
@@ -411,10 +497,16 @@ class LiveScreenShareService : Service() {
                 val jpeg = LiveScreenFrameEncoder.encodeImageToJpeg(image, jpegQuality, frameScratch)
                 if (jpeg != null && jpeg.isNotEmpty()) {
                     lastEncodedJpeg = jpeg
+                    LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
                     val enqueued = LiveScreenShareBridge.onFrameEncoded?.invoke(jpeg) == true
                     if (shouldCommitFrameState(enqueued)) {
                         if (forced) {
                             LiveScreenShareBridge.forceNextFrame.set(false)
+                        }
+                        if (sigChanged || forced) {
+                            consecutiveStaticFrames.set(0)
+                        } else {
+                            consecutiveStaticFrames.incrementAndGet()
                         }
                         lastFrameSignature.set(signature)
                         hasFrameSignature.set(true)
@@ -442,8 +534,14 @@ class LiveScreenShareService : Service() {
         val now = System.currentTimeMillis()
         val elapsed = (now - lastFrameSentMs.get()).coerceAtLeast(0L)
         val forced = LiveScreenShareBridge.forceNextFrame.get()
-        val due = (forced && elapsed >= minFrameIntervalMs.coerceAtMost(CACHED_REPUSH_MIN_MS)) ||
-            (fromHeartbeat && elapsed >= keepaliveIntervalMs)
+        val adaptive = LiveScreenFrameEncoder.computeAdaptiveIntervals(
+            baseMinIntervalMs = minFrameIntervalMs,
+            baseKeepaliveMs = keepaliveIntervalMs,
+            consecutiveStaticFrames = consecutiveStaticFrames.get(),
+            isLowBandwidth = LiveScreenShareBridge.isLowBandwidthMode.value,
+        )
+        val due = (forced && elapsed >= adaptive.minIntervalMs.coerceAtMost(CACHED_REPUSH_MIN_MS)) ||
+            (fromHeartbeat && elapsed >= adaptive.keepaliveMs)
         if (!due) return
 
         val argbCallback = LiveScreenShareBridge.onFrameArgb
@@ -454,6 +552,7 @@ class LiveScreenShareService : Service() {
             }.getOrDefault(false)
             if (sent) {
                 lastFrameSentMs.set(now)
+                if (fromHeartbeat && !forced) consecutiveStaticFrames.incrementAndGet()
             }
             return
         }
@@ -462,6 +561,7 @@ class LiveScreenShareService : Service() {
         val sent = runCatching { LiveScreenShareBridge.onFrameEncoded?.invoke(cached) == true }.getOrDefault(false)
         if (sent) {
             lastFrameSentMs.set(now)
+            if (fromHeartbeat && !forced) consecutiveStaticFrames.incrementAndGet()
         }
     }
 
@@ -472,12 +572,33 @@ class LiveScreenShareService : Service() {
     private fun maybeReconfigureDisplayForRotation() {
         val display = virtualDisplay ?: return
         val handler = captureHandler ?: return
-        val (rawW, rawH, densityDpi) = resolveDisplayGeometry()
-        if (rawW == activeRawWidth && rawH == activeRawHeight) return
+        val realMetrics = LiveDisplayGeometry.resolveRealDisplayMetrics(this)
+        val rawW = realMetrics.widthPx.coerceAtLeast(320)
+        val rawH = realMetrics.heightPx.coerceAtLeast(320)
+        val densityDpi = realMetrics.densityDpi
+        if (rawW == activeRawWidth && rawH == activeRawHeight) {
+            LiveScreenShareBridge.updateCaptureGeometry(
+                displayWidthPx = rawW,
+                displayHeightPx = rawH,
+                frameWidthPx = activeScaledWidth,
+                frameHeightPx = activeScaledHeight,
+                rotationDegrees = realMetrics.rotationDegrees,
+                orientation = realMetrics.orientation,
+            )
+            return
+        }
         val scaled = LiveScreenFrameEncoder.calculateScaledSize(rawW, rawH, maxEdgePx)
         if (scaled.width == activeScaledWidth && scaled.height == activeScaledHeight) {
             activeRawWidth = rawW
             activeRawHeight = rawH
+            LiveScreenShareBridge.updateCaptureGeometry(
+                displayWidthPx = rawW,
+                displayHeightPx = rawH,
+                frameWidthPx = scaled.width,
+                frameHeightPx = scaled.height,
+                rotationDegrees = realMetrics.rotationDegrees,
+                orientation = realMetrics.orientation,
+            )
             return
         }
 
@@ -506,7 +627,16 @@ class LiveScreenShareService : Service() {
         activeRawHeight = rawH
         activeScaledWidth = scaled.width
         activeScaledHeight = scaled.height
+        LiveScreenShareBridge.updateCaptureGeometry(
+            displayWidthPx = rawW,
+            displayHeightPx = rawH,
+            frameWidthPx = scaled.width,
+            frameHeightPx = scaled.height,
+            rotationDegrees = realMetrics.rotationDegrees,
+            orientation = realMetrics.orientation,
+        )
         hasFrameSignature.set(false)
+        consecutiveStaticFrames.set(0)
         lastEncodedJpeg = null
         lastArgbFrame = null
         LiveScreenShareBridge.forceNextFrame.set(true)
@@ -515,7 +645,7 @@ class LiveScreenShareService : Service() {
 
     private fun resolveDisplayGeometry(): Triple<Int, Int, Int> {
         val real = LiveDisplayGeometry.resolveRealDisplayMetrics(this)
-        return Triple(real.widthPx.coerceAtLeast(360), real.heightPx.coerceAtLeast(640), real.densityDpi)
+        return Triple(real.widthPx.coerceAtLeast(320), real.heightPx.coerceAtLeast(320), real.densityDpi)
     }
 
     private fun teardownCapture() {
@@ -538,15 +668,40 @@ class LiveScreenShareService : Service() {
         frameScratch.release()
         lastEncodedJpeg = null
         lastArgbFrame = null
+        LiveScreenShareBridge.latestFrameJpegProvider = null
         activeRawWidth = 0
         activeRawHeight = 0
         activeScaledWidth = 0
         activeScaledHeight = 0
         hasFrameSignature.set(false)
         lastFrameSignature.set(0L)
+        consecutiveStaticFrames.set(0)
         runCatching { captureThread?.quitSafely() }
         captureThread = null
         captureHandler = null
+    }
+
+    private fun snapshotLatestFrameJpeg(): ByteArray? {
+        if (LiveScreenShareBridge.isPrivacyPaused.value) return null
+        val cachedJpeg = lastEncodedJpeg
+        if (cachedJpeg != null && cachedJpeg.isNotEmpty()) return cachedJpeg
+        val cachedArgb = lastArgbFrame ?: return null
+        val targetMaxEdge = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX
+        val scaled = LiveScreenFrameEncoder.calculateScaledSize(cachedArgb.width, cachedArgb.height, targetMaxEdge)
+        val realMetrics = LiveDisplayGeometry.resolveRealDisplayMetrics(this)
+        LiveScreenShareBridge.updateCaptureGeometry(
+            displayWidthPx = activeRawWidth.takeIf { it > 0 } ?: realMetrics.widthPx,
+            displayHeightPx = activeRawHeight.takeIf { it > 0 } ?: realMetrics.heightPx,
+            frameWidthPx = scaled.width,
+            frameHeightPx = scaled.height,
+            rotationDegrees = realMetrics.rotationDegrees,
+            orientation = realMetrics.orientation,
+        )
+        return LiveScreenFrameEncoder.encodeArgbFrameToJpeg(
+            frame = cachedArgb,
+            jpegQuality = jpegQuality.coerceIn(60, 75),
+            maxEdgePx = targetMaxEdge,
+        )
     }
 
     private fun stopForegroundCompat() {

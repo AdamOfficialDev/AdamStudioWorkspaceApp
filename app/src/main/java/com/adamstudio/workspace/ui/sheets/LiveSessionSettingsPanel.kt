@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -62,7 +60,11 @@ import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LivePersonaStyle
 import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
+import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
+import com.adamstudio.workspace.ui.components.LiveUiSubAgentConfigBlock
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
@@ -85,6 +87,9 @@ internal data class LiveSettingsSnapshot(
     val streamJpegQuality: Int,
     val streamMaxEdgePx: Int,
     val customSystemInstruction: String,
+    val uiSubAgentModel: String = "",
+    val uiSubAgentDefaultModel: String = ModelCatalog.DEFAULT_FAST_MODEL_ID,
+    val uiSubAgentThinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
     val webRtcAudioMode: LiveWebRtcAudioMode,
     val webRtcAntiClipEnabled: Boolean,
     val isLocked: Boolean,
@@ -153,6 +158,8 @@ internal fun LiveSessionSettingsPanel(
     onRequestContactsPermission: () -> Unit = {},
     onRequestCalendarPermission: () -> Unit = {},
     onRequestLocationPermission: () -> Unit = {},
+    onUpdateUiSubAgentModel: (String) -> Unit = {},
+    onSelectUiSubAgentThinkingLevel: (ThinkingLevel) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     val editable = !snapshot.isLocked
@@ -397,6 +404,28 @@ internal fun LiveSessionSettingsPanel(
                 }
             }
 
+            // Card 1A: Sub-Agen UI (Navigator) — Always editable & non-hardcoded
+            item(key = "section_ui_subagent") {
+                val effectiveSubAgent = ModelCatalog.normalizeModelIdInput(snapshot.uiSubAgentModel)
+                    .ifBlank { snapshot.uiSubAgentDefaultModel.ifBlank { ModelCatalog.DEFAULT_FAST_MODEL_ID } }
+                SettingsGroupCard(
+                    title = "SUB-AGEN UI (NAVIGATOR)",
+                    icon = Icons.Filled.AutoAwesome,
+                    accent = colors.violet,
+                    subtitle = "Langsung berlaku untuk misi klik layar berikutnya (preset atau ID manual).",
+                ) {
+                    LiveUiSubAgentConfigBlock(
+                        explicitModel = snapshot.uiSubAgentModel,
+                        effectiveModel = effectiveSubAgent,
+                        thinkingLevel = snapshot.uiSubAgentThinkingLevel,
+                        onModelChange = onUpdateUiSubAgentModel,
+                        onThinkingLevelChange = onSelectUiSubAgentThinkingLevel,
+                        accent = colors.violet,
+                        tagPrefix = "live_ui_subagent",
+                    )
+                }
+            }
+
             // Card 1B: Roleplay Persona & Adaptive Free-Will Harness (Adam)
             item(key = "section_persona_harness") {
                 SettingsGroupCard(
@@ -490,36 +519,38 @@ internal fun LiveSessionSettingsPanel(
                         letterSpacing = 0.7.sp,
                         color = colors.mutedForeground,
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LiveModelCatalog.PRESET_VOICES.forEach { voice ->
-                            val selected = snapshot.voiceName.equals(voice, ignoreCase = true)
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.55f))
-                                    .border(
-                                        1.dp,
-                                        if (selected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.55f),
-                                        RoundedCornerShape(50),
-                                    )
-                                    .clickable(enabled = editable) { onSelectVoice(voice) }
-                                    .padding(horizontal = 13.dp, vertical = 8.dp)
-                                    .testTag("live_voice_option_$voice"),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = voice,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) colors.primary else colors.foreground,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    StudioBalancedGrid(
+                        items = LiveModelCatalog.PRESET_VOICES,
+                        columns = 3,
+                        horizontalSpacing = 6.dp,
+                        verticalSpacing = 6.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { voice ->
+                        val selected = snapshot.voiceName.equals(voice, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_voice_option_$voice")
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .background(if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.55f))
+                                .border(
+                                    1.dp,
+                                    if (selected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.55f),
+                                    RoundedCornerShape(50),
                                 )
-                            }
+                                .clickable(enabled = editable) { onSelectVoice(voice) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = voice,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) colors.primary else colors.foreground,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
 

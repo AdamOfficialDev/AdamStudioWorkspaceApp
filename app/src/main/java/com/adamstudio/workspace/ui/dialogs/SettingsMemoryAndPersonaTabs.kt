@@ -47,6 +47,7 @@ import com.adamstudio.workspace.data.model.ContextMode
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.PersonaCatalog
 import com.adamstudio.workspace.data.model.SttMode
+import com.adamstudio.workspace.ui.components.LiveUiSubAgentConfigBlock
 import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioHorizontalScrollRow
 import com.adamstudio.workspace.ui.components.StudioInputField
@@ -350,6 +351,37 @@ internal fun SettingsPersonaTab(
                 }
             }
         }
+    }
+
+    StudioSectionSurface(accent = colors.violet) {
+        SectionTitleWithIcon(
+            icon = Icons.Filled.Bolt,
+            title = "Sub-Agen UI (Live Navigator)",
+            accent = colors.violet,
+        )
+        Text(
+            text = "Atur model dan thinking level khusus sub-agen klik layar (delegate_ui_mission). Bebas pilih preset atau ketik ID model kustom.",
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 11.5.sp,
+            color = colors.mutedForeground,
+        )
+        val effectiveSubAgentModel = ModelCatalog.resolveLiveUiSubAgentModel(
+            explicitModel = draft.liveUiSubAgentModel,
+            geminiBaseUrl = draft.geminiBaseUrl,
+            enableTieredRouting = draft.enableTieredModelRouting,
+            fastModelOverride = draft.tieredFastModel,
+            reviewModelOverride = draft.tieredWorkerModel,
+            fallbackModel = draft.fallbackModel,
+        )
+        LiveUiSubAgentConfigBlock(
+            explicitModel = draft.liveUiSubAgentModel,
+            effectiveModel = effectiveSubAgentModel,
+            thinkingLevel = draft.liveUiSubAgentThinkingLevel,
+            onModelChange = { onDraftChange(draft.copy(liveUiSubAgentModel = it)) },
+            onThinkingLevelChange = { onDraftChange(draft.copy(liveUiSubAgentThinkingLevel = it)) },
+            accent = colors.violet,
+            tagPrefix = "settings_ui_subagent",
+        )
     }
 
     StudioSectionSurface(accent = colors.emerald) {

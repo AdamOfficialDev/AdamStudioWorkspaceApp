@@ -18,6 +18,8 @@ import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.harness.transport.INLINE_ATTACHMENT_MAX_BYTES
 import com.adamstudio.workspace.harness.transport.extractGeminiErrorMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -93,20 +95,69 @@ internal object SingleTurnAiService {
         rawApiKeys: String,
         maxTokens: Int = 2048,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+        inlineImageJpeg: ByteArray? = null,
+        inlineImageMimeType: String = "image/jpeg",
+        temperature: Double? = null,
+        thinkingLevel: com.adamstudio.workspace.data.model.ThinkingLevel? = null,
+        callTimeoutMs: Long? = null,
+        maxKeyAttempts: Int? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
         val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
         if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
         val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
         val primaryModel = ModelCatalog.normalizeModelIdInput(preferredModel).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val models = listOf(primaryModel)
+        val reqParts = JSONArray().put(JSONObject().put("text", prompt))
+        if (inlineImageJpeg != null && inlineImageJpeg.isNotEmpty()) {
+            val encoded = Base64.encodeToString(inlineImageJpeg, Base64.NO_WRAP)
+            reqParts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", inlineImageMimeType.ifBlank { "image/jpeg" })
+                        .put("data", encoded),
+                ),
+            )
+        }
+        val genCfg = JSONObject().put("maxOutputTokens", maxTokens)
+        if (temperature != null) genCfg.put("temperature", temperature)
+        if (thinkingLevel != null) {
+            val caps = ModelCatalog.getModelThinkingCapabilities(primaryModel)
+            if (caps.supported) {
+                val effectiveLevel = ModelCatalog.resolveValidThinkingLevel(primaryModel, thinkingLevel)
+                val apiLevel = ModelCatalog.THINKING_LEVEL_META[effectiveLevel]?.apiValue ?: "MINIMAL"
+                genCfg.put(
+                    "thinkingConfig",
+                    JSONObject()
+                        .put("includeThoughts", false)
+                        .put("thinkingLevel", apiLevel),
+                )
+            }
+        }
+        val client = if (callTimeoutMs != null && callTimeoutMs > 0L) {
+            runtime.quickClient.newBuilder()
+                .callTimeout(callTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .readTimeout(callTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .connectTimeout(callTimeoutMs.coerceAtMost(8_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            runtime.quickClient
+        }
         var lastErr = "Gagal memanggil Gemini."
         for (m in models) {
-            val candidates = runtime.keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
+            currentCoroutineContext().ensureActive()
+            val allCandidates = runtime.keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
+            val candidates = if (maxKeyAttempts != null && maxKeyAttempts > 0) {
+                allCandidates.take(maxKeyAttempts)
+            } else {
+                allCandidates
+            }
             val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
             for (cand in candidates) {
+                currentCoroutineContext().ensureActive()
                 val payload = JSONObject()
-                    .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-                    .put("generationConfig", JSONObject().put("maxOutputTokens", maxTokens))
+                    .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", reqParts)))
+                    .put("generationConfig", genCfg)
                 val req = Request.Builder()
                     .url(endpoint)
                     .addHeader("Content-Type", "application/json")
@@ -114,7 +165,7 @@ internal object SingleTurnAiService {
                     .post(payload.toString().toRequestBody(runtime.mediaJson))
                     .build()
                 val foundText = suspendRunCatching {
-                    runtime.quickClient.newCall(req).executeCancellable(runtime.activeCalls) { resp ->
+                    client.newCall(req).executeCancellable(runtime.activeCalls) { resp ->
                         val raw = resp.body?.string().orEmpty()
                         if (resp.isSuccessful) {
                             val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)

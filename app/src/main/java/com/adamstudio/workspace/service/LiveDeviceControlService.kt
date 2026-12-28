@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -14,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -26,9 +28,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Immutable snapshot of an indexed interactive node captured by [LiveDeviceControlService.dumpScreenElements].
@@ -53,6 +58,11 @@ data class IndexedScreenNode(
     val editable: Boolean,
     val scrollable: Boolean,
     val enabled: Boolean,
+    val checkable: Boolean = false,
+    val checked: Boolean = false,
+    val px: Int = rect.centerX(),
+    val py: Int = rect.centerY(),
+    val scrollAxis: String = "",
 ) {
     val bestLabel: String
         get() = listOf(text, desc, hint, viewId).firstOrNull { it.isNotBlank() }.orEmpty()
@@ -150,6 +160,12 @@ open class LiveDeviceControlService : AccessibilityService() {
 
     @Volatile
     private var lastObservedPackage: String = ""
+
+    @Volatile
+    private var lastScreenshotFrameW: Int = 0
+
+    @Volatile
+    private var lastScreenshotFrameH: Int = 0
 
     data class StandbyScreenSnapshot(
         val packageName: String,
@@ -250,9 +266,24 @@ open class LiveDeviceControlService : AccessibilityService() {
 
     open fun getSnapshotNodes(): List<IndexedScreenNode> = lastIndexedNodes.values.sortedBy { it.index }
 
+    protected open fun resolveActiveDisplayMetrics(): LiveDisplayGeometry.RealDisplayMetrics {
+        return LiveDisplayGeometry.resolveRealDisplayMetrics(this)
+    }
+
+    protected open fun activeFrameDimensions(): Pair<Int, Int> {
+        val bridgeGeo = LiveScreenShareBridge.getActiveCaptureGeometry()
+        if (LiveScreenShareBridge.isScreenSharing.value && bridgeGeo.frameWidthPx > 0 && bridgeGeo.frameHeightPx > 0) {
+            return bridgeGeo.frameWidthPx to bridgeGeo.frameHeightPx
+        }
+        if (lastScreenshotFrameW > 0 && lastScreenshotFrameH > 0) {
+            return lastScreenshotFrameW to lastScreenshotFrameH
+        }
+        return 0 to 0
+    }
+
     private fun screenDimensions(): Pair<Int, Int> {
-        val real = LiveDisplayGeometry.resolveRealDisplayMetrics(this)
-        return Pair(real.widthPx.coerceAtLeast(360), real.heightPx.coerceAtLeast(640))
+        val real = resolveActiveDisplayMetrics()
+        return Pair(real.widthPx.coerceAtLeast(320), real.heightPx.coerceAtLeast(320))
     }
 
     open fun getCurrentForegroundPackage(): String = currentPrimaryAppPackage()
@@ -263,7 +294,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             .ifBlank { roots.firstOrNull()?.first?.packageName?.toString().orEmpty() }
     }
 
-    private fun collectCandidateRoots(): List<Pair<AccessibilityNodeInfo, String>> {
+    internal open fun collectCandidateRoots(): List<Pair<AccessibilityNodeInfo, String>> {
         val ownPackage = packageName
         val result = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
         val winList = runCatching { windows }.getOrNull().orEmpty()
@@ -352,7 +383,10 @@ open class LiveDeviceControlService : AccessibilityService() {
             val json: JSONObject,
         )
 
-        val (screenW, screenH) = screenDimensions()
+        val displayMetrics = resolveActiveDisplayMetrics()
+        val screenW = displayMetrics.widthPx.coerceAtLeast(320)
+        val screenH = displayMetrics.heightPx.coerceAtLeast(320)
+        val (frameW, frameH) = activeFrameDimensions()
         val drafts = mutableListOf<DraftEntry>()
         val seenKeys = HashSet<String>()
         val activeWindowTitles = mutableListOf<String>()
@@ -432,7 +466,14 @@ open class LiveDeviceControlService : AccessibilityService() {
             val focused = node.isFocused
 
             val hasSemantics = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() || stateDesc.isNotEmpty()
-            val isInteractive = editable || clickable || longClickable || scrollable || checkable
+            val descendantCheckableState = if (!checkable && clickable && !scrollable && depth > 0) {
+                findSingleDescendantCheckableState(node)
+            } else {
+                null
+            }
+            val effectiveCheckable = checkable || descendantCheckableState != null
+            val effectiveChecked = if (checkable) checked else (descendantCheckableState ?: false)
+            val isInteractive = editable || clickable || longClickable || scrollable || effectiveCheckable
 
             if (hasSemantics || (isInteractive && depth > 0)) {
                 val rect = Rect()
@@ -447,9 +488,20 @@ open class LiveDeviceControlService : AccessibilityService() {
                     val clampedRight = rect.right.coerceIn(0, screenW)
                     val clampedBottom = rect.bottom.coerceIn(0, screenH)
                     val clampedRect = Rect(clampedLeft, clampedTop, clampedRight, clampedBottom)
-                    val cx = ((clampedLeft + clampedRight) / 2).coerceIn(0, screenW)
-                    val cy = ((clampedTop + clampedBottom) / 2).coerceIn(0, screenH)
+                    val cx = ((clampedLeft + clampedRight) / 2).coerceIn(0, (screenW - 1).coerceAtLeast(0))
+                    val cy = ((clampedTop + clampedBottom) / 2).coerceIn(0, (screenH - 1).coerceAtLeast(0))
                     val (xNorm, yNorm) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
+                    val scrollAxis = if (scrollable) {
+                        val actionIds = runCatching { node.actionList.map { it.id } }.getOrDefault(emptyList())
+                        LiveGeometryGuard.detectScrollAxis(
+                            actionIds = actionIds,
+                            className = className,
+                            rect = clampedRect,
+                            screenH = screenH,
+                        )
+                    } else {
+                        ""
+                    }
 
                     val dedupKey = buildDedupKey(
                         text = text,
@@ -466,7 +518,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                         val isFullScreen = LiveGeometryGuard.isFullScreenContainer(clampedRect, screenW, screenH)
                         val priority = when {
                             hasSemantics && !isFullScreen -> 0
-                            (clickable || editable || longClickable || checkable) && !isFullScreen -> 1
+                            (clickable || editable || longClickable || effectiveCheckable) && !isFullScreen -> 1
                             scrollable -> 2
                             else -> 3
                         }
@@ -490,6 +542,11 @@ open class LiveDeviceControlService : AccessibilityService() {
                             editable = editable,
                             scrollable = scrollable,
                             enabled = enabled,
+                            checkable = effectiveCheckable,
+                            checked = effectiveChecked,
+                            px = cx,
+                            py = cy,
+                            scrollAxis = scrollAxis,
                         )
 
                         val (normL, normT) = LiveDisplayGeometry.pixelToNormalizedRounded(clampedLeft, clampedTop, screenW, screenH)
@@ -499,12 +556,20 @@ open class LiveDeviceControlService : AccessibilityService() {
                             .put(normT)
                             .put(normR)
                             .put(normB)
+                        val pixelBounds = JSONArray()
+                            .put(clampedLeft)
+                            .put(clampedTop)
+                            .put(clampedRight)
+                            .put(clampedBottom)
 
                         val obj = JSONObject()
                             .put("index", 0)
                             .put("x", xNorm)
                             .put("y", yNorm)
+                            .put("px", cx)
+                            .put("py", cy)
                             .put("bounds", normBounds)
+                            .put("pixelBounds", pixelBounds)
                         if (text.isNotEmpty()) obj.put("text", text.take(80))
                         if (isPassword) obj.put("isPassword", true)
                         if (isSensitiveApp) obj.put("sensitiveScreen", true)
@@ -516,8 +581,11 @@ open class LiveDeviceControlService : AccessibilityService() {
                         if (clickable) obj.put("clickable", true)
                         if (longClickable) obj.put("longClickable", true)
                         if (editable) obj.put("editable", true)
-                        if (scrollable) obj.put("scrollable", true)
-                        if (checkable) obj.put("checked", checked)
+                        if (scrollable) {
+                            obj.put("scrollable", true)
+                            if (scrollAxis.isNotEmpty()) obj.put("scrollAxis", scrollAxis)
+                        }
+                        if (effectiveCheckable) obj.put("checked", effectiveChecked)
                         if (selected) obj.put("selected", true)
                         if (!enabled) obj.put("enabled", false)
                         if (focused) obj.put("focused", true)
@@ -569,6 +637,28 @@ open class LiveDeviceControlService : AccessibilityService() {
         val arr = JSONArray()
         collectedJson.forEach { arr.put(it) }
 
+        val scrollContainersArr = JSONArray()
+        collectedNodes
+            .filter { it.scrollable && it.scrollAxis.isNotEmpty() }
+            .sortedByDescending { it.rect.width().toLong() * it.rect.height().toLong() }
+            .take(6)
+            .forEach { sc ->
+                val scObj = JSONObject()
+                    .put("index", sc.index)
+                    .put("axis", sc.scrollAxis)
+                    .put(
+                        "pixelBounds",
+                        JSONArray()
+                            .put(sc.rect.left)
+                            .put(sc.rect.top)
+                            .put(sc.rect.right)
+                            .put(sc.rect.bottom),
+                    )
+                if (sc.viewId.isNotEmpty()) scObj.put("viewId", sc.viewId)
+                if (sc.className.isNotEmpty()) scObj.put("class", sc.className)
+                scrollContainersArr.put(scObj)
+            }
+
         val sensitiveForeground = com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(primaryPackage) ||
             collectedJson.any { it.optBoolean("sensitiveScreen", false) }
         if (LiveScreenShareBridge.isScreenSharing.value) {
@@ -582,11 +672,23 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("windowCount", roots.size)
             .put("keyboardOpen", isKeyboardOpen())
             .put("coordinateSpace", "real_display_0_1000")
+            .put("pixelCoordinatesSupported", true)
             .put("screenWidth", screenW)
             .put("screenHeight", screenH)
+            .put("screenWidthPx", screenW)
+            .put("screenHeightPx", screenH)
+            .put("orientation", displayMetrics.orientation)
+            .put("rotationDegrees", displayMetrics.rotationDegrees)
             .apply {
+                if (frameW > 0 && frameH > 0) {
+                    put("frameWidthPx", frameW)
+                    put("frameHeightPx", frameH)
+                }
                 if (activeWindowTitles.isNotEmpty() && !sensitiveForeground) {
                     put("titles", JSONArray(activeWindowTitles))
+                }
+                if (scrollContainersArr.length() > 0 && !sensitiveForeground) {
+                    put("scrollContainers", scrollContainersArr)
                 }
             }
             .put("elementCount", collectedJson.size)
@@ -600,7 +702,9 @@ open class LiveDeviceControlService : AccessibilityService() {
     }
 
     suspend fun tapPixel(px: Int, py: Int, durationMs: Long = 80L): JSONObject {
-        val (screenW, screenH) = screenDimensions()
+        val metrics = resolveActiveDisplayMetrics()
+        val screenW = metrics.widthPx.coerceAtLeast(320)
+        val screenH = metrics.heightPx.coerceAtLeast(320)
         val safePx = px.coerceIn(0, (screenW - 1).coerceAtLeast(0))
         val safePy = py.coerceIn(0, (screenH - 1).coerceAtLeast(0))
         val (xNorm, yNorm) = LiveDisplayGeometry.pixelToNormalizedRounded(safePx, safePy, screenW, screenH)
@@ -614,16 +718,48 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("py", safePy)
             .put("screenWidth", screenW)
             .put("screenHeight", screenH)
+            .put("screenWidthPx", screenW)
+            .put("screenHeightPx", screenH)
+            .put("orientation", metrics.orientation)
+            .put("rotationDegrees", metrics.rotationDegrees)
             .apply {
                 if (hitLabel.isNotBlank()) put("tappedElement", hitLabel)
                 if (!ok) put("error", "Gesture tap ditolak atau dibatalkan oleh sistem.")
             }
     }
 
+    open suspend fun tapAt(
+        x: Double? = null,
+        y: Double? = null,
+        px: Double? = null,
+        py: Double? = null,
+        coordSpace: String? = null,
+        durationMs: Long = 80L,
+    ): JSONObject {
+        val metrics = resolveActiveDisplayMetrics()
+        val screenW = metrics.widthPx.coerceAtLeast(320)
+        val screenH = metrics.heightPx.coerceAtLeast(320)
+        val (frameW, frameH) = activeFrameDimensions()
+        val resolved = LiveGeometryGuard.resolvePointToPixel(
+            x = x,
+            y = y,
+            px = px,
+            py = py,
+            coordSpaceRaw = coordSpace,
+            screenW = screenW,
+            screenH = screenH,
+            frameW = frameW,
+            frameH = frameH,
+        ) ?: return JSONObject()
+            .put("ok", false)
+            .put("error", "Koordinat x/y atau px/py wajib diisi.")
+
+        return tapPixel(resolved.px, resolved.py, durationMs)
+            .put("coordSpaceUsed", resolved.coordSpace.wireName)
+    }
+
     suspend fun tapNormalized(xNorm: Double, yNorm: Double, durationMs: Long = 80L): JSONObject {
-        val (screenW, screenH) = screenDimensions()
-        val (px, py) = LiveDeviceActionExecutor.normalizedToPixel(xNorm, yNorm, screenW, screenH)
-        return tapPixel(px, py, durationMs)
+        return tapAt(x = xNorm, y = yNorm, coordSpace = LiveGeometryGuard.CoordSpace.NORMALIZED.wireName, durationMs = durationMs)
     }
 
     open suspend fun tapNodeByIndex(index: Int): JSONObject {
@@ -656,7 +792,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             while (clickableNode != null && depthUp < 6) {
                 val candRect = Rect()
                 clickableNode.getBoundsInScreen(candRect)
-                if (depthUp > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH)) {
+                if (depthUp > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH, clickableNode.isScrollable)) {
                     break
                 }
                 if (depthUp == 0 && !snapWasFullScreen && LiveGeometryGuard.isFullScreenContainer(candRect, screenW, screenH)) {
@@ -727,7 +863,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         while (clickableNode != null && depthUp < 6) {
             val candRect = Rect()
             clickableNode.getBoundsInScreen(candRect)
-            if (depthUp > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH)) {
+            if (depthUp > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH, clickableNode.isScrollable)) {
                 break
             }
             if (clickableNode.isClickable) {
@@ -760,7 +896,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             while (clickableNode != null && depthUp < 6) {
                 val candRect = Rect()
                 clickableNode.getBoundsInScreen(candRect)
-                if (depthUp > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH)) {
+                if (depthUp > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH, clickableNode.isScrollable)) {
                     break
                 }
                 if (depthUp == 0 && !snapWasFullScreen && LiveGeometryGuard.isFullScreenContainer(candRect, screenW, screenH)) {
@@ -806,9 +942,26 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("error", "Elemen \"${snapshot.bestLabel}\" tidak lagi tersedia di layar aktif.")
     }
 
-    suspend fun longPressNormalized(xNorm: Double, yNorm: Double, durationMs: Long = 700L): JSONObject {
+    open suspend fun longPressAt(
+        x: Double? = null,
+        y: Double? = null,
+        px: Double? = null,
+        py: Double? = null,
+        coordSpace: String? = null,
+        durationMs: Long = 700L,
+    ): JSONObject {
         val bounded = durationMs.coerceIn(450L, 2_000L)
-        return tapNormalized(xNorm, yNorm, durationMs = bounded).put("durationMs", bounded)
+        return tapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace, durationMs = bounded)
+            .put("durationMs", bounded)
+    }
+
+    suspend fun longPressNormalized(xNorm: Double, yNorm: Double, durationMs: Long = 700L): JSONObject {
+        return longPressAt(
+            x = xNorm,
+            y = yNorm,
+            coordSpace = LiveGeometryGuard.CoordSpace.NORMALIZED.wireName,
+            durationMs = durationMs,
+        )
     }
 
     suspend fun longPressElement(query: String? = null, index: Int? = null, durationMs: Long = 700L): JSONObject {
@@ -830,7 +983,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 while (target != null && up < 5) {
                     val candRect = Rect()
                     target.getBoundsInScreen(candRect)
-                    if (up > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH)) {
+                    if (up > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH, target.isScrollable)) {
                         break
                     }
                     if (target.isLongClickable && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
@@ -880,7 +1033,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         while (target != null && up < 5) {
             val candRect = Rect()
             target.getBoundsInScreen(candRect)
-            if (up > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH)) {
+            if (up > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH, target.isScrollable)) {
                 break
             }
             if (target.isLongClickable && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
@@ -897,11 +1050,33 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("durationMs", bounded)
     }
 
-    suspend fun doubleTapNormalized(xNorm: Double, yNorm: Double): JSONObject {
-        val (screenW, screenH) = screenDimensions()
-        val (px, py) = LiveDeviceActionExecutor.normalizedToPixel(xNorm, yNorm, screenW, screenH)
-        val path1 = Path().apply { moveTo(px.toFloat(), py.toFloat()) }
-        val path2 = Path().apply { moveTo(px.toFloat(), py.toFloat()) }
+    open suspend fun doubleTapAt(
+        x: Double? = null,
+        y: Double? = null,
+        px: Double? = null,
+        py: Double? = null,
+        coordSpace: String? = null,
+    ): JSONObject {
+        val metrics = resolveActiveDisplayMetrics()
+        val screenW = metrics.widthPx.coerceAtLeast(320)
+        val screenH = metrics.heightPx.coerceAtLeast(320)
+        val (frameW, frameH) = activeFrameDimensions()
+        val resolved = LiveGeometryGuard.resolvePointToPixel(
+            x = x,
+            y = y,
+            px = px,
+            py = py,
+            coordSpaceRaw = coordSpace,
+            screenW = screenW,
+            screenH = screenH,
+            frameW = frameW,
+            frameH = frameH,
+        ) ?: return JSONObject()
+            .put("ok", false)
+            .put("error", "Koordinat x/y atau px/py wajib diisi.")
+
+        val path1 = Path().apply { moveTo(resolved.px.toFloat(), resolved.py.toFloat()) }
+        val path2 = Path().apply { moveTo(resolved.px.toFloat(), resolved.py.toFloat()) }
         val stroke1 = GestureDescription.StrokeDescription(path1, 0L, 60L)
         val stroke2 = GestureDescription.StrokeDescription(path2, 130L, 60L)
         val gesture = GestureDescription.Builder()
@@ -911,81 +1086,170 @@ open class LiveDeviceControlService : AccessibilityService() {
         val ok = dispatchGestureAsync(gesture)
         return JSONObject()
             .put("ok", ok)
-            .put("x", xNorm.toInt().coerceIn(0, 1000))
-            .put("y", yNorm.toInt().coerceIn(0, 1000))
+            .put("x", resolved.xNorm)
+            .put("y", resolved.yNorm)
+            .put("px", resolved.px)
+            .put("py", resolved.py)
+            .put("screenWidthPx", screenW)
+            .put("screenHeightPx", screenH)
+            .put("orientation", metrics.orientation)
+            .put("rotationDegrees", metrics.rotationDegrees)
+            .put("coordSpaceUsed", resolved.coordSpace.wireName)
             .apply { if (!ok) put("error", "Double tap dibatalkan oleh sistem.") }
     }
 
-    suspend fun dragGesture(
+    suspend fun doubleTapNormalized(xNorm: Double, yNorm: Double): JSONObject {
+        return doubleTapAt(
+            x = xNorm,
+            y = yNorm,
+            coordSpace = LiveGeometryGuard.CoordSpace.NORMALIZED.wireName,
+        )
+    }
+
+    open suspend fun dragGesture(
         startX: Double,
         startY: Double,
         endX: Double,
         endY: Double,
         durationMs: Long = 350L,
     ): JSONObject {
-        val (screenW, screenH) = screenDimensions()
-        val (sx, sy) = LiveDeviceActionExecutor.normalizedToPixel(startX, startY, screenW, screenH)
-        val (ex, ey) = LiveDeviceActionExecutor.normalizedToPixel(endX, endY, screenW, screenH)
+        return dragGestureCalibrated(
+            startX = startX,
+            startY = startY,
+            endX = endX,
+            endY = endY,
+            durationMs = durationMs,
+            coordSpace = LiveGeometryGuard.CoordSpace.NORMALIZED.wireName,
+        )
+    }
+
+    open suspend fun dragGestureCalibrated(
+        startX: Double? = null,
+        startY: Double? = null,
+        endX: Double? = null,
+        endY: Double? = null,
+        startPx: Double? = null,
+        startPy: Double? = null,
+        endPx: Double? = null,
+        endPy: Double? = null,
+        coordSpace: String? = null,
+        durationMs: Long = 350L,
+    ): JSONObject {
+        val metrics = resolveActiveDisplayMetrics()
+        val screenW = metrics.widthPx.coerceAtLeast(320)
+        val screenH = metrics.heightPx.coerceAtLeast(320)
+        val (frameW, frameH) = activeFrameDimensions()
+        val effectiveCoordSpace = coordSpace?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            val anyExceedsNorm = listOfNotNull(startX, startY, endX, endY).any { !it.isNaN() && it > 1000.0 }
+            if (anyExceedsNorm) LiveGeometryGuard.CoordSpace.PIXEL.wireName else null
+        }
+        val resolvedStart = LiveGeometryGuard.resolvePointToPixel(
+            x = startX,
+            y = startY,
+            px = startPx,
+            py = startPy,
+            coordSpaceRaw = effectiveCoordSpace,
+            screenW = screenW,
+            screenH = screenH,
+            frameW = frameW,
+            frameH = frameH,
+        )
+        val resolvedEnd = LiveGeometryGuard.resolvePointToPixel(
+            x = endX,
+            y = endY,
+            px = endPx,
+            py = endPy,
+            coordSpaceRaw = effectiveCoordSpace,
+            screenW = screenW,
+            screenH = screenH,
+            frameW = frameW,
+            frameH = frameH,
+        )
+        if (resolvedStart == null || resolvedEnd == null) {
+            return JSONObject()
+                .put("ok", false)
+                .put("error", "Koordinat awal dan akhir drag wajib diisi.")
+        }
+
         val boundedMs = durationMs.coerceIn(120L, 1_500L)
         val path = Path().apply {
-            moveTo(sx.toFloat(), sy.toFloat())
-            lineTo(ex.toFloat(), ey.toFloat())
+            moveTo(resolvedStart.px.toFloat(), resolvedStart.py.toFloat())
+            lineTo(resolvedEnd.px.toFloat(), resolvedEnd.py.toFloat())
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, boundedMs)
         val ok = dispatchGestureAsync(GestureDescription.Builder().addStroke(stroke).build())
         return JSONObject()
             .put("ok", ok)
-            .put("from", JSONArray().put(startX.toInt().coerceIn(0, 1000)).put(startY.toInt().coerceIn(0, 1000)))
-            .put("to", JSONArray().put(endX.toInt().coerceIn(0, 1000)).put(endY.toInt().coerceIn(0, 1000)))
+            .put("from", JSONArray().put(resolvedStart.xNorm).put(resolvedStart.yNorm))
+            .put("to", JSONArray().put(resolvedEnd.xNorm).put(resolvedEnd.yNorm))
+            .put("fromPx", JSONArray().put(resolvedStart.px).put(resolvedStart.py))
+            .put("toPx", JSONArray().put(resolvedEnd.px).put(resolvedEnd.py))
+            .put("screenWidthPx", screenW)
+            .put("screenHeightPx", screenH)
+            .put("orientation", metrics.orientation)
+            .put("rotationDegrees", metrics.rotationDegrees)
+            .put("coordSpaceUsed", resolvedStart.coordSpace.wireName)
             .put("durationMs", boundedMs)
             .apply { if (!ok) put("error", "Gesture geser gagal dijalankan sistem.") }
     }
 
-    suspend fun swipeDirection(direction: String, amount: String = "medium"): JSONObject {
+    open suspend fun swipeDirection(direction: String, amount: String = "medium"): JSONObject {
         val cleanDir = direction.trim().lowercase()
         val cleanAmt = amount.trim().lowercase().ifBlank { "medium" }
-        val (screenW, screenH) = screenDimensions()
-        val coords = computeSwipeCoords(cleanDir, cleanAmt, screenW, screenH)
-            ?: return JSONObject()
-                .put("ok", false)
-                .put("error", "Arah tidak valid: gunakan up, down, left, atau right.")
-
-        val durationMs = when (cleanAmt) {
-            "small" -> 220L
-            "large" -> 380L
-            else -> 280L
+        val metrics = resolveActiveDisplayMetrics()
+        val screenW = metrics.widthPx.coerceAtLeast(320)
+        val screenH = metrics.heightPx.coerceAtLeast(320)
+        val bestMatch = findBestScrollableNodeWithAxis(cleanDir)
+        val targetScrollable = bestMatch.node
+        val detectedAxis = bestMatch.axis
+        val axisMatched = detectedAxis.isBlank() || LiveGeometryGuard.axisMatchesDirection(detectedAxis, cleanDir)
+        val targetRect = if (targetScrollable != null) {
+            Rect().also { targetScrollable.getBoundsInScreen(it) }.takeIf { r ->
+                r.width() >= (screenW * 0.25f) && r.height() >= (screenH * 0.14f)
+            }
+        } else {
+            null
         }
+        val coords = if (targetRect != null && axisMatched) {
+            LiveGeometryGuard.computeSwipeCoordsInBounds(cleanDir, cleanAmt, targetRect, screenW, screenH)
+        } else {
+            computeSwipeCoords(cleanDir, cleanAmt, screenW, screenH)
+        } ?: return JSONObject()
+            .put("ok", false)
+            .put("error", "Arah tidak valid: gunakan up, down, left, atau right.")
 
-        val path = Path().apply {
-            moveTo(coords[0], coords[1])
-            lineTo(coords[2], coords[3])
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        val gestureOk = dispatchGestureAsync(GestureDescription.Builder().addStroke(stroke).build())
+        val timing = LiveGeometryGuard.computeScrollGestureTiming(cleanAmt)
+        val gestureOk = dispatchHumanScrollGesture(coords, timing)
         if (gestureOk) {
             return JSONObject()
                 .put("ok", true)
                 .put("direction", cleanDir)
                 .put("amount", cleanAmt)
-                .put("method", "gesture_swipe")
+                .put("durationMs", timing.totalDurationMs)
+                .put("containerScoped", targetRect != null && axisMatched)
+                .put("orientation", metrics.orientation)
+                .put("method", "human_gesture_scroll")
+                .apply {
+                    if (detectedAxis.isNotBlank()) put("detectedContainerAxis", detectedAxis)
+                    if (!axisMatched && detectedAxis.isNotBlank()) {
+                        val expectedDirs = if (detectedAxis == LiveGeometryGuard.SCROLL_AXIS_HORIZONTAL) "left/right" else "up/down"
+                        put("axisWarning", "Container aktif bersumbu '$detectedAxis'; disarankan arah $expectedDirs.")
+                    }
+                }
         }
 
-        // Fallback: invoke native Accessibility scroll action on the largest visible scrollable container.
-        if (cleanDir == "down" || cleanDir == "up") {
-            val scrollable = findLargestScrollableNode()
-            if (scrollable != null) {
-                val actionId = if (cleanDir == "down") {
-                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                } else {
-                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                }
-                if (scrollable.performAction(actionId)) {
-                    return JSONObject()
-                        .put("ok", true)
-                        .put("direction", cleanDir)
-                        .put("amount", cleanAmt)
-                        .put("method", "action_scroll")
-                }
+        // Fallback: invoke native Accessibility scroll action matching requested direction.
+        val scrollable = targetScrollable ?: findLargestScrollableNode()
+        if (scrollable != null) {
+            val actionOk = performDirectionalAccessibilityScroll(scrollable, cleanDir)
+            if (actionOk) {
+                return JSONObject()
+                    .put("ok", true)
+                    .put("direction", cleanDir)
+                    .put("amount", cleanAmt)
+                    .put("orientation", metrics.orientation)
+                    .put("method", "action_scroll")
+                    .apply { if (detectedAxis.isNotBlank()) put("detectedContainerAxis", detectedAxis) }
             }
         }
 
@@ -995,11 +1259,11 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("error", "Gesture scroll gagal dijalankan.")
     }
 
-    suspend fun scrollUntilFound(
+    open suspend fun scrollUntilFound(
         query: String,
         direction: String = "down",
         amount: String = "medium",
-        maxScrolls: Int = 10,
+        maxScrolls: Int = 12,
         tapIfFound: Boolean = false,
     ): JSONObject {
         val cleanQuery = query.trim()
@@ -1008,12 +1272,13 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
         val cleanDir = direction.trim().lowercase().ifBlank { "down" }
         val cleanAmt = amount.trim().lowercase().ifBlank { "medium" }
-        val boundedMax = maxScrolls.coerceIn(1, 20)
+        val boundedMax = maxScrolls.coerceIn(1, 30)
 
         var prevDigest = ""
         var stagnantSteps = 0
         var scrollsPerformed = 0
         var lastPkg = ""
+        var lastOrientation = ""
         var lastMatch: IndexedScreenNode? = null
 
         for (step in 0..boundedMax) {
@@ -1025,6 +1290,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     .put("error", dump.optString("error", "Gagal membaca layar saat menggulir."))
             }
             lastPkg = dump.optString("package")
+            lastOrientation = dump.optString("orientation")
             val nodes = getSnapshotNodes()
             val match = com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.findMatchingNode(
                 rawQuery = cleanQuery,
@@ -1036,7 +1302,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 break
             }
 
-            val digest = nodes.joinToString("|") { n -> "${n.text}:${n.desc}:${n.yNorm}" }
+            val digest = nodes.joinToString("|") { n -> "${n.text}:${n.desc}:${n.yNorm}:${n.rect.top}:${n.checked}" }
             if (step > 0 && digest == prevDigest) {
                 stagnantSteps += 1
                 if (stagnantSteps >= 2) {
@@ -1066,25 +1332,61 @@ open class LiveDeviceControlService : AccessibilityService() {
                     .put("error", swipeRes.optString("error", "Gagal menggulir layar."))
             }
             scrollsPerformed += 1
-            delay(360L)
+            delay(420L)
         }
 
-        val found = lastMatch
-        if (found != null) {
+        val initialFound = lastMatch
+        if (initialFound != null) {
+            var found: IndexedScreenNode = initialFound
             var tapRes: JSONObject? = null
             if (tapIfFound) {
+                // If target rests right behind top toolbar or bottom nav bar after scrolling, nudge gently into view.
+                val isHorizontal = cleanDir == "left" || cleanDir == "right"
+                val outOfSafeBand = if (isHorizontal) {
+                    found.xNorm < 90 || found.xNorm > 910
+                } else {
+                    found.yNorm < 110 || found.yNorm > 890
+                }
+                if (scrollsPerformed > 0 && outOfSafeBand) {
+                    val nudgeDir = if (isHorizontal) {
+                        if (found.xNorm < 90) "left" else "right"
+                    } else {
+                        if (found.yNorm < 110) "up" else "down"
+                    }
+                    val nudge = swipeDirection(nudgeDir, "small")
+                    if (nudge.optBoolean("ok", false)) {
+                        delay(340L)
+                        val refreshedDump = dumpScreenElements(HARD_MAX_ELEMENTS)
+                        if (refreshedDump.optBoolean("ok", false)) {
+                            com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.findMatchingNode(
+                                rawQuery = cleanQuery,
+                                nodes = getSnapshotNodes(),
+                                requireActionable = false,
+                            )?.let { found = it }
+                        }
+                    }
+                }
                 tapRes = tapScreenNode(found)
             }
             val matchedText = found.text.ifBlank { found.desc.ifBlank { found.bestLabel } }
             return JSONObject()
                 .put("ok", true)
                 .put("found", true)
+                .put("stoppedAtTarget", true)
                 .put("query", cleanQuery)
                 .put("package", lastPkg)
+                .put("orientation", lastOrientation)
                 .put("scrollsPerformed", scrollsPerformed)
                 .put("matchedIndex", found.index)
                 .put("matchedText", matchedText)
+                .put("foundPixelX", found.px)
+                .put("foundPixelY", found.py)
+                .put(
+                    "foundPixelBounds",
+                    JSONArray().put(found.rect.left).put(found.rect.top).put(found.rect.right).put(found.rect.bottom),
+                )
                 .put("matchedBounds", JSONArray().put(found.xNorm).put(found.yNorm))
+                .put("targetDistanceFromCenterNorm", abs(found.yNorm - 500) + abs(found.xNorm - 500))
                 .apply {
                     if (tapIfFound) {
                         put("tapped", tapRes?.optBoolean("ok", false) == true)
@@ -1343,6 +1645,17 @@ open class LiveDeviceControlService : AccessibilityService() {
             }
     }
 
+    open suspend fun executeGlobalActionSuspend(action: String): JSONObject {
+        val clean = action.trim().lowercase()
+        return when (clean) {
+            "close_app", "close_current_app", "tutup_aplikasi" -> executeCloseAppInRecents()
+            "clear_recents", "close_all_apps", "tutup_semua_aplikasi", "hapus_semua" -> executeClearAllRecents()
+            else -> executeGlobalAction(action)
+        }
+    }
+
+    open fun dispatchSystemGlobalAction(actionCode: Int): Boolean = performGlobalAction(actionCode)
+
     open fun executeGlobalAction(action: String): JSONObject {
         val clean = action.trim().lowercase()
         val code = when (clean) {
@@ -1367,14 +1680,118 @@ open class LiveDeviceControlService : AccessibilityService() {
                 .put("ok", false)
                 .put(
                     "error",
-                    "Aksi tidak dikenal: gunakan back, home, recents, notifications, quick_settings, split_screen, power_dialog, lock_screen, atau take_screenshot.",
+                    "Aksi tidak dikenal: gunakan back, home, recents, close_app, clear_recents, notifications, quick_settings, split_screen, power_dialog, lock_screen, atau take_screenshot.",
                 )
         }
-        val ok = performGlobalAction(code)
+        val ok = dispatchSystemGlobalAction(code)
         return JSONObject()
             .put("ok", ok)
             .put("action", clean)
             .apply { if (!ok) put("error", "Aksi global gagal dijalankan sistem.") }
+    }
+
+    private suspend fun executeCloseAppInRecents(): JSONObject {
+        val beforePkg = getCurrentForegroundPackage()
+        if (beforePkg.equals(packageName, ignoreCase = true)) {
+            dispatchSystemGlobalAction(GLOBAL_ACTION_HOME)
+            delay(320L)
+            return JSONObject()
+                .put("ok", true)
+                .put("action", "close_app")
+                .put("method", "home_protect_live_host")
+                .put("closedPackage", beforePkg)
+                .put("message", "Adam Studio sedang menjalankan sesi Live sehingga dialihkan ke Beranda tanpa mematikan layanan Live.")
+        }
+        val openedRecents = dispatchSystemGlobalAction(GLOBAL_ACTION_RECENTS)
+        if (!openedRecents) {
+            return JSONObject()
+                .put("ok", false)
+                .put("action", "close_app")
+                .put("error", "Sistem gagal membuka tampilan Recent Apps.")
+        }
+        delay(620L)
+        dumpScreenElements(HARD_MAX_ELEMENTS)
+        val nodes = getSnapshotNodes()
+        val cardCenterX = nodes
+            .firstOrNull { n ->
+                n.xNorm in 220..780 &&
+                    n.yNorm in 240..720 &&
+                    !n.text.contains("clear", ignoreCase = true) &&
+                    !n.text.contains("hapus", ignoreCase = true) &&
+                    !n.text.contains("tutup semua", ignoreCase = true)
+            }?.xNorm?.toDouble() ?: 500.0
+        val dismissRes = dragGesture(
+            startX = cardCenterX,
+            startY = 580.0,
+            endX = cardCenterX,
+            endY = 95.0,
+            durationMs = 260L,
+        )
+        delay(450L)
+        val afterDump = dumpScreenElements(45)
+        val ok = dismissRes.optBoolean("ok", false)
+        return JSONObject()
+            .put("ok", ok)
+            .put("action", "close_app")
+            .put("closedPackage", beforePkg)
+            .put("method", "recents_swipe_dismiss")
+            .apply {
+                if (!ok) {
+                    put("error", dismissRes.optString("error", "Gagal menggeser kartu aplikasi di Recents."))
+                }
+                if (afterDump.optBoolean("ok", false)) {
+                    put("afterPackage", afterDump.optString("package"))
+                }
+            }
+    }
+
+    private suspend fun executeClearAllRecents(): JSONObject {
+        val openedRecents = dispatchSystemGlobalAction(GLOBAL_ACTION_RECENTS)
+        if (!openedRecents) {
+            return JSONObject()
+                .put("ok", false)
+                .put("action", "clear_recents")
+                .put("error", "Sistem gagal membuka tampilan Recent Apps.")
+        }
+        delay(620L)
+        val clearQueries = listOf("Clear all", "Close all", "Hapus semua", "Tutup semua", "Bersihkan semua")
+        for (attempt in 0..2) {
+            dumpScreenElements(HARD_MAX_ELEMENTS)
+            val nodes = getSnapshotNodes()
+            val clearNode = clearQueries.firstNotNullOfOrNull { q ->
+                com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.findMatchingNode(
+                    rawQuery = q,
+                    nodes = nodes,
+                    requireActionable = false,
+                )
+            } ?: nodes.firstOrNull { n ->
+                val vid = n.viewId.lowercase()
+                vid.contains("clear_all") || vid.contains("dismiss_all") || vid.contains("clear_recents")
+            }
+            if (clearNode != null) {
+                val tapRes = tapScreenNode(clearNode)
+                delay(420L)
+                return JSONObject()
+                    .put("ok", tapRes.optBoolean("ok", false))
+                    .put("action", "clear_recents")
+                    .put("method", "recents_clear_all_button")
+                    .put("matched", clearNode.bestLabel)
+                    .apply {
+                        if (!tapRes.optBoolean("ok", false)) {
+                            put("error", tapRes.optString("error", "Gagal mengetuk tombol Hapus Semua di Recents."))
+                        }
+                    }
+            }
+            if (attempt < 2) {
+                // On Pixel / AOSP Recents, "Clear all" sits at the far left end of the horizontal stack.
+                swipeDirection("right", "large")
+                delay(380L)
+            }
+        }
+        return JSONObject()
+            .put("ok", false)
+            .put("action", "clear_recents")
+            .put("error", "Tombol Hapus Semua / Clear all tidak ditemukan otomatis di Recents; periksa screenAfter dan ketuk ikon tutup secara visual.")
     }
 
     open fun extractScreenDigest(maxItems: Int = 50): JSONObject {
@@ -1610,6 +2027,102 @@ open class LiveDeviceControlService : AccessibilityService() {
         return firstVisible
     }
 
+    private data class ScrollableCandidate(
+        val node: AccessibilityNodeInfo?,
+        val axis: String,
+    )
+
+    private fun performDirectionalAccessibilityScroll(
+        node: AccessibilityNodeInfo,
+        direction: String,
+    ): Boolean {
+        val actionId = when (direction) {
+            "down" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+            "up" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+            "right" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id
+            "left" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
+            else -> return false
+        }
+        if (node.performAction(actionId)) return true
+        val fallbackId = when (direction) {
+            "down", "right" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            "up", "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            else -> return false
+        }
+        return node.performAction(fallbackId)
+    }
+
+    private fun findBestScrollableNode(direction: String): AccessibilityNodeInfo? {
+        return findBestScrollableNodeWithAxis(direction).node
+    }
+
+    private fun findBestScrollableNodeWithAxis(direction: String): ScrollableCandidate {
+        val roots = collectCandidateRoots()
+        val (screenW, screenH) = screenDimensions()
+        val horizontal = direction == "left" || direction == "right"
+        var best: Triple<AccessibilityNodeInfo, String, Long>? = null
+
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > MAX_TREE_DEPTH) return
+            if (node.isScrollable && runCatching { node.isVisibleToUser }.getOrDefault(true)) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val area = rect.width().coerceAtLeast(0).toLong() * rect.height().coerceAtLeast(0).toLong()
+                val isReasonableContainer = rect.width() >= (screenW * 0.2f) && rect.height() >= (screenH * 0.12f)
+                if (isReasonableContainer) {
+                    val className = node.className?.toString()?.substringAfterLast('.').orEmpty()
+                    val actionIds = runCatching { node.actionList.map { it.id } }.getOrDefault(emptyList())
+                    val axis = LiveGeometryGuard.detectScrollAxis(
+                        actionIds = actionIds,
+                        className = className,
+                        rect = rect,
+                        screenH = screenH,
+                    )
+                    val axisMatches = LiveGeometryGuard.axisMatchesDirection(axis, direction)
+                    val aspectFit = if (horizontal) {
+                        rect.width() >= rect.height() * 0.75f
+                    } else {
+                        rect.height() >= rect.width() * 0.55f
+                    }
+                    val fullScreenWeight = screenW.toLong() * screenH.toLong()
+                    val weightedScore = area +
+                        (if (axisMatches) fullScreenWeight * 4L else 0L) +
+                        (if (aspectFit) fullScreenWeight else 0L)
+                    if (best == null || weightedScore > best!!.third) {
+                        best = Triple(node, axis, weightedScore)
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                scan(node.getChild(i), depth + 1)
+            }
+        }
+
+        for ((root, _) in roots) {
+            scan(root, 0)
+        }
+        return ScrollableCandidate(node = best?.first, axis = best?.second.orEmpty())
+    }
+
+    private fun findSingleDescendantCheckableState(row: AccessibilityNodeInfo): Boolean? {
+        var foundState: Boolean? = null
+        var count = 0
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 4 || count > 1) return
+            if (node !== row && node.isCheckable && runCatching { node.isVisibleToUser }.getOrDefault(true)) {
+                foundState = node.isChecked
+                count += 1
+                return
+            }
+            for (i in 0 until node.childCount) {
+                scan(node.getChild(i), depth + 1)
+                if (count > 1) return
+            }
+        }
+        scan(row, 0)
+        return if (count == 1) foundState else null
+    }
+
     private fun findLargestScrollableNode(): AccessibilityNodeInfo? {
         val roots = collectCandidateRoots()
         var best: Pair<AccessibilityNodeInfo, Int>? = null
@@ -1635,6 +2148,85 @@ open class LiveDeviceControlService : AccessibilityService() {
         return best?.first
     }
 
+    /**
+     * Silent Android 11+ screenshot fallback used by the closed-loop UI Navigator only when
+     * the live MediaProjection stream is unavailable. Scales cleanly to [maxEdgePx] and recycles
+     * all native buffers to avoid memory pressure.
+     */
+    open suspend fun captureScreenshotJpeg(
+        maxEdgePx: Int = com.adamstudio.workspace.data.model.LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
+        jpegQuality: Int = 72,
+    ): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val fgPkg = getCurrentForegroundPackage()
+        if (com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(fgPkg)) {
+            return null
+        }
+        return kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+            suspendCancellableCoroutine { cont ->
+            runCatching {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            var hwBitmap: Bitmap? = null
+                            var softBitmap: Bitmap? = null
+                            var scaledBitmap: Bitmap? = null
+                            val bytes = try {
+                                val hwBuffer = screenshot.hardwareBuffer
+                                try {
+                                    hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                    softBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                    val src = softBitmap
+                                    if (src != null) {
+                                        val longest = max(src.width, src.height)
+                                        scaledBitmap = if (longest > maxEdgePx && maxEdgePx > 0) {
+                                            val scale = maxEdgePx.toDouble() / longest.toDouble()
+                                            val w = (src.width * scale).roundToInt().coerceAtLeast(2)
+                                            val h = (src.height * scale).roundToInt().coerceAtLeast(2)
+                                            Bitmap.createScaledBitmap(src, w, h, true)
+                                        } else {
+                                            src
+                                        }
+                                        lastScreenshotFrameW = scaledBitmap.width
+                                        lastScreenshotFrameH = scaledBitmap.height
+                                        val out = ByteArrayOutputStream(32 * 1024)
+                                        if (scaledBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(40, 90), out)) {
+                                            out.toByteArray()
+                                        } else {
+                                            null
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                } finally {
+                                    runCatching { hwBuffer.close() }
+                                }
+                            } catch (_: Throwable) {
+                                null
+                            } finally {
+                                if (scaledBitmap != null && scaledBitmap !== softBitmap) {
+                                    runCatching { scaledBitmap.recycle() }
+                                }
+                                softBitmap?.let { runCatching { it.recycle() } }
+                                hwBitmap?.let { runCatching { it.recycle() } }
+                            }
+                            if (cont.isActive) cont.resume(bytes)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    },
+                )
+            }.onFailure {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+        }
+    }
+
     private suspend fun dispatchTapWithSingleRetry(x: Float, y: Float, durationMs: Long): Boolean {
         val stroke1 = GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0L, durationMs)
         if (dispatchGestureAsync(GestureDescription.Builder().addStroke(stroke1).build())) {
@@ -1644,6 +2236,74 @@ open class LiveDeviceControlService : AccessibilityService() {
         delay(80L)
         val stroke2 = GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0L, durationMs.coerceAtLeast(100L))
         return dispatchGestureAsync(GestureDescription.Builder().addStroke(stroke2).build())
+    }
+
+    private suspend fun dispatchHumanScrollGesture(
+        coords: FloatArray,
+        timing: LiveGeometryGuard.ScrollGestureTiming,
+    ): Boolean {
+        val sx = coords[0]
+        val sy = coords[1]
+        val ex = coords[2]
+        val ey = coords[3]
+        val movePath = Path().apply {
+            moveTo(sx, sy)
+            lineTo(ex, ey)
+        }
+        val moveStroke = GestureDescription.StrokeDescription(movePath, 0L, timing.moveDurationMs, true)
+        val holdPath = Path().apply { moveTo(ex, ey) }
+        val holdStroke = runCatching {
+            moveStroke.continueStroke(holdPath, 0L, timing.endHoldMs, false)
+        }.getOrNull()
+
+        if (holdStroke == null) {
+            val simpleStroke = GestureDescription.StrokeDescription(movePath, 0L, timing.totalDurationMs)
+            return dispatchGestureAsync(GestureDescription.Builder().addStroke(simpleStroke).build())
+        }
+
+        val chainedOk = suspendCancellableCoroutine { cont ->
+            mainHandler.post {
+                val dispatchedMove = runCatching {
+                    dispatchGesture(
+                        GestureDescription.Builder().addStroke(moveStroke).build(),
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                val dispatchedHold = runCatching {
+                                    dispatchGesture(
+                                        GestureDescription.Builder().addStroke(holdStroke).build(),
+                                        object : GestureResultCallback() {
+                                            override fun onCompleted(holdDesc: GestureDescription?) {
+                                                if (cont.isActive) cont.resume(true)
+                                            }
+
+                                            override fun onCancelled(holdDesc: GestureDescription?) {
+                                                // Travel stroke already completed; do not fail whole scroll.
+                                                if (cont.isActive) cont.resume(true)
+                                            }
+                                        },
+                                        mainHandler,
+                                    )
+                                }.getOrDefault(false)
+                                if (!dispatchedHold && cont.isActive) {
+                                    cont.resume(true)
+                                }
+                            }
+
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        },
+                        mainHandler,
+                    )
+                }.getOrDefault(false)
+                if (!dispatchedMove && cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        }
+        if (chainedOk) return true
+        val fallbackStroke = GestureDescription.StrokeDescription(movePath, 0L, timing.totalDurationMs)
+        return dispatchGestureAsync(GestureDescription.Builder().addStroke(fallbackStroke).build())
     }
 
     private suspend fun dispatchGestureAsync(gesture: GestureDescription): Boolean {

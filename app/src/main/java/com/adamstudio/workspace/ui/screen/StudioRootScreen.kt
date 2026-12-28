@@ -923,6 +923,8 @@ internal fun AdamStudioRootScreen(
                             ),
                         )
                     },
+                    onUpdateUiSubAgentModel = viewModel::updateLiveUiSubAgentModel,
+                    onSelectUiSubAgentThinkingLevel = viewModel::selectLiveUiSubAgentThinkingLevel,
                 )
             }
 

@@ -30,27 +30,44 @@ import kotlin.math.roundToInt
  */
 internal object LiveDeviceSystemTools {
 
-    fun openSettings(context: Context?, pageRaw: String): LiveActionExecutionResult {
+    fun openSettings(context: Context?, pageRaw: String, packageNameRaw: String = ""): LiveActionExecutionResult {
         val ctx = context ?: return missingContext("Pengaturan gagal")
-        val action = resolveSettingsAction(pageRaw)
+        val cleanPage = pageRaw.trim().lowercase().ifBlank { "main" }
+        val action = resolveSettingsAction(cleanPage)
             ?: return LiveActionExecutionResult(
                 summaryLabel = "Halaman pengaturan tidak dikenal",
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put(
                         "error",
-                        "Halaman '$pageRaw' tidak didukung. Gunakan: main, wifi, bluetooth, display, sound, battery, apps, accessibility, location, airplane, date, storage, atau network.",
+                        "Halaman '$pageRaw' tidak didukung. Gunakan: main, wifi, bluetooth, display, sound, battery, apps, app_info, notifications, security, privacy, accessibility, location, airplane, date, storage, network, language, keyboard, atau developer.",
                     ),
             )
-        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val intent = Intent(action).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
+                val targetPkg = packageNameRaw.trim().ifBlank {
+                    LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty()
+                }
+                if (targetPkg.isNotBlank()) {
+                    data = Uri.parse("package:$targetPkg")
+                }
+            }
+        }
+        val effectiveIntent = if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS && intent.data == null) {
+            Intent(Settings.ACTION_APPLICATION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        } else {
+            intent
+        }
         val label = pageRaw.trim().ifBlank { "main" }
-        val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "pengaturan '$label'")
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, effectiveIntent, "pengaturan '$label'")
         return LiveActionExecutionResult(
             summaryLabel = if (launchResult.ok) "Buka Pengaturan ($label)" else "Gagal buka Pengaturan",
             responseJson = JSONObject()
                 .put("ok", launchResult.ok)
                 .put("page", label)
                 .apply {
+                    effectiveIntent.data?.schemeSpecificPart?.let { put("packageName", it) }
                     if (launchResult.blockedByBal) put("blockedByBal", true)
                     if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Sistem menolak membuka halaman pengaturan '$label'." })
                 },
@@ -657,12 +674,27 @@ internal object LiveDeviceSystemTools {
             "sound", "audio", "suara", "volume" -> Settings.ACTION_SOUND_SETTINGS
             "battery", "baterai" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
             "apps", "applications", "aplikasi" -> Settings.ACTION_APPLICATION_SETTINGS
+            "app_info", "info_aplikasi", "app_details" -> Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+            "notifications", "notif", "notifikasi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS
+            } else {
+                Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
+            }
+            "security", "keamanan" -> Settings.ACTION_SECURITY_SETTINGS
+            "privacy", "privasi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Settings.ACTION_PRIVACY_SETTINGS
+            } else {
+                Settings.ACTION_SECURITY_SETTINGS
+            }
             "accessibility", "aksesibilitas" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             "location", "gps", "lokasi" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
             "airplane", "flight" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
             "date", "time", "tanggal", "waktu" -> Settings.ACTION_DATE_SETTINGS
             "storage", "penyimpanan" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
             "network", "data", "seluler" -> Settings.ACTION_WIRELESS_SETTINGS
+            "language", "bahasa", "locale" -> Settings.ACTION_LOCALE_SETTINGS
+            "keyboard", "input", "ime" -> Settings.ACTION_INPUT_METHOD_SETTINGS
+            "developer", "dev", "pengembang" -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
             else -> null
         }
     }

@@ -1978,11 +1978,11 @@ class GeminiLiveScreenShareTest {
     }
 
     @Test
-    fun `audio engine configures 50ms 16kHz PCM16 capture chunk size`() {
+    fun `audio engine configures 20ms 16kHz PCM16 capture chunk size`() {
         val engine = LiveDuplexAudioEngine()
         val field = LiveDuplexAudioEngine::class.java.getDeclaredField("chunkSizeBytes")
         field.isAccessible = true
-        assertEquals(1600, field.getInt(engine))
+        assertEquals(640, field.getInt(engine))
     }
 
     @Test
@@ -2467,11 +2467,31 @@ class GeminiLiveScreenShareTest {
         assertEquals(false, rtcClient.videoEnabled)
         assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
 
-        // Failure AFTER setup does NOT retry another API key even with 429 status.
+        // Failure AFTER setup rotates/retries with bounded backoff, then surfaces ERROR when retries exhaust.
+        val waitForReconnectConnect: (Int) -> Unit = { expectedSize ->
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < deadline && rtcClient.connectCalls.size < expectedSize) {
+                advanceUntilIdle()
+                if (rtcClient.connectCalls.size >= expectedSize) break
+                Thread.sleep(15L)
+            }
+            advanceUntilIdle()
+        }
         rtcClient.lastCallbacks?.onFailure("Quota exhausted", statusCode = 429)
-        runCurrent()
+        waitForReconnectConnect(3)
+        assertEquals(LiveConnectionState.RECONNECTING, coordinator.uiState.value.connectionState)
+        assertTrue(rtcClient.connectCalls.size >= 3)
+        var expectedConnects = rtcClient.connectCalls.size
+        repeat(GeminiLiveClient.MAX_TRANSIENT_RETRIES) { attemptIdx ->
+            rtcClient.lastCallbacks?.onFailure("Quota exhausted", statusCode = 429)
+            if (attemptIdx < GeminiLiveClient.MAX_TRANSIENT_RETRIES - 1) {
+                expectedConnects += 1
+                waitForReconnectConnect(expectedConnects)
+            } else {
+                advanceUntilIdle()
+            }
+        }
         assertEquals(LiveConnectionState.ERROR, coordinator.uiState.value.connectionState)
-        assertEquals(2, rtcClient.connectCalls.size)
         assertNull(LiveScreenShareBridge.onFrameArgb)
 
         coordinator.release()
@@ -2660,13 +2680,18 @@ class GeminiLiveScreenShareTest {
             assertEquals(LiveConnectionState.IDLE, coordinator.uiState.value.connectionState)
             assertNull(coordinator.uiState.value.errorMessage)
 
-            // 2. Unexpected remote close (1011) surfaces ERROR state cleanly.
+            // 2. Unexpected remote close (1011) auto-reconnects with bounded backoff, then surfaces ERROR once exhausted.
             coordinator.startLiveSession()
             advanceUntilIdle()
             rtcClient.markConnectedAndSetupComplete()
             runCurrent()
             rtcClient.lastCallbacks?.onClosed(1011, "ice_disconnected")
-            runCurrent()
+            advanceUntilIdle()
+            assertEquals(LiveConnectionState.RECONNECTING, coordinator.uiState.value.connectionState)
+            repeat(GeminiLiveClient.MAX_TRANSIENT_RETRIES) {
+                rtcClient.lastCallbacks?.onClosed(1011, "ice_disconnected")
+                advanceUntilIdle()
+            }
             assertEquals(LiveConnectionState.ERROR, coordinator.uiState.value.connectionState)
             assertTrue(coordinator.uiState.value.errorMessage.orEmpty().contains("ice_disconnected"))
 

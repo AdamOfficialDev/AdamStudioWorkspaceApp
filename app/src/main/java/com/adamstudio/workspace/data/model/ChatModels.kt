@@ -483,6 +483,8 @@ data class AppSettings(
     val enableTieredModelRouting: Boolean = false,
     val tieredFastModel: String = "",
     val tieredWorkerModel: String = "",
+    val liveUiSubAgentModel: String = "",
+    val liveUiSubAgentThinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
     val customSavedModels: List<String> = emptyList(),
     val imageModelId: String = ModelCatalog.DEFAULT_IMAGE_MODEL_ID,
     val ttsModelId: String = ModelCatalog.DEFAULT_TTS_MODEL_ID,

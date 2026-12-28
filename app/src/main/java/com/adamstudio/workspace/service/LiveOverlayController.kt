@@ -80,6 +80,7 @@ open class LiveOverlayController(
     private var captionText: TextView? = null
     private var approvalContainer: LinearLayout? = null
     private var approvalReasonText: TextView? = null
+    private var cancelActionContainer: LinearLayout? = null
 
     private var muteButton: LinearLayout? = null
     private var muteIcon: OverlayIconView? = null
@@ -113,6 +114,7 @@ open class LiveOverlayController(
     var onStopSession: (() -> Unit)? = null
     var onApproveAction: (() -> Unit)? = null
     var onDenyAction: (() -> Unit)? = null
+    var onCancelAction: (() -> Unit)? = null
 
     open fun canDrawOverlays(): Boolean = runCatching {
         Settings.canDrawOverlays(appContext)
@@ -490,6 +492,34 @@ open class LiveOverlayController(
             density = appContext.resources.displayMetrics.density,
             marginPx = dp(12),
         )
+        val cancelBtn = buildSolidButton(
+            text = "Batal Aksi",
+            bgColor = COLOR_DESTRUCTIVE_SOFT,
+            borderColor = COLOR_DESTRUCTIVE,
+            textColor = COLOR_DESTRUCTIVE,
+        ) {
+            resetIdleDimTimer()
+            onCancelAction?.invoke()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48),
+            )
+            contentDescription = "Batalkan aksi sub-agen yang sedang berjalan"
+        }
+        val cancelBox = LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(8)
+            }
+            addView(cancelBtn)
+        }
+        cancelActionContainer = cancelBox
+
         val card = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -503,6 +533,7 @@ open class LiveOverlayController(
             addView(headerRow)
             addView(capBox)
             addView(appContainer)
+            addView(cancelBox)
             addView(actionsRow)
         }
         expandedCard = card
@@ -658,6 +689,16 @@ open class LiveOverlayController(
                     autoExpandedForApprovalKey = null
                     setExpanded(false)
                 }
+            }
+        }
+
+        if (prev?.isExecutingAction != snapshot.isExecutingAction ||
+            prev?.hasPendingApproval != snapshot.hasPendingApproval
+        ) {
+            cancelActionContainer?.visibility = if (snapshot.isExecutingAction && !snapshot.hasPendingApproval) {
+                View.VISIBLE
+            } else {
+                View.GONE
             }
         }
 

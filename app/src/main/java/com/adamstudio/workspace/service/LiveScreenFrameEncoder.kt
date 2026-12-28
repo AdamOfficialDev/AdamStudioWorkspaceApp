@@ -80,6 +80,36 @@ object LiveScreenFrameEncoder {
         )
     }
 
+    data class AdaptiveIntervals(
+        val minIntervalMs: Long,
+        val keepaliveMs: Long,
+    )
+
+    /**
+     * Dynamically relaxes frame rate when screen content is static or network quality degrades
+     * so duplex voice remains crystal clear with lower memory & bandwidth overhead.
+     */
+    fun computeAdaptiveIntervals(
+        baseMinIntervalMs: Long,
+        baseKeepaliveMs: Long,
+        consecutiveStaticFrames: Int,
+        isLowBandwidth: Boolean,
+    ): AdaptiveIntervals {
+        val safeBaseMin = baseMinIntervalMs.coerceIn(200L, 1_000L)
+        val safeBaseKeepalive = baseKeepaliveMs.coerceIn(500L, 3_000L)
+        val staticCount = consecutiveStaticFrames.coerceAtLeast(0)
+        val networkMultiplier = if (isLowBandwidth) 2L else 1L
+        val staticKeepaliveMs = when {
+            staticCount >= 6 -> maxOf(safeBaseKeepalive * 2L, 2_200L)
+            staticCount >= 3 -> maxOf((safeBaseKeepalive * 3L) / 2L, 1_500L)
+            else -> safeBaseKeepalive
+        }
+        return AdaptiveIntervals(
+            minIntervalMs = (safeBaseMin * networkMultiplier).coerceAtMost(1_500L),
+            keepaliveMs = (staticKeepaliveMs * networkMultiplier).coerceAtMost(4_000L),
+        )
+    }
+
     /**
      * Event-driven burst + keepalive frame gating policy:
      * - Forced frames (UI change / tool action / rotation) bypass throttle immediately.
@@ -262,5 +292,41 @@ object LiveScreenFrameEncoder {
             }
         }
         return ArgbFrame(pixels = pixels, width = width, height = height)
+    }
+
+    /**
+     * Encodes an [ArgbFrame] from the active WebRTC live stream into a JPEG snapshot on demand
+     * for the multimodal UI Navigator without interrupting the real-time video track.
+     */
+    fun encodeArgbFrameToJpeg(
+        frame: ArgbFrame,
+        jpegQuality: Int = 78,
+        maxEdgePx: Int = 0,
+    ): ByteArray? {
+        if (frame.width <= 0 || frame.height <= 0 || frame.pixels.size < frame.width * frame.height) {
+            return null
+        }
+        var bitmap: Bitmap? = null
+        var scaled: Bitmap? = null
+        return try {
+            bitmap = Bitmap.createBitmap(frame.pixels, frame.width, frame.height, Bitmap.Config.ARGB_8888)
+            val target = if (maxEdgePx > 0 && max(frame.width, frame.height) > maxEdgePx) {
+                val size = calculateScaledSize(frame.width, frame.height, maxEdgePx)
+                scaled = Bitmap.createScaledBitmap(bitmap, size.width, size.height, true)
+                scaled
+            } else {
+                bitmap
+            }
+            val out = ByteArrayOutputStream(24 * 1024)
+            val ok = target.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(40, 92), out)
+            if (ok) out.toByteArray() else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (scaled != null && scaled !== bitmap) {
+                runCatching { scaled.recycle() }
+            }
+            bitmap?.let { runCatching { it.recycle() } }
+        }
     }
 }

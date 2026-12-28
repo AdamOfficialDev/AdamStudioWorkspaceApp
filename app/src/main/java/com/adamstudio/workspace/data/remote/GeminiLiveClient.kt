@@ -267,10 +267,51 @@ open class GeminiLiveClient(
 
     companion object {
         const val MAX_VIDEO_QUEUE_BYTES = 64L * 1024L
+        const val MAX_TRANSIENT_RETRIES = 3
+        const val BASE_RECONNECT_DELAY_MS = 500L
+        const val MAX_RECONNECT_DELAY_MS = 8_000L
 
         internal fun shouldEnqueueVideoFrame(
             queuedBytes: Long,
             maxQueuedBytes: Long = MAX_VIDEO_QUEUE_BYTES,
         ): Boolean = queuedBytes <= maxQueuedBytes
+
+        internal fun computeBackoffDelayMs(
+            attemptIndex: Int,
+            baseDelayMs: Long = BASE_RECONNECT_DELAY_MS,
+            maxDelayMs: Long = MAX_RECONNECT_DELAY_MS,
+        ): Long {
+            val shift = attemptIndex.coerceIn(0, 6)
+            return (baseDelayMs shl shift).coerceAtMost(maxDelayMs)
+        }
+
+        internal fun isTransientFailure(statusCode: Int?, message: String): Boolean {
+            if (statusCode != null) {
+                return statusCode == 429 || statusCode == 408 || statusCode in 500..599
+            }
+            val lower = message.lowercase()
+            if (lower.contains("api key") ||
+                lower.contains("invalid") && lower.contains("key") ||
+                lower.contains("unauthenticated") ||
+                lower.contains("permission denied") ||
+                lower.contains("billing") ||
+                lower.contains("not supported") ||
+                lower.contains("tidak valid")
+            ) {
+                return false
+            }
+            return lower.contains("timeout") ||
+                lower.contains("timed out") ||
+                lower.contains("reset") ||
+                lower.contains("terputus") ||
+                lower.contains("broken pipe") ||
+                lower.contains("eof") ||
+                lower.contains("network") ||
+                lower.contains("unable to resolve") ||
+                lower.contains("connection") ||
+                lower.contains("unavailable") ||
+                lower.contains("overloaded") ||
+                lower.contains("socket")
+        }
     }
 }

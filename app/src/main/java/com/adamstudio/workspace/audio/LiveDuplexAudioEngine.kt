@@ -47,7 +47,7 @@ open class LiveDuplexAudioEngine(
     private val audioManager: AudioManager? = appContext?.getSystemService(AudioManager::class.java)
 
     private val inputSampleRate = GeminiLiveProtocol.INPUT_AUDIO_SAMPLE_RATE
-    private val chunkSizeBytes = (inputSampleRate * 2) / 20 // 50ms @ 16kHz 16-bit mono = 1600 bytes
+    private val chunkSizeBytes = computePcmChunkSizeBytes(inputSampleRate, CAPTURE_CHUNK_MS) // 20ms @ 16kHz 16-bit mono = 640 bytes
 
     private val running = AtomicBoolean(false)
     private val micMuted = AtomicBoolean(false)
@@ -73,7 +73,24 @@ open class LiveDuplexAudioEngine(
     private var focusRequest: AudioFocusRequest? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
-    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { /* keep output alive during transient focus changes */ }
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+            -> {
+                val am = audioManager
+                if (running.get() && am != null && !currentUseMediaFallback) {
+                    mainHandler.post {
+                        if (running.get()) {
+                            runCatching { applyCommunicationRoute(am) }
+                        }
+                    }
+                }
+            }
+            else -> { /* keep output alive during transient focus changes */ }
+        }
+    }
 
     private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
@@ -161,6 +178,7 @@ open class LiveDuplexAudioEngine(
             }
         }
         speakingIdleJob?.cancel()
+        speakingIdleJob = null
         speakingListener?.invoke(false)
     }
 
@@ -399,7 +417,12 @@ open class LiveDuplexAudioEngine(
             recorder.startRecording()
             true
         }.getOrElse { err ->
+            runCatching { echoCanceler?.release() }
+            echoCanceler = null
+            runCatching { noiseSuppressor?.release() }
+            noiseSuppressor = null
             recorder.release()
+            sharedAudioSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE
             onError("Gagal merekam mikrofon: ${err.message ?: "error"}")
             return false
         }
@@ -411,14 +434,27 @@ open class LiveDuplexAudioEngine(
         captureThread = Thread({
             val buf = ByteArray(chunkSizeBytes)
             val silenceBuf = ByteArray(chunkSizeBytes)
+            var consecutiveErrors = 0
             while (running.get()) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read > 0 && running.get()) {
+                    consecutiveErrors = 0
                     if (!micMuted.get()) {
                         val copy = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
                         onMicChunk(copy)
                     } else if (sendSilenceWhenMuted.get()) {
                         onMicChunk(if (read == silenceBuf.size) silenceBuf else ByteArray(read))
+                    }
+                } else if (read < 0 && running.get()) {
+                    consecutiveErrors += 1
+                    if (consecutiveErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                        onError("Aliran mikrofon terhenti (kode $read). Periksa izin atau aplikasi lain yang memakai mic.")
+                        break
+                    }
+                    try {
+                        Thread.sleep(10L)
+                    } catch (_: InterruptedException) {
+                        break
                     }
                 }
             }
@@ -479,7 +515,7 @@ open class LiveDuplexAudioEngine(
                 val builder = AudioTrack.Builder()
                     .setAudioAttributes(attrs)
                     .setAudioFormat(format)
-                    .setBufferSizeInBytes(maxOf(minBuf * 2, (sampleRateHz * 2) / 5))
+                    .setBufferSizeInBytes(computePlaybackBufferBytes(minBuf, sampleRateHz))
                     .setTransferMode(AudioTrack.MODE_STREAM)
                 if (!forceMediaUsage && sharedAudioSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE && sharedAudioSessionId > 0) {
                     builder.setSessionId(sharedAudioSessionId)
@@ -548,6 +584,7 @@ open class LiveDuplexAudioEngine(
                     reportWriteErrorOnce("Speaker audio gagal diinisialisasi pada perangkat ini.")
                     continue
                 }
+                if (!running.get() || trackGeneration.get() != gen) continue
                 speakingIdleJob?.cancel()
                 speakingListener?.invoke(true)
 
@@ -564,10 +601,12 @@ open class LiveDuplexAudioEngine(
                     }
                 }
 
-                speakingIdleJob = launch {
-                    delay(420L)
-                    if (ch.isEmpty) {
-                        speakingListener?.invoke(false)
+                if (running.get() && trackGeneration.get() == gen) {
+                    speakingIdleJob = launch {
+                        delay(420L)
+                        if (running.get() && trackGeneration.get() == gen && ch.isEmpty) {
+                            speakingListener?.invoke(false)
+                        }
                     }
                 }
             }
@@ -577,6 +616,23 @@ open class LiveDuplexAudioEngine(
     private fun reportWriteErrorOnce(message: String) {
         if (writeErrorReported.compareAndSet(false, true)) {
             errorListener?.invoke(message)
+        }
+    }
+
+    companion object {
+        const val CAPTURE_CHUNK_MS = 20
+        const val PLAYBACK_TARGET_BUFFER_MS = 100
+        private const val MAX_CONSECUTIVE_READ_ERRORS = 8
+
+        internal fun computePcmChunkSizeBytes(sampleRateHz: Int, durationMs: Int): Int {
+            val safeRate = sampleRateHz.coerceIn(8_000, 48_000)
+            val safeMs = durationMs.coerceIn(10, 100)
+            return ((safeRate * 2L * safeMs) / 1000L).toInt().coerceAtLeast(320)
+        }
+
+        internal fun computePlaybackBufferBytes(minBufBytes: Int, sampleRateHz: Int): Int {
+            val targetBytes = computePcmChunkSizeBytes(sampleRateHz, PLAYBACK_TARGET_BUFFER_MS)
+            return maxOf(minBufBytes * 2, targetBytes)
         }
     }
 }

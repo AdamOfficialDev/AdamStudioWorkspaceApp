@@ -117,6 +117,9 @@ internal data class LiveHarnessRuntime(
     val settingsProvider: (() -> AppSettings)? = null,
     val liveSettingsSnapshotProvider: (() -> LiveToggleSnapshot)? = null,
     val uiPlanner: (suspend (String) -> Result<String>)? = null,
+    val uiPlannerWithImage: (suspend (prompt: String, frameJpeg: ByteArray?) -> Result<String>)? = null,
+    val latestFrameJpegProvider: (suspend () -> ByteArray?)? = null,
+    val onUiMissionProgress: ((String) -> Unit)? = null,
     val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
     val isInsideRoutineExecution: Boolean = false,
 )

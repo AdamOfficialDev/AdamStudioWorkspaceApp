@@ -4,6 +4,7 @@ import com.adamstudio.workspace.data.local.JarvisMemoryStore
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.JarvisRoutineStep
 import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.harness.core.AgentToolResult
 import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.harness.singleturn.SingleTurnAiService
@@ -11,6 +12,8 @@ import com.adamstudio.workspace.harness.web.GeminiWebResearchTools
 import com.adamstudio.workspace.service.LiveActionExecutionResult
 import com.adamstudio.workspace.service.LiveDeviceControlService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,6 +26,10 @@ import org.json.JSONObject
  * 5. Routine Automation (`jarvis_routine`)
  */
 internal object LiveSubAgentEngine {
+
+    const val DEFAULT_UI_MAX_STEPS = 16
+    const val HARD_MAX_UI_STEPS = 32
+    private const val MAX_PLANNER_ATTEMPTS_PER_STEP = 3
 
     private val UI_NAVIGATOR_ALLOWED_TOOLS = setOf(
         "observe_screen",
@@ -68,43 +75,71 @@ internal object LiveSubAgentEngine {
                     .put("error", "Sub-agent UI Navigator membutuhkan Layanan Aksesibilitas aktif."),
             )
 
-        val maxSteps = maxStepsRaw.coerceIn(1, 12)
+        val initialMaxSteps = maxStepsRaw.coerceIn(1, HARD_MAX_UI_STEPS)
+        var effectiveMaxSteps = initialMaxSteps
+        var progressExtensionsUsed = 0
         val history = JSONArray()
         val failedActionsInPkg = LinkedHashSet<String>()
         var lastPkg = ""
+        var prevScreenFingerprint = ""
+        var unchangedScreenStreak = 0
+        var visionFramesSent = 0
 
         val cleanStartApp = startAppRaw.trim()
         if (cleanStartApp.isNotEmpty()) {
             val openRes = openAppHandler(cleanStartApp)
+            val openedOk = openRes.responseJson.optBoolean("ok", false)
             history.put(
                 JSONObject()
                     .put("step", 0)
                     .put("tool", "open_app")
-                    .put("ok", openRes.responseJson.optBoolean("ok", false))
+                    .put("args", JSONObject().put("app_name", cleanStartApp))
+                    .put("ok", openedOk)
                     .put("summary", openRes.summaryLabel),
             )
-            if (openRes.responseJson.optBoolean("ok", false)) {
-                runtime.settleDelayFn(700L)
+            if (openedOk) {
+                runtime.onUiMissionProgress?.invoke("UI · Membuka $cleanStartApp…")
+                runtime.settleDelayFn(620L)
                 runtime.requestImmediateFrame()
+                runtime.settleDelayFn(100L)
             }
         }
 
         var completed = false
         var finalSummary = ""
+        var finalVerification = ""
         var abortedBySensitive = false
         var stepsExecuted = 0
+        var consecutiveFailures = 0
+        var consecutiveInvalidTools = 0
 
-        for (step in 1..maxSteps) {
-            val dump = runCatching { svc.dumpScreenElements(65) }
-                .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "dump gagal") }
-            val digest = runCatching { svc.extractScreenDigest(32) }
-                .getOrElse { JSONObject().put("ok", false) }
+        var step = 1
+        while (step <= effectiveMaxSteps) {
+            currentCoroutineContext().ensureActive()
+            runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · Membaca layar…")
+
+            val dump = try {
+                svc.dumpScreenElements(60)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("error", e.message ?: "dump gagal")
+            }
+            val digest = try {
+                svc.extractScreenDigest(24)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                JSONObject().put("ok", false)
+            }
             val fgPkg = dump.optString("package")
                 .ifBlank { runtime.foregroundPackageProvider?.invoke().orEmpty() }
 
             if (fgPkg != lastPkg) {
                 failedActionsInPkg.clear()
                 lastPkg = fgPkg
+                prevScreenFingerprint = ""
+                unchangedScreenStreak = 0
             }
 
             if (LivePrivacyGuard.isSensitivePackage(fgPkg)) {
@@ -113,32 +148,86 @@ internal object LiveSubAgentEngine {
                 break
             }
 
-            val planRaw = requestUiNavigatorPlan(
-                goal = goal,
-                step = step,
-                maxSteps = maxSteps,
-                screenDump = dump,
-                screenDigest = digest,
-                history = history,
-                failedSignatures = failedActionsInPkg,
-                runtime = runtime,
-            )
+            val frameJpeg = try {
+                runtime.latestFrameJpegProvider?.invoke()?.takeIf { it.isNotEmpty() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (frameJpeg != null) {
+                visionFramesSent += 1
+            }
 
-            val planObj = parseJsonObjectFromLlm(planRaw.getOrNull())
-            if (planRaw.isFailure || planObj == null) {
-                val errMsg = planRaw.exceptionOrNull()?.message ?: "UI Navigator gagal merencanakan langkah ke-$step."
+            val curFingerprint = computeScreenFingerprint(fgPkg, dump, digest, frameJpeg)
+            if (stepsExecuted > 0 && curFingerprint == prevScreenFingerprint && prevScreenFingerprint.isNotEmpty()) {
+                unchangedScreenStreak += 1
+            } else {
+                unchangedScreenStreak = 0
+            }
+            prevScreenFingerprint = curFingerprint
+
+            var planObj: JSONObject? = null
+            var lastPlannerFailure: Throwable? = null
+            var parseWarning = ""
+            for (attempt in 1..MAX_PLANNER_ATTEMPTS_PER_STEP) {
+                currentCoroutineContext().ensureActive()
+                if (attempt > 1) {
+                    runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · Coba ulang ($attempt/$MAX_PLANNER_ATTEMPTS_PER_STEP)…")
+                    runtime.settleDelayFn(350L)
+                }
+                val planRaw = requestUiNavigatorPlan(
+                    goal = goal,
+                    step = step,
+                    maxSteps = effectiveMaxSteps,
+                    screenDump = dump,
+                    screenDigest = digest,
+                    history = history,
+                    failedSignatures = failedActionsInPkg,
+                    unchangedScreenStreak = unchangedScreenStreak,
+                    frameJpeg = frameJpeg,
+                    runtime = runtime,
+                    parseWarning = parseWarning,
+                )
+                currentCoroutineContext().ensureActive()
+                val failureCause = planRaw.exceptionOrNull()
+                if (failureCause is CancellationException) throw failureCause
+
+                val parsed = parseJsonObjectFromLlm(planRaw.getOrNull())
+                if (planRaw.isSuccess && parsed != null) {
+                    planObj = parsed
+                    break
+                }
+                lastPlannerFailure = failureCause
+                parseWarning = if (planRaw.isSuccess && parsed == null) {
+                    "Last output was NOT valid JSON. Return STRICT raw JSON only."
+                } else {
+                    ""
+                }
+            }
+
+            if (planObj == null) {
+                val errMsg = lastPlannerFailure?.message
+                    ?: "UI Navigator gagal merencanakan langkah ke-$step setelah $MAX_PLANNER_ATTEMPTS_PER_STEP percobaan."
                 return LiveActionExecutionResult(
                     summaryLabel = "UI Navigator gagal",
                     responseJson = JSONObject()
                         .put("ok", false)
+                        .put("completed", false)
+                        .put("missionIncomplete", true)
+                        .put("canContinue", true)
                         .put("goal", goal)
                         .put("stepsExecuted", stepsExecuted)
+                        .put("effectiveMaxSteps", effectiveMaxSteps)
+                        .put("progressExtensionsUsed", progressExtensionsUsed)
+                        .put("visionFramesSent", visionFramesSent)
                         .put("history", history)
                         .put("error", errMsg),
                 )
             }
 
             val isDone = planObj.optBoolean("done", false)
+            finalVerification = planObj.optString("verification").trim()
             finalSummary = planObj.optString("summary").trim()
             if (isDone) {
                 completed = true
@@ -147,16 +236,36 @@ internal object LiveSubAgentEngine {
 
             val plannedTool = LiveToolRegistry.resolve(planObj.optString("tool"))?.name ?: planObj.optString("tool").trim()
             if (plannedTool !in UI_NAVIGATOR_ALLOWED_TOOLS) {
-                finalSummary = "Perencana UI memilih tool tidak diizinkan ($plannedTool)."
-                break
+                consecutiveInvalidTools += 1
+                consecutiveFailures += 1
+                history.put(
+                    JSONObject()
+                        .put("step", step)
+                        .put("package", fgPkg)
+                        .put("tool", plannedTool)
+                        .put("ok", false)
+                        .put("error", "Tool '$plannedTool' tidak didukung UI Navigator. Gunakan hanya tool dalam daftar TOOLS."),
+                )
+                if (consecutiveInvalidTools >= 2 || step >= effectiveMaxSteps) {
+                    finalSummary = "Perencana UI memilih tool tidak diizinkan ($plannedTool)."
+                    break
+                }
+                runtime.settleDelayFn(150L)
+                step += 1
+                continue
             }
+            consecutiveInvalidTools = 0
+
             val plannedArgs = planObj.optJSONObject("args") ?: JSONObject()
-            val actionSignature = "$fgPkg|$plannedTool|${plannedArgs.toString().take(120)}"
-            if (actionSignature in failedActionsInPkg && plannedTool !in setOf("observe_screen", "swipe_scroll", "wait_ms")) {
+            val actionSignature = "$fgPkg|$curFingerprint|$plannedTool|${plannedArgs.toString().take(120)}"
+            if (actionSignature in failedActionsInPkg &&
+                plannedTool !in setOf("observe_screen", "swipe_scroll", "drag_swipe", "scroll_until_found", "wait_ms")
+            ) {
                 finalSummary = "Menghindari pengulangan aksi gagal yang sama ($plannedTool)."
                 break
             }
 
+            runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · ${humanizeSubStep(plannedTool)}")
             val stepRes = try {
                 executeStepFn(plannedTool, plannedArgs.toString())
             } catch (e: CancellationException) {
@@ -172,12 +281,16 @@ internal object LiveSubAgentEngine {
             val stepOk = stepRes.responseJson.optBoolean("ok", false)
             if (!stepOk) {
                 failedActionsInPkg.add(actionSignature)
+                consecutiveFailures += 1
+            } else {
+                consecutiveFailures = 0
             }
             history.put(
                 JSONObject()
                     .put("step", step)
                     .put("package", fgPkg)
                     .put("tool", plannedTool)
+                    .put("args", plannedArgs)
                     .put("ok", stepOk)
                     .put("summary", stepRes.summaryLabel)
                     .apply {
@@ -185,35 +298,114 @@ internal object LiveSubAgentEngine {
                         if (!stepOk && err.isNotBlank()) put("error", err.take(180))
                     },
             )
-            runtime.settleDelayFn(240L)
+            currentCoroutineContext().ensureActive()
+            val postDelayMs = when (plannedTool) {
+                "open_app" -> 650L
+                "global_action" -> 450L
+                "swipe_scroll", "scroll_until_found", "drag_swipe" -> 340L
+                else -> 300L
+            }
+            runtime.settleDelayFn(postDelayMs)
             runtime.requestImmediateFrame()
+            runtime.settleDelayFn(90L)
+
+            if (step >= effectiveMaxSteps &&
+                !abortedBySensitive &&
+                stepsExecuted > 0 &&
+                unchangedScreenStreak < 2 &&
+                consecutiveFailures < 2 &&
+                effectiveMaxSteps < HARD_MAX_UI_STEPS
+            ) {
+                effectiveMaxSteps = (effectiveMaxSteps + 6).coerceAtMost(HARD_MAX_UI_STEPS)
+                progressExtensionsUsed += 1
+            }
+            step += 1
         }
 
-        val finalSnap = runCatching { svc.dumpScreenElements(40) }.getOrNull()
-        val ok = completed || (!abortedBySensitive && stepsExecuted > 0)
+        currentCoroutineContext().ensureActive()
+        val finalSnap = try {
+            svc.dumpScreenElements(45)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        // Never report fake success: ok is true ONLY when the planner explicitly verified goal completion.
+        val ok = completed && !abortedBySensitive
+        val canContinue = !ok && !abortedBySensitive && consecutiveFailures < 3 && unchangedScreenStreak < 4
         val summary = finalSummary.ifBlank {
             when {
                 abortedBySensitive -> "Misi UI dihentikan demi privasi ($lastPkg)."
-                completed -> "Misi UI selesai dalam $stepsExecuted langkah."
-                else -> "Misi UI menjalankan $stepsExecuted/$maxSteps langkah."
+                completed -> "Misi UI terverifikasi selesai dalam $stepsExecuted langkah."
+                else -> "Misi UI belum selesai setelah $stepsExecuted/$effectiveMaxSteps langkah."
             }
         }
         return LiveActionExecutionResult(
-            summaryLabel = if (completed) "UI Mission selesai" else "UI Mission ($stepsExecuted langkah)",
+            summaryLabel = if (ok) "UI Mission selesai" else "UI Mission belum selesai ($stepsExecuted/$effectiveMaxSteps)",
             responseJson = JSONObject()
                 .put("ok", ok)
                 .put("completed", completed)
+                .put("missionIncomplete", !ok && !abortedBySensitive)
+                .put("canContinue", canContinue)
                 .put("abortedBySensitiveScreen", abortedBySensitive)
                 .put("goal", goal)
                 .put("stepsExecuted", stepsExecuted)
+                .put("effectiveMaxSteps", effectiveMaxSteps)
+                .put("progressExtensionsUsed", progressExtensionsUsed)
+                .put("visionFramesSent", visionFramesSent)
+                .put("verification", finalVerification)
                 .put("summary", summary)
                 .put("history", history)
                 .apply {
+                    if (!ok) {
+                        put("error", summary)
+                        if (canContinue) {
+                            put(
+                                "continuationHint",
+                                "Misi masih memiliki progres namun belum tuntas. Segera panggil delegate_ui_mission lagi agar tugas selesai 100%.",
+                            )
+                        }
+                    }
                     if (finalSnap != null && finalSnap.optBoolean("ok", false)) {
                         put("screenAfter", LiveHarnessOrchestrator.compactSnapshot(finalSnap))
                     }
                 },
         )
+    }
+
+    private fun computeScreenFingerprint(
+        fgPkg: String,
+        screenDump: JSONObject,
+        screenDigest: JSONObject,
+        frameJpeg: ByteArray?,
+    ): String {
+        val digestHead = screenDigest.optString("digestText").take(320).hashCode()
+        val count = screenDump.optInt("elementCount", 0)
+        val frameHash = if (frameJpeg != null && frameJpeg.isNotEmpty()) {
+            var h = frameJpeg.size
+            val stride = (frameJpeg.size / 16).coerceAtLeast(1)
+            var i = 0
+            while (i < frameJpeg.size) {
+                h = h * 31 + frameJpeg[i].toInt()
+                i += stride
+            }
+            h
+        } else {
+            0
+        }
+        return "$fgPkg|$count|$digestHead|$frameHash"
+    }
+
+    private fun humanizeSubStep(tool: String): String = when (tool) {
+        "tap_node", "tap_element", "tap_screen" -> "Mengetuk…"
+        "drag_swipe" -> "Menggeser…"
+        "swipe_scroll", "scroll_until_found" -> "Menggulir…"
+        "type_text" -> "Mengetik…"
+        "press_key" -> "Tombol…"
+        "global_action" -> "Navigasi…"
+        "open_app" -> "Membuka…"
+        "wait_ms", "wait_and_tap" -> "Menunggu…"
+        else -> "Aksi…"
     }
 
     private suspend fun requestUiNavigatorPlan(
@@ -224,32 +416,73 @@ internal object LiveSubAgentEngine {
         screenDigest: JSONObject,
         history: JSONArray,
         failedSignatures: Set<String>,
+        unchangedScreenStreak: Int,
+        frameJpeg: ByteArray?,
         runtime: LiveHarnessRuntime,
+        parseWarning: String = "",
     ): Result<String> {
         val compactScreen = if (screenDump.optBoolean("ok", false)) {
-            LiveHarnessOrchestrator.compactSnapshot(screenDump).toString().take(9_000)
+            LiveHarnessOrchestrator.compactSnapshot(screenDump).toString().take(6_000)
         } else {
-            screenDump.toString()
+            screenDump.toString().take(1_000)
         }
-        val digestText = screenDigest.optString("digestText").take(2_500)
+        val digestText = screenDigest.optString("digestText").take(1_400)
+        val hasImage = frameJpeg != null && frameJpeg.isNotEmpty()
+        val keyboardOpen = screenDump.optBoolean("keyboardOpen", false)
+        val screenW = screenDump.optInt("screenWidthPx", screenDump.optInt("screenWidth", 0))
+        val screenH = screenDump.optInt("screenHeightPx", screenDump.optInt("screenHeight", 0))
+        val orientation = screenDump.optString("orientation").ifBlank {
+            if (screenW > screenH && screenW > 0) "landscape" else "portrait"
+        }
+        val rotationDeg = screenDump.optInt("rotationDegrees", 0)
+        val frameW = screenDump.optInt("frameWidthPx", 0)
+        val frameH = screenDump.optInt("frameHeightPx", 0)
+        val scrollContainers = screenDump.optJSONArray("scrollContainers")
+        val displayLine = buildString {
+            if (screenW > 0 && screenH > 0) {
+                append("DISPLAY: ${screenW}x${screenH}px | ORIENTATION: $orientation (${rotationDeg}deg)")
+            } else {
+                append("ORIENTATION: $orientation (${rotationDeg}deg)")
+            }
+            if (frameW > 0 && frameH > 0) {
+                append(" | IMAGE_FRAME: ${frameW}x${frameH}px")
+            }
+        }
         val prompt = buildString {
-            appendLine("You are J.A.R.V.I.S. UI Navigator Sub-Agent controlling an Android phone step-by-step.")
-            appendLine("GOAL: $goal")
-            appendLine("STEP: $step / $maxSteps")
-            appendLine("ALLOWED TOOLS: tap_node(index), tap_element(text), tap_screen(x,y), long_press, double_tap, swipe_scroll(direction,amount), type_text(text,target_index,clear_existing,press_enter), press_key(key), global_action(action), scroll_until_found(query,direction,max_scrolls,tap_if_found), wait_and_tap(query,timeout_ms), search_in_app(app_name,query), open_app(app_name), wait_ms(ms).")
-            appendLine("PREVIOUS STEPS: $history")
+            appendLine("Fast closed-loop Android OS & GUI Agent. Pick the single best next action.")
+            appendLine("GOAL (exact values/times/names/ON-OFF states required): $goal")
+            appendLine("STEP: $step/$maxSteps | KEYBOARD_OPEN: $keyboardOpen | IMAGE: ${if (hasImage) "ATTACHED (trust visuals for icons, wheel/roller pickers, radial clocks, current selected value)" else "NONE"}")
+            appendLine(displayLine)
+            if (scrollContainers != null && scrollContainers.length() > 0) {
+                appendLine("SCROLL_CONTAINERS: $scrollContainers")
+            }
+            appendLine("RULES:")
+            appendLine("1) done=true ONLY when the FULL goal is visibly confirmed on screen (e.g., desired time/option checked=true/false, item created/saved). Never press Save/OK with wrong/default values.")
+            appendLine("2) WHEEL / ROLLER PICKERS & STOP-AT-TARGET RULE: DO NOT use generic swipe_scroll on hour/minute/date wheels (it scrolls the outer page!). Use drag_swipe strictly INSIDE that wheel column's pixelBounds (px/py with coord_space='pixel') or bounds (0..1000). Drag UP (start_py > end_py) to advance/increase values, drag DOWN (start_py < end_py) to decrease values. CRITICAL: THE MOMENT your target value (e.g. hour '10' / '10:00' / minute '00' / AM-PM) becomes visible & centered in the selection slot, STOP scrolling that column immediately so you NEVER overshoot! Move directly to the next field or tap Save/OK/Set.")
+            appendLine("3) SCROLL AXIS INTELLIGENCE (HORIZONTAL vs VERTICAL): Check scrollAxis in SCROLL_CONTAINERS/ELEMENTS BEFORE scrolling! Use left/right (or horizontal drag_swipe) ONLY on 'horizontal'/'both' containers (tabs, image/chip carousels, horizontal date strips, Recents app cards). Use up/down (or vertical drag_swipe) ONLY on 'vertical'/'both' containers (Settings lists, feeds, comments, vertical pickers). Use scroll_until_found(query, direction, amount='small') or swipe_scroll(direction, amount='small') so targets are never skipped.")
+            appendLine("4) PER-PIXEL PORTRAIT & LANDSCAPE CALIBRATION: Elements carry exact 'px'/'py'/'pixelBounds' for current ${orientation} ${if (screenW > 0) "${screenW}x${screenH}px" else "display"} alongside 0..1000. Prefer tap_node(index); for visual-only controls use tap_screen(px=..., py=..., coord_space='pixel') calibrated to the active ${orientation} resolution (never reuse portrait coordinates in landscape!).")
+            appendLine("5) ANDROID SWITCHES, OS & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
+            if (unchangedScreenStreak > 0) {
+                appendLine("WARNING: Screen unchanged for $unchangedScreenStreak step(s)! Switch strategy immediately: drag_swipe inside target pixelBounds, match correct scrollAxis (left/right vs up/down), dismiss_keyboard, or tap_screen(px,py,coord_space='pixel').")
+            }
+            if (parseWarning.isNotBlank()) {
+                appendLine("FORMAT FIX: $parseWarning")
+            }
+            appendLine("TOOLS: tap_node(index), tap_element(text), tap_screen(px,py,coord_space='pixel' | x,y), drag_swipe(start_px,start_py,end_px,end_py,coord_space='pixel',duration_ms | start_x,start_y,end_x,end_y), swipe_scroll(direction,amount), type_text(text,target_index,clear_existing,press_enter), long_press, double_tap, press_key(key), global_action(action), scroll_until_found(query,direction,amount,max_scrolls,tap_if_found), wait_and_tap(query,timeout_ms), search_in_app(app_name,query), open_app(app_name), wait_ms(ms).")
+            appendLine("HISTORY: $history")
             if (failedSignatures.isNotEmpty()) {
-                appendLine("AVOID REPEATING FAILED ACTIONS: ${failedSignatures.joinToString("; ")}")
+                appendLine("AVOID FAILED: ${failedSignatures.joinToString("; ")}")
             }
             if (digestText.isNotBlank()) {
-                appendLine("SCREEN TEXT DIGEST:\n$digestText")
+                appendLine("TEXT:\n$digestText")
             }
-            appendLine("SCREEN ELEMENTS (real_display_0_1000):\n$compactScreen")
-            appendLine()
-            appendLine("Respond ONLY with strict JSON object:")
-            appendLine("""{"done": boolean, "summary": "short status for Adam", "tool": "tool_name_if_not_done", "args": { ... }}""")
+            appendLine("ELEMENTS (px/py + 0..1000):\n$compactScreen")
+            appendLine("""STRICT JSON ONLY: {"done":boolean,"verification":"visible state/value","summary":"short status","tool":"tool_name","args":{}}""")
         }
 
+        runtime.uiPlannerWithImage?.let { planner ->
+            return planner(prompt, frameJpeg)
+        }
         runtime.uiPlanner?.let { planner ->
             return planner(prompt)
         }
@@ -257,22 +490,30 @@ internal object LiveSubAgentEngine {
         val harnessRuntime = runtime.harnessRuntimeProvider?.invoke()
             ?: return Result.failure(IllegalStateException("Runtime AI belum tersedia untuk UI Navigator."))
         val settings = runtime.settingsProvider?.invoke() ?: AppSettings()
-        val fastModel = ModelCatalog.resolveTieredModel(
-            primaryModel = ModelCatalog.DEFAULT_MODEL_ID,
-            task = ModelCatalog.HarnessModelTask.CONTEXT_COMPACTION,
+        val plannerModel = ModelCatalog.resolveLiveUiSubAgentModel(
+            explicitModel = settings.liveUiSubAgentModel,
             geminiBaseUrl = settings.geminiBaseUrl,
             enableTieredRouting = settings.enableTieredModelRouting,
             fastModelOverride = settings.tieredFastModel,
             reviewModelOverride = settings.tieredWorkerModel,
             fallbackModel = settings.fallbackModel,
         )
+        val plannerThinking = ModelCatalog.resolveValidThinkingLevel(
+            plannerModel,
+            settings.liveUiSubAgentThinkingLevel,
+        )
         return SingleTurnAiService.generateSingleTurnText(
             runtime = harnessRuntime,
             prompt = prompt,
-            preferredModel = fastModel,
+            preferredModel = plannerModel,
             rawApiKeys = settings.apiKey,
-            maxTokens = 768,
+            maxTokens = 700,
             geminiBaseUrl = settings.geminiBaseUrl,
+            inlineImageJpeg = frameJpeg,
+            inlineImageMimeType = "image/jpeg",
+            thinkingLevel = plannerThinking,
+            callTimeoutMs = 22_000L,
+            maxKeyAttempts = 2,
         )
     }
 

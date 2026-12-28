@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Tune
@@ -77,6 +78,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -90,6 +93,7 @@ import com.adamstudio.workspace.data.model.LivePersonaStyle
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
+import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.LiveActionTicker
 import com.adamstudio.workspace.ui.components.LiveCompactPresenceOrb
@@ -152,10 +156,14 @@ internal fun LiveSessionSheet(
     onRequestContactsPermission: () -> Unit = {},
     onRequestCalendarPermission: () -> Unit = {},
     onRequestLocationPermission: () -> Unit = {},
+    onUpdateUiSubAgentModel: (String) -> Unit = {},
+    onSelectUiSubAgentThinkingLevel: (ThinkingLevel) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     var showConfigPanel by remember { mutableStateOf(false) }
     var textDraft by remember { mutableStateOf("") }
+    var prevModelSpeaking by remember { mutableStateOf(state.isModelSpeaking) }
     val listState = rememberLazyListState()
 
     BackHandler {
@@ -176,6 +184,13 @@ internal fun LiveSessionSheet(
     val isConnecting = state.connectionState == LiveConnectionState.CONNECTING ||
         state.connectionState == LiveConnectionState.RECONNECTING
     val isError = state.connectionState == LiveConnectionState.ERROR
+
+    LaunchedEffect(state.isModelSpeaking, isLive) {
+        if (isLive && state.isModelSpeaking && !prevModelSpeaking) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        prevModelSpeaking = state.isModelSpeaking
+    }
 
     val statusAccent by animateColorAsState(
         targetValue = when {
@@ -203,6 +218,7 @@ internal fun LiveSessionSheet(
 
     val statusBadgeText = when {
         state.isExecutingAction -> "AKSI"
+        isLive && state.isModelSpeaking -> "BICARA"
         state.connectionState == LiveConnectionState.LIVE -> "LIVE"
         state.connectionState == LiveConnectionState.CONNECTING -> "CONNECT"
         state.connectionState == LiveConnectionState.RECONNECTING -> "RETRY"
@@ -391,6 +407,9 @@ internal fun LiveSessionSheet(
                     state.streamJpegQuality,
                     state.streamMaxEdgePx,
                     state.customSystemInstruction,
+                    state.uiSubAgentModel,
+                    state.uiSubAgentDefaultModel,
+                    state.uiSubAgentThinkingLevel,
                     state.webRtcAudioMode,
                     state.webRtcAntiClipEnabled,
                     state.personaStyle,
@@ -420,6 +439,9 @@ internal fun LiveSessionSheet(
                         streamJpegQuality = state.streamJpegQuality,
                         streamMaxEdgePx = state.streamMaxEdgePx,
                         customSystemInstruction = state.customSystemInstruction,
+                        uiSubAgentModel = state.uiSubAgentModel,
+                        uiSubAgentDefaultModel = state.uiSubAgentDefaultModel,
+                        uiSubAgentThinkingLevel = state.uiSubAgentThinkingLevel,
                         webRtcAudioMode = state.webRtcAudioMode,
                         webRtcAntiClipEnabled = state.webRtcAntiClipEnabled,
                         isLocked = isLive || isConnecting,
@@ -472,6 +494,8 @@ internal fun LiveSessionSheet(
                     onRequestContactsPermission = onRequestContactsPermission,
                     onRequestCalendarPermission = onRequestCalendarPermission,
                     onRequestLocationPermission = onRequestLocationPermission,
+                    onUpdateUiSubAgentModel = onUpdateUiSubAgentModel,
+                    onSelectUiSubAgentThinkingLevel = onSelectUiSubAgentThinkingLevel,
                 )
             } else {
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -505,6 +529,82 @@ internal fun LiveSessionSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.mutedForeground,
                             )
+                        }
+                    }
+                }
+            }
+
+            // Session Error Banner with 1-tap instant reconnect
+            if (hasApiKey && isError && !state.errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.destructive.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
+                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.52f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("live_error_retry_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Filled.Warning, null, tint = colors.destructive, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sesi Live terputus",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (state.errorMessage != state.statusMessage) {
+                                    state.errorMessage
+                                } else {
+                                    "Ketuk Ulangi untuk menyambung kembali."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedForeground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        StudioInteractiveSurface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onStartLive()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.destructive.copy(alpha = 0.18f),
+                            borderColor = colors.destructive.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("live_retry_session_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = "Sambung ulang sesi Live",
+                                    tint = colors.foreground,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Ulangi",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -1005,7 +1105,10 @@ internal fun LiveSessionSheet(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
-                                .clickable(enabled = isLive) { onToggleMute() }
+                                .clickable(enabled = isLive) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleMute()
+                                }
                                 .testTag("live_mute_button"),
                         ) {
                             Box(
@@ -1028,6 +1131,7 @@ internal fun LiveSessionSheet(
                         // Share Screen / Stop Share hero pill
                         StudioInteractiveSurface(
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (state.isScreenSharing) onStopScreenShare() else onRequestScreenShare()
                             },
                             enabled = !isConnecting,
@@ -1072,7 +1176,10 @@ internal fun LiveSessionSheet(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
-                                .clickable { if (showEndButton) onStopLive() else onStartLive() }
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (showEndButton) onStopLive() else onStartLive()
+                                }
                                 .testTag("live_start_stop_button"),
                         ) {
                             Box(

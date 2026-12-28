@@ -78,6 +78,35 @@ object ModelCatalog {
         }
     }
 
+    fun resolveLiveUiSubAgentModel(
+        explicitModel: String,
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+        enableTieredRouting: Boolean = false,
+        fastModelOverride: String = "",
+        reviewModelOverride: String = "",
+        fallbackModel: String = DEFAULT_FAST_MODEL_ID,
+    ): String {
+        val explicit = normalizeModelIdInput(explicitModel)
+        if (explicit.isNotBlank()) return explicit
+        val fastOverride = normalizeModelIdInput(fastModelOverride)
+        if (fastOverride.isNotBlank()) return fastOverride
+        val normalizedUrl = geminiBaseUrl.trim()
+        val isOfficialGoogleEndpoint = normalizedUrl.isEmpty() ||
+            normalizedUrl.contains("generativelanguage.googleapis.com", ignoreCase = true)
+        if (isOfficialGoogleEndpoint) {
+            return normalizeModelIdInput(fallbackModel).ifBlank { DEFAULT_FAST_MODEL_ID }
+        }
+        return resolveTieredModel(
+            primaryModel = DEFAULT_MODEL_ID,
+            task = HarnessModelTask.SUBAGENT_EXPLORATION,
+            geminiBaseUrl = geminiBaseUrl,
+            enableTieredRouting = enableTieredRouting,
+            fastModelOverride = fastModelOverride,
+            reviewModelOverride = reviewModelOverride,
+            fallbackModel = fallbackModel,
+        )
+    }
+
     val THINKING_LEVEL_META: Map<ThinkingLevel, ThinkingLevelMeta> = mapOf(
         ThinkingLevel.OFF to ThinkingLevelMeta(ThinkingLevel.OFF, "Off", "Tanpa reasoning tambahan", "OFF"),
         ThinkingLevel.MINIMAL to ThinkingLevelMeta(ThinkingLevel.MINIMAL, "Minimal", "Ultra-cepat, reasoning ringan", "MINIMAL"),

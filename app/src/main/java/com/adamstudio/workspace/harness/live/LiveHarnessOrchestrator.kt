@@ -70,16 +70,21 @@ internal class LiveHarnessOrchestrator(
                 attempt.result
             }
             "tap_screen" -> {
-                val x = args.optDouble("x", Double.NaN)
-                val y = args.optDouble("y", Double.NaN)
-                if (x.isNaN() || y.isNaN()) {
+                val x = if (args.has("x") && !args.isNull("x")) args.optDouble("x", Double.NaN).takeIf { !it.isNaN() } else null
+                val y = if (args.has("y") && !args.isNull("y")) args.optDouble("y", Double.NaN).takeIf { !it.isNaN() } else null
+                val px = if (args.has("px") && !args.isNull("px")) args.optDouble("px", Double.NaN).takeIf { !it.isNaN() } else null
+                val py = if (args.has("py") && !args.isNull("py")) args.optDouble("py", Double.NaN).takeIf { !it.isNaN() } else null
+                val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
+                if ((px == null || py == null) && (x == null || y == null)) {
                     LiveActionExecutionResult(
                         summaryLabel = "Tap gagal",
-                        responseJson = JSONObject().put("ok", false).put("error", "Koordinat x dan y wajib diisi (0–1000)."),
+                        responseJson = JSONObject().put("ok", false).put("error", "Koordinat px/py atau x/y wajib diisi."),
                     )
                 } else {
-                    withAccessibility("Tap (${x.roundToInt()}, ${y.roundToInt()})") { svc ->
-                        svc.tapNormalized(x, y)
+                    val labelX = (px ?: x!!).roundToInt()
+                    val labelY = (py ?: y!!).roundToInt()
+                    withAccessibility("Tap ($labelX, $labelY)") { svc ->
+                        svc.tapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
                     }
                 }
             }
@@ -87,8 +92,11 @@ internal class LiveHarnessOrchestrator(
                 val durationMs = args.optLong("duration_ms", 700L)
                 val idx = if (args.has("index") && !args.isNull("index")) args.optInt("index") else null
                 val text = args.optString("text").takeIf { it.isNotBlank() }
-                val x = args.optDouble("x", Double.NaN)
-                val y = args.optDouble("y", Double.NaN)
+                val x = if (args.has("x") && !args.isNull("x")) args.optDouble("x", Double.NaN).takeIf { !it.isNaN() } else null
+                val y = if (args.has("y") && !args.isNull("y")) args.optDouble("y", Double.NaN).takeIf { !it.isNaN() } else null
+                val px = if (args.has("px") && !args.isNull("px")) args.optDouble("px", Double.NaN).takeIf { !it.isNaN() } else null
+                val py = if (args.has("py") && !args.isNull("py")) args.optDouble("py", Double.NaN).takeIf { !it.isNaN() } else null
+                val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
                 when {
                     idx != null -> withAccessibility("Tahan #$idx") { svc ->
                         svc.longPressElement(index = idx, durationMs = durationMs)
@@ -96,26 +104,35 @@ internal class LiveHarnessOrchestrator(
                     text != null -> withAccessibility("Tahan \"$text\"") { svc ->
                         svc.longPressElement(query = text, durationMs = durationMs)
                     }
-                    !x.isNaN() && !y.isNaN() -> withAccessibility("Tahan (${x.roundToInt()}, ${y.roundToInt()})") { svc ->
-                        svc.longPressNormalized(x, y, durationMs)
+                    (px != null && py != null) || (x != null && y != null) -> {
+                        val labelX = (px ?: x!!).roundToInt()
+                        val labelY = (py ?: y!!).roundToInt()
+                        withAccessibility("Tahan ($labelX, $labelY)") { svc ->
+                            svc.longPressAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace, durationMs = durationMs)
+                        }
                     }
                     else -> LiveActionExecutionResult(
                         summaryLabel = "Tahan gagal",
-                        responseJson = JSONObject().put("ok", false).put("error", "Isi index, text, atau koordinat x/y."),
+                        responseJson = JSONObject().put("ok", false).put("error", "Isi index, text, atau koordinat px/py atau x/y."),
                     )
                 }
             }
             "double_tap" -> {
-                val x = args.optDouble("x", Double.NaN)
-                val y = args.optDouble("y", Double.NaN)
-                if (x.isNaN() || y.isNaN()) {
+                val x = if (args.has("x") && !args.isNull("x")) args.optDouble("x", Double.NaN).takeIf { !it.isNaN() } else null
+                val y = if (args.has("y") && !args.isNull("y")) args.optDouble("y", Double.NaN).takeIf { !it.isNaN() } else null
+                val px = if (args.has("px") && !args.isNull("px")) args.optDouble("px", Double.NaN).takeIf { !it.isNaN() } else null
+                val py = if (args.has("py") && !args.isNull("py")) args.optDouble("py", Double.NaN).takeIf { !it.isNaN() } else null
+                val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
+                if ((px == null || py == null) && (x == null || y == null)) {
                     LiveActionExecutionResult(
                         summaryLabel = "Double tap gagal",
-                        responseJson = JSONObject().put("ok", false).put("error", "Koordinat x dan y wajib diisi (0–1000)."),
+                        responseJson = JSONObject().put("ok", false).put("error", "Koordinat px/py atau x/y wajib diisi."),
                     )
                 } else {
-                    withAccessibility("Ketuk 2× (${x.roundToInt()}, ${y.roundToInt()})") { svc ->
-                        svc.doubleTapNormalized(x, y)
+                    val labelX = (px ?: x!!).roundToInt()
+                    val labelY = (py ?: y!!).roundToInt()
+                    withAccessibility("Ketuk 2× ($labelX, $labelY)") { svc ->
+                        svc.doubleTapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
                     }
                 }
             }
@@ -127,19 +144,42 @@ internal class LiveHarnessOrchestrator(
                 }
             }
             "drag_swipe" -> {
-                val sx = args.optDouble("start_x", Double.NaN)
-                val sy = args.optDouble("start_y", Double.NaN)
-                val ex = args.optDouble("end_x", Double.NaN)
-                val ey = args.optDouble("end_y", Double.NaN)
+                val sx = if (args.has("start_x") && !args.isNull("start_x")) args.optDouble("start_x", Double.NaN).takeIf { !it.isNaN() } else null
+                val sy = if (args.has("start_y") && !args.isNull("start_y")) args.optDouble("start_y", Double.NaN).takeIf { !it.isNaN() } else null
+                val ex = if (args.has("end_x") && !args.isNull("end_x")) args.optDouble("end_x", Double.NaN).takeIf { !it.isNaN() } else null
+                val ey = if (args.has("end_y") && !args.isNull("end_y")) args.optDouble("end_y", Double.NaN).takeIf { !it.isNaN() } else null
+                val spx = if (args.has("start_px") && !args.isNull("start_px")) args.optDouble("start_px", Double.NaN).takeIf { !it.isNaN() } else null
+                val spy = if (args.has("start_py") && !args.isNull("start_py")) args.optDouble("start_py", Double.NaN).takeIf { !it.isNaN() } else null
+                val epx = if (args.has("end_px") && !args.isNull("end_px")) args.optDouble("end_px", Double.NaN).takeIf { !it.isNaN() } else null
+                val epy = if (args.has("end_py") && !args.isNull("end_py")) args.optDouble("end_py", Double.NaN).takeIf { !it.isNaN() } else null
+                val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
                 val dur = args.optLong("duration_ms", 350L)
-                if (sx.isNaN() || sy.isNaN() || ex.isNaN() || ey.isNaN()) {
+                val hasPxArgs = spx != null && spy != null && epx != null && epy != null
+                val hasNormArgs = sx != null && sy != null && ex != null && ey != null
+                if (!hasPxArgs && !hasNormArgs) {
                     LiveActionExecutionResult(
                         summaryLabel = "Geser gagal",
-                        responseJson = JSONObject().put("ok", false).put("error", "start_x, start_y, end_x, dan end_y wajib diisi (0–1000)."),
+                        responseJson = JSONObject().put("ok", false).put("error", "start_px/start_py/end_px/end_py atau start_x/start_y/end_x/end_y wajib diisi."),
                     )
                 } else {
                     withAccessibility("Geser layar") { svc ->
-                        svc.dragGesture(sx, sy, ex, ey, dur)
+                        val exceedsNorm = hasNormArgs && (sx!! > 1000.0 || sy!! > 1000.0 || ex!! > 1000.0 || ey!! > 1000.0)
+                        if (hasPxArgs || coordSpace != null || exceedsNorm) {
+                            svc.dragGestureCalibrated(
+                                startX = sx,
+                                startY = sy,
+                                endX = ex,
+                                endY = ey,
+                                startPx = spx,
+                                startPy = spy,
+                                endPx = epx,
+                                endPy = epy,
+                                coordSpace = coordSpace,
+                                durationMs = dur,
+                            )
+                        } else {
+                            svc.dragGesture(sx!!, sy!!, ex!!, ey!!, dur)
+                        }
                     }
                 }
             }
@@ -170,29 +210,44 @@ internal class LiveHarnessOrchestrator(
             "global_action" -> {
                 val act = args.optString("action")
                 withAccessibility("Aksi $act") { svc ->
-                    svc.executeGlobalAction(act)
+                    svc.executeGlobalActionSuspend(act)
                 }
             }
             "wait_ms" -> handleWaitMs(args.optLong("ms", 800L))
             "open_app" -> {
                 val appName = args.optString("app_name")
                 val explicitSystem = args.optBoolean("is_system_explicit", false)
-                maybeBlockAmbiguousSettingsExit(
+                val res = maybeBlockAmbiguousSettingsExit(
                     requestedTarget = appName,
                     isSettingsTool = false,
                     explicitSystem = explicitSystem,
                 ) ?: openAppHandler(appName)
+                if (res.responseJson.optBoolean("ok", false) && !res.responseJson.has("note")) {
+                    res.responseJson.put(
+                        "note",
+                        "Aplikasi baru dibuka. Jika permintaan pengguna mencakup aksi di dalam aplikasi ini (set/buat/cari/pilih/ubah/dll.), TUGAS BELUM SELESAI — lanjutkan sekarang dengan delegate_ui_mission(goal=..., max_steps=12).",
+                    )
+                }
+                res
             }
             "list_apps" -> listAppsHandler(args.optString("query"))
             "open_url" -> openUrlHandler(args.optString("url"))
             "open_settings" -> {
                 val page = args.optString("page", "main")
+                val packageName = args.optString("package_name")
                 val explicitSystem = args.optBoolean("is_system_explicit", false)
-                maybeBlockAmbiguousSettingsExit(
+                val res = maybeBlockAmbiguousSettingsExit(
                     requestedTarget = page,
                     isSettingsTool = true,
                     explicitSystem = explicitSystem,
-                ) ?: LiveDeviceSystemTools.openSettings(runtime.context, page)
+                ) ?: LiveDeviceSystemTools.openSettings(runtime.context, page, packageNameRaw = packageName)
+                if (res.responseJson.optBoolean("ok", false) && !res.responseJson.has("note")) {
+                    res.responseJson.put(
+                        "note",
+                        "Halaman Pengaturan Android dibuka. Jika pengguna meminta mengubah/mengaktifkan/menonaktifkan sesuatu di dalamnya, TUGAS BELUM SELESAI — lanjutkan sekarang dengan delegate_ui_mission(goal=..., max_steps=16).",
+                    )
+                }
+                res
             }
             "share_text" -> LiveDeviceSystemTools.shareText(
                 context = runtime.context,
@@ -229,9 +284,9 @@ internal class LiveHarnessOrchestrator(
                 val query = args.optString("query")
                 val direction = args.optString("direction", "down")
                 val amount = args.optString("amount", "medium")
-                val maxScrolls = args.optInt("max_scrolls", 10)
+                val maxScrolls = args.optInt("max_scrolls", 12)
                 val tapIfFound = args.optBoolean("tap_if_found", false)
-                withAccessibility("Cari \"$query\"") { svc ->
+                val res = withAccessibility("Cari \"$query\"") { svc ->
                     svc.scrollUntilFound(
                         query = query,
                         direction = direction,
@@ -240,6 +295,16 @@ internal class LiveHarnessOrchestrator(
                         tapIfFound = tapIfFound,
                     )
                 }
+                if (!res.responseJson.optBoolean("found", false) &&
+                    !res.responseJson.optBoolean("reachedEndOfList", false) &&
+                    !res.responseJson.has("note")
+                ) {
+                    res.responseJson.put(
+                        "note",
+                        "Target belum ditemukan dalam batas scroll saat ini dan daftar belum mencapai ujung. Lanjutkan scroll_until_found atau delegate_ui_mission jika masih dicari.",
+                    )
+                }
+                res
             }
             "wait_and_tap" -> handleWaitAndTap(
                 query = args.optString("query"),
@@ -256,7 +321,16 @@ internal class LiveHarnessOrchestrator(
                 auto = if (args.has("auto") && !args.isNull("auto")) args.optBoolean("auto") else null,
             )
             "vibrate_pattern" -> LiveDeviceSystemTools.vibratePattern(runtime.context, args.optString("pattern", "short"))
-            "open_quick_panel" -> LiveDeviceSystemTools.openQuickPanel(runtime.context, args.optString("panel", "internet"))
+            "open_quick_panel" -> {
+                val res = LiveDeviceSystemTools.openQuickPanel(runtime.context, args.optString("panel", "internet"))
+                if (res.responseJson.optBoolean("ok", false) && !res.responseJson.has("note")) {
+                    res.responseJson.put(
+                        "note",
+                        "Panel cepat Android dibuka. Jika pengguna meminta menyalakan/mematikan/memilih sesuatu di panel, lanjutkan sekarang dengan delegate_ui_mission(goal=..., max_steps=16).",
+                    )
+                }
+                res
+            }
             "extract_screen_digest" -> withAccessibility("Meringkas teks layar…") { svc ->
                 svc.extractScreenDigest(args.optInt("max_items", 50).coerceIn(10, 120))
             }
@@ -305,7 +379,7 @@ internal class LiveHarnessOrchestrator(
             "capture_camera_look" -> handleCaptureCameraLook(args)
             "delegate_ui_mission" -> LiveSubAgentEngine.runUiNavigatorMission(
                 goalRaw = args.optString("goal"),
-                maxStepsRaw = args.optInt("max_steps", 6),
+                maxStepsRaw = args.optInt("max_steps", LiveSubAgentEngine.DEFAULT_UI_MAX_STEPS),
                 startAppRaw = args.optString("start_app"),
                 runtime = runtime,
                 openAppHandler = openAppHandler,
@@ -969,8 +1043,27 @@ internal class LiveHarnessOrchestrator(
                 put("package", full.optString("package"))
                 put("keyboardOpen", full.optBoolean("keyboardOpen", false))
                 put("coordinateSpace", full.optString("coordinateSpace", "real_display_0_1000"))
+                if (full.optBoolean("pixelCoordinatesSupported", false)) {
+                    put("pixelCoordinatesSupported", true)
+                }
+                val sw = full.optInt("screenWidthPx", full.optInt("screenWidth", 0))
+                val sh = full.optInt("screenHeightPx", full.optInt("screenHeight", 0))
+                if (sw > 0 && sh > 0) {
+                    put("screenWidthPx", sw)
+                    put("screenHeightPx", sh)
+                }
+                val orient = full.optString("orientation")
+                if (orient.isNotBlank()) put("orientation", orient)
+                if (full.has("rotationDegrees")) put("rotationDegrees", full.optInt("rotationDegrees", 0))
+                val fw = full.optInt("frameWidthPx", 0)
+                val fh = full.optInt("frameHeightPx", 0)
+                if (fw > 0 && fh > 0) {
+                    put("frameWidthPx", fw)
+                    put("frameHeightPx", fh)
+                }
                 put("elementCount", full.optInt("elementCount", 0))
                 full.optJSONArray("titles")?.let { put("titles", it) }
+                full.optJSONArray("scrollContainers")?.let { put("scrollContainers", it) }
                 full.optJSONArray("elements")?.let { put("elements", it) }
             }
         }

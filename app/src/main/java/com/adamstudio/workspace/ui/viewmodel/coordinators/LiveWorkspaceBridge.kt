@@ -64,6 +64,30 @@ internal class LiveWorkspaceBridge(
             }
     }
 
+    /**
+     * Compact, token-efficient summary of the active workspace injected into the Live session
+     * system context so Adam can immediately discuss active files, build errors, or running tasks.
+     */
+    fun buildLiveTelemetryContext(): String {
+        val active = host.activeConversation.value ?: return ""
+        val ws = active.workspace
+        val streaming = isConversationStreaming(active.id)
+        return buildString {
+            append("- Project: ").append(active.title.take(60))
+                .append(" [mode=").append(active.builderMode.name)
+                .append(", streaming=").append(if (streaming) "ACTIVE" else "IDLE").append("]\n")
+            if (ws != null) {
+                val activeFile = ws.activePath.ifBlank { ws.entryPath }.ifBlank { "-" }
+                append("- Workspace Files: ").append(ws.files.size)
+                    .append(" · Active File: ").append(activeFile.take(80)).append('\n')
+                val err = ws.lastBuildError?.trim().orEmpty()
+                if (err.isNotEmpty()) {
+                    append("- Last Build Error: ").append(err.replace('\n', ' ').take(220)).append('\n')
+                }
+            }
+        }.trimEnd()
+    }
+
     override fun listProjectsJson(query: String, limit: Int): JSONObject {
         val q = query.trim().lowercase()
         val max = limit.coerceIn(1, 30)

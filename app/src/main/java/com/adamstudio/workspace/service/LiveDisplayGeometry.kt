@@ -1,16 +1,17 @@
 package com.adamstudio.workspace.service
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.Surface
 import android.view.WindowManager
-import android.hardware.display.DisplayManager
 
 /**
  * Single source of truth for real physical screen geometry used across:
  * 1. `MediaProjection` virtual display capture (`LiveScreenShareService`)
- * 2. Accessibility UI node bounds normalization (`LiveDeviceControlService.dumpScreenElements`)
+ * 2. Accessibility UI node bounds normalization & per-pixel calibration (`LiveDeviceControlService.dumpScreenElements`)
  * 3. Touch gesture dispatch (`tap`, `long_press`, `double_tap`, `swipe`, `drag`)
  *
  * Using `resources.displayMetrics` in a Service/AccessibilityService excludes system bars
@@ -18,25 +19,55 @@ import android.hardware.display.DisplayManager
  * mapping coordinates between screenshots, node bounds, and injected touch gestures.
  */
 object LiveDisplayGeometry {
+    const val ORIENTATION_PORTRAIT = "portrait"
+    const val ORIENTATION_LANDSCAPE = "landscape"
+
     data class RealDisplayMetrics(
         val widthPx: Int,
         val heightPx: Int,
         val densityDpi: Int,
+        val rotationDegrees: Int = 0,
+        val orientation: String = if (widthPx > heightPx) ORIENTATION_LANDSCAPE else ORIENTATION_PORTRAIT,
     )
+
+    fun resolveRotationDegrees(context: Context): Int {
+        val dm = runCatching { context.getSystemService(DisplayManager::class.java) }.getOrNull()
+        val rotation = runCatching { dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation }.getOrNull()
+        return when (rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
+    fun resolveOrientationLabel(widthPx: Int, heightPx: Int, rotationDegrees: Int): String {
+        return when {
+            widthPx > heightPx -> ORIENTATION_LANDSCAPE
+            heightPx > widthPx -> ORIENTATION_PORTRAIT
+            rotationDegrees == 90 || rotationDegrees == 270 -> ORIENTATION_LANDSCAPE
+            else -> ORIENTATION_PORTRAIT
+        }
+    }
 
     fun resolveRealDisplayMetrics(context: Context): RealDisplayMetrics {
         val fallbackDensity = context.resources.displayMetrics.densityDpi.coerceAtLeast(160)
-        val fallbackW = context.resources.displayMetrics.widthPixels.coerceAtLeast(360)
-        val fallbackH = context.resources.displayMetrics.heightPixels.coerceAtLeast(640)
+        val fallbackW = context.resources.displayMetrics.widthPixels.coerceAtLeast(320)
+        val fallbackH = context.resources.displayMetrics.heightPixels.coerceAtLeast(320)
+        val rotationDegrees = resolveRotationDegrees(context)
 
         val wm = runCatching { context.getSystemService(WindowManager::class.java) }.getOrNull()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
             val bounds = runCatching { wm.maximumWindowMetrics.bounds }.getOrNull()
             if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                val w = bounds.width()
+                val h = bounds.height()
                 return RealDisplayMetrics(
-                    widthPx = bounds.width(),
-                    heightPx = bounds.height(),
+                    widthPx = w,
+                    heightPx = h,
                     densityDpi = fallbackDensity,
+                    rotationDegrees = rotationDegrees,
+                    orientation = resolveOrientationLabel(w, h, rotationDegrees),
                 )
             }
         }
@@ -52,10 +83,14 @@ object LiveDisplayGeometry {
                 realMetrics.widthPixels > 0 && realMetrics.heightPixels > 0
             }.getOrDefault(false)
             if (ok) {
+                val w = realMetrics.widthPixels
+                val h = realMetrics.heightPixels
                 return RealDisplayMetrics(
-                    widthPx = realMetrics.widthPixels,
-                    heightPx = realMetrics.heightPixels,
+                    widthPx = w,
+                    heightPx = h,
                     densityDpi = realMetrics.densityDpi.takeIf { it > 0 } ?: fallbackDensity,
+                    rotationDegrees = rotationDegrees,
+                    orientation = resolveOrientationLabel(w, h, rotationDegrees),
                 )
             }
         }
@@ -64,6 +99,8 @@ object LiveDisplayGeometry {
             widthPx = fallbackW,
             heightPx = fallbackH,
             densityDpi = fallbackDensity,
+            rotationDegrees = rotationDegrees,
+            orientation = resolveOrientationLabel(fallbackW, fallbackH, rotationDegrees),
         )
     }
 

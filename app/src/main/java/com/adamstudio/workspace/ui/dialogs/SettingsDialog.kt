@@ -206,6 +206,7 @@ fun SettingsDialog(
                                 fallbackModel = com.adamstudio.workspace.data.model.ModelCatalog.normalizeModelIdInput(draft.fallbackModel),
                                 tieredFastModel = com.adamstudio.workspace.data.model.ModelCatalog.normalizeModelIdInput(draft.tieredFastModel),
                                 tieredWorkerModel = com.adamstudio.workspace.data.model.ModelCatalog.normalizeModelIdInput(draft.tieredWorkerModel),
+                                liveUiSubAgentModel = com.adamstudio.workspace.data.model.ModelCatalog.normalizeModelIdInput(draft.liveUiSubAgentModel),
                             )
                         )
                         onDismiss()

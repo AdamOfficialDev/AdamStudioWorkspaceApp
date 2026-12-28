@@ -172,6 +172,7 @@ class SettingsStore(
             fallbackModel = "",
             tieredFastModel = ModelCatalog.normalizeModelIdInput(settings.tieredFastModel),
             tieredWorkerModel = ModelCatalog.normalizeModelIdInput(settings.tieredWorkerModel),
+            liveUiSubAgentModel = ModelCatalog.normalizeModelIdInput(settings.liveUiSubAgentModel),
             customSavedModels = cleanCustomModels,
             imageModelId = ModelCatalog.normalizeModelIdInput(settings.imageModelId)
                 .ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID },
