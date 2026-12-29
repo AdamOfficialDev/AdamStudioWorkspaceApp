@@ -2167,7 +2167,10 @@ class GeminiLiveScreenShareTest {
         )
 
         coordinator.startLiveSession(projectionResult = android.app.Activity.RESULT_OK to Intent())
-        advanceUntilIdle()
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            rtcClient.connectCalls.size == 1
+        }
         assertEquals(1, rtcClient.connectCalls.size)
         assertEquals(0, wsClient.connectCalls.size)
 
@@ -2424,7 +2427,10 @@ class GeminiLiveScreenShareTest {
         )
 
         coordinator.startLiveSession()
-        advanceUntilIdle()
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            rtcClient.connectCalls.isNotEmpty()
+        }
         assertEquals(listOf("AIzaKeyOne"), rtcClient.connectCalls)
         assertEquals(0, wsClient.connectCalls.size)
 
@@ -2670,7 +2676,10 @@ class GeminiLiveScreenShareTest {
 
             // 1. Clean remote close (code 1000) after setup returns cleanly to IDLE without error.
             coordinator.startLiveSession()
-            advanceUntilIdle()
+            awaitCondition {
+                testDispatcher.scheduler.runCurrent()
+                rtcClient.connectCalls.size == 1
+            }
             rtcClient.markConnectedAndSetupComplete()
             runCurrent()
             assertEquals(LiveConnectionState.LIVE, coordinator.uiState.value.connectionState)
@@ -2682,7 +2691,10 @@ class GeminiLiveScreenShareTest {
 
             // 2. Unexpected remote close (1011) auto-reconnects with bounded backoff, then surfaces ERROR once exhausted.
             coordinator.startLiveSession()
-            advanceUntilIdle()
+            awaitCondition {
+                testDispatcher.scheduler.runCurrent()
+                rtcClient.connectCalls.size == 2
+            }
             rtcClient.markConnectedAndSetupComplete()
             runCurrent()
             rtcClient.lastCallbacks?.onClosed(1011, "ice_disconnected")
@@ -2739,7 +2751,10 @@ class GeminiLiveScreenShareTest {
         assertEquals(LiveTransportMode.WEBRTC, host.settingsFlow.value.liveTransportMode)
         assertEquals(LiveTransportMode.WEBSOCKET, coordinator.uiState.value.activeTransportMode)
         coordinator.startLiveSession()
-        advanceUntilIdle()
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            wsClient.connectCalls.size == 1
+        }
         assertEquals(1, wsClient.connectCalls.size)
         assertEquals(0, rtcClient.connectCalls.size)
         wsClient.lastCallbacks?.onClosed(1000, "done")
@@ -2750,7 +2765,10 @@ class GeminiLiveScreenShareTest {
         runCurrent()
         assertEquals(LiveTransportMode.WEBSOCKET, coordinator.uiState.value.activeTransportMode)
         coordinator.startLiveSession()
-        advanceUntilIdle()
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            wsClient.connectCalls.size == 2
+        }
         assertEquals(2, wsClient.connectCalls.size)
         assertEquals(0, rtcClient.connectCalls.size)
         wsClient.lastCallbacks?.onClosed(1000, "done")
@@ -2766,7 +2784,10 @@ class GeminiLiveScreenShareTest {
         runCurrent()
         assertEquals(LiveTransportMode.WEBRTC, coordinator.uiState.value.activeTransportMode)
         coordinator.startLiveSession()
-        advanceUntilIdle()
+        awaitCondition {
+            testDispatcher.scheduler.runCurrent()
+            rtcClient.connectCalls.size == 1
+        }
         assertEquals(1, rtcClient.connectCalls.size)
 
         coordinator.release()

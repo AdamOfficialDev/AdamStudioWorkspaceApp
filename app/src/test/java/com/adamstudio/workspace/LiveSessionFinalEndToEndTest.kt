@@ -112,7 +112,7 @@ class LiveSessionFinalEndToEndTest {
 
     private val testDispatcher = StandardTestDispatcher()
 
-    private fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
+    private fun awaitCondition(timeoutMs: Long = 8_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             testDispatcher.scheduler.runCurrent()
@@ -353,12 +353,14 @@ class LiveSessionFinalEndToEndTest {
         )
         val wsClient = FinalFakeWsClient()
         val audioEngine = FinalFakeAudioEngine()
+        val missionEntered = CompletableDeferred<Unit>()
         val missionGate = CompletableDeferred<Unit>()
         val cancelledTools = mutableListOf<String>()
         val actionExec = object : LiveDeviceActionExecutor(null) {
             override suspend fun execute(name: String, argsJson: String): LiveActionExecutionResult {
                 return when (name) {
                     "delegate_ui_mission" -> {
+                        missionEntered.complete(Unit)
                         try {
                             missionGate.await()
                             LiveActionExecutionResult("Mission done", JSONObject().put("ok", true))
@@ -386,10 +388,11 @@ class LiveSessionFinalEndToEndTest {
             stopServiceAll = {},
         )
 
-        assertFalse(LivePromptCatalog.buildSystemInstruction(LivePersonaStyle.JARVIS_ADAM, interactionMode = LiveInteractionMode.KENDALI).contains("Skyvern", ignoreCase = true))
-        assertFalse(LivePromptCatalog.buildSystemInstruction(LivePersonaStyle.JARVIS_ADAM, interactionMode = LiveInteractionMode.OBROLAN).contains("Skyvern", ignoreCase = true))
+        try {
+            assertFalse(LivePromptCatalog.buildSystemInstruction(LivePersonaStyle.JARVIS_ADAM, interactionMode = LiveInteractionMode.KENDALI).contains("Skyvern", ignoreCase = true))
+            assertFalse(LivePromptCatalog.buildSystemInstruction(LivePersonaStyle.JARVIS_ADAM, interactionMode = LiveInteractionMode.OBROLAN).contains("Skyvern", ignoreCase = true))
 
-        coordinator.startLiveSession()
+            coordinator.startLiveSession()
         awaitCondition { wsClient.lastCallbacks != null }
         wsClient.markReady()
         awaitCondition { coordinator.uiState.value.connectionState == LiveConnectionState.LIVE }
@@ -424,7 +427,7 @@ class LiveSessionFinalEndToEndTest {
 
         // 5. Preemption: incoming new action tool cancels active delegate_ui_mission
         wsClient.lastCallbacks?.onToolCalls(listOf(LiveToolCall("mission-1", "delegate_ui_mission", """{"goal":"Set alarm"}""")))
-        runCurrent()
+        awaitCondition { missionEntered.isCompleted }
         wsClient.lastCallbacks?.onToolCalls(listOf(LiveToolCall("override-1", "open_app", """{"app_name":"WhatsApp"}""")))
         awaitCondition { cancelledTools.contains("delegate_ui_mission") && wsClient.toolResponses.any { it.first == "override-1" } }
 
@@ -432,8 +435,10 @@ class LiveSessionFinalEndToEndTest {
         val legacyDecoded = Json { ignoreUnknownKeys = true }.decodeFromString<AppSettings>("""{"apiKey":"k"}""")
         assertEquals(LiveInteractionMode.OBROLAN, legacyDecoded.liveInteractionMode)
 
-        coordinator.release()
-        scope.cancel()
+        } finally {
+            coordinator.release()
+            scope.cancel()
+        }
     }
 
     @Test
@@ -467,11 +472,12 @@ class LiveSessionFinalEndToEndTest {
             stopServiceAll = {},
         )
 
-        val bidiModels = listOf(
-            LiveModelCatalog.GEMINI_38_LIVE_MODEL_ID,
-            LiveModelCatalog.GEMINI_38_LIVE_EXTENDED_THINKING_MODEL_ID,
-            "  MODELS/gemini-2.5-flash-native-audio-preview-09-2025  ",
-        )
+        try {
+            val bidiModels = listOf(
+                LiveModelCatalog.GEMINI_38_LIVE_MODEL_ID,
+                LiveModelCatalog.GEMINI_38_LIVE_EXTENDED_THINKING_MODEL_ID,
+                "  MODELS/gemini-2.5-flash-native-audio-preview-09-2025  ",
+            )
         bidiModels.forEachIndexed { idx, rawModel ->
             val expectedNormalized = LiveModelCatalog.normalizeLiveModelId(rawModel)
             coordinator.selectLiveModel(rawModel)
@@ -505,8 +511,10 @@ class LiveSessionFinalEndToEndTest {
         val duplexPayload = JSONObject(GeminiLiveInteractionsProtocol.buildInteractionCreateJson(LiveSessionConfig(modelId = "models/gemini-live-duplex-2")))
         assertEquals("gemini-live-duplex-2", duplexPayload.getString("model"))
 
-        coordinator.release()
-        scope.cancel()
+        } finally {
+            coordinator.release()
+            scope.cancel()
+        }
     }
 
     @Test

@@ -146,6 +146,7 @@ internal class LiveSessionCoordinator(
             personaStyle = host.settings.value.livePersonaStyle,
             interactionMode = host.settings.value.liveInteractionMode,
             deviceControlEnabled = host.settings.value.liveDeviceControlEnabled,
+            cursorEnabled = host.settings.value.liveCursorEnabled,
             streamFps = host.settings.value.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
             streamJpegQuality = host.settings.value.liveJpegQuality.coerceIn(30, 95),
             streamMaxEdgePx = host.settings.value.liveMaxFrameEdgePx.coerceIn(384, 1280),
@@ -226,6 +227,8 @@ internal class LiveSessionCoordinator(
     private var lastCompletedUserUtterance: String = ""
 
     init {
+        LiveDeviceControlBridge.fallbackAppContext =
+            runCatching { host.application.applicationContext }.getOrNull() ?: host.application
         actionExecutor.watchRuleEngine.onRulesChanged = { syncWatchRulesState() }
         actionExecutor.onUiMissionProgressListener = { label ->
             _uiState.update { cur ->
@@ -235,6 +238,7 @@ internal class LiveSessionCoordinator(
         attachBridgeHooks()
         attachOverlayHooks()
         observeSettingsAndBridge()
+        syncCursorOverlayState()
     }
 
     private fun observeSettingsAndBridge() {
@@ -253,6 +257,7 @@ internal class LiveSessionCoordinator(
                                 personaStyle = cfg.livePersonaStyle,
                                 interactionMode = cfg.liveInteractionMode,
                                 deviceControlEnabled = cfg.liveDeviceControlEnabled,
+                                cursorEnabled = cfg.liveCursorEnabled,
                                 streamFps = cfg.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
                                 streamJpegQuality = cfg.liveJpegQuality.coerceIn(30, 95),
                                 streamMaxEdgePx = cfg.liveMaxFrameEdgePx.coerceIn(384, 1280),
@@ -281,6 +286,7 @@ internal class LiveSessionCoordinator(
                     } else {
                         _uiState.update {
                             it.copy(
+                                cursorEnabled = cfg.liveCursorEnabled,
                                 uiSubAgentModel = cfg.liveUiSubAgentModel,
                                 uiSubAgentDefaultModel = com.adamstudio.workspace.data.model.ModelCatalog.resolveLiveUiSubAgentModel(
                                     explicitModel = "",
@@ -301,6 +307,7 @@ internal class LiveSessionCoordinator(
                             )
                         }
                     }
+                    syncCursorOverlayState()
                 }
             }
             launch {
@@ -355,6 +362,7 @@ internal class LiveSessionCoordinator(
                 LiveDeviceControlBridge.isConnected.collect {
                     syncAccessibilityStatus()
                     syncWatchRulesState()
+                    syncCursorOverlayState()
                 }
             }
             launch {
@@ -596,6 +604,26 @@ internal class LiveSessionCoordinator(
         }
         _uiState.update { it.copy(deviceControlEnabled = enabled) }
         syncWatchRulesState()
+        syncCursorOverlayState()
+    }
+
+    fun setLiveCursorEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveCursorEnabled != enabled) {
+            host.updateSettings(curSettings.copy(liveCursorEnabled = enabled))
+        }
+        _uiState.update { it.copy(cursorEnabled = enabled) }
+        syncCursorOverlayState()
+    }
+
+    private fun syncCursorOverlayState(state: LiveSessionUiState = _uiState.value) {
+        val active = (state.connectionState == LiveConnectionState.LIVE ||
+            state.connectionState == LiveConnectionState.RECONNECTING ||
+            state.isExecutingAction) && state.deviceControlEnabled
+        LiveDeviceControlBridge.updateCursorOverlayState(
+            enabled = state.cursorEnabled,
+            sessionActive = active,
+        )
     }
 
     fun selectLiveFps(fps: Int) {
@@ -998,6 +1026,7 @@ internal class LiveSessionCoordinator(
             jpegQuality = settings.liveJpegQuality.coerceIn(30, 95),
             maxFrameEdgePx = settings.liveMaxFrameEdgePx.coerceIn(384, 1280),
             enableDeviceControl = settings.liveDeviceControlEnabled,
+            cursorEnabled = settings.liveCursorEnabled,
             webRtcAudioMode = settings.liveWebRtcAudioMode,
             webRtcAntiClipEnabled = settings.liveWebRtcAntiClipEnabled,
             memoryEnabled = settings.liveMemoryEnabled,
@@ -1019,6 +1048,7 @@ internal class LiveSessionCoordinator(
                 personaStyle = settings.livePersonaStyle,
                 interactionMode = settings.liveInteractionMode,
                 deviceControlEnabled = settings.liveDeviceControlEnabled,
+                cursorEnabled = settings.liveCursorEnabled,
                 streamFps = activeSessionConfig.fps,
                 streamJpegQuality = activeSessionConfig.jpegQuality,
                 streamMaxEdgePx = activeSessionConfig.maxFrameEdgePx,
@@ -1254,6 +1284,7 @@ internal class LiveSessionCoordinator(
                 statusMessage = preserveErrorMessage ?: "Sesi Gemini Live selesai",
             )
         }
+        syncCursorOverlayState()
     }
 
     private fun persistTranscriptIfNeeded() {
@@ -1494,8 +1525,14 @@ internal class LiveSessionCoordinator(
 
                 override fun onInterrupted() {
                     if (myGen != transportGeneration.get()) return
-                    // Preempt any stuck UI mission when the user interrupts with a new voice directive.
-                    cancelActiveUiMissions("Diinterupsi oleh perintah suara baru pengguna.")
+                    // Only preempt an active UI mission when real speech/assistant barge-in is in progress,
+                    // preventing speaker echo or background noise blips from aborting multi-step UI execution.
+                    val hasRealInterruptionContext = _uiState.value.isModelSpeaking ||
+                        activeAssistantTranscriptId != null ||
+                        activeUserTranscriptId != null
+                    if (hasRealInterruptionContext) {
+                        cancelActiveUiMissions("Diinterupsi oleh perintah suara baru pengguna.")
+                    }
                     if (!transport.ownsAudioPipeline) {
                         audioEngine.interruptPlayback()
                     }
@@ -1764,6 +1801,7 @@ internal class LiveSessionCoordinator(
         )
         startElapsedTimer()
         syncWatchRulesState()
+        syncCursorOverlayState()
         if (!wasReconnecting && proj != null && host.settings.value.liveAutoOverlay) {
             enterOverlayHomeMode(delayMs = 250L)
         }
@@ -2072,8 +2110,15 @@ internal class LiveSessionCoordinator(
                                 lastDeviceAction = runningLabel,
                             )
                         }
+                        syncCursorOverlayState()
                         val result = actionExecutor.execute(call.name, call.argsJson)
                         val ok = result.responseJson.optBoolean("ok", false)
+                        val openedFormOnly = result.responseJson.optBoolean("openedFormOnly", false)
+                        val taskState = result.responseJson.optString("taskState")
+                        val countsAsCompletedExecution = ok &&
+                            !openedFormOnly &&
+                            taskState != "OPENED_FORM_ONLY" &&
+                            taskState != "INCOMPLETE"
                         val detectedPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")
                             ?.takeIf { it.isNotBlank() }
                             ?: result.responseJson.optString("package")
@@ -2085,12 +2130,16 @@ internal class LiveSessionCoordinator(
                             cur.copy(
                                 lastDeviceAction = result.summaryLabel,
                                 foregroundPackage = detectedPkg ?: cur.foregroundPackage,
-                                deviceActionsExecuted = cur.deviceActionsExecuted + if (ok) 1 else 0,
+                                deviceActionsExecuted = cur.deviceActionsExecuted + if (countsAsCompletedExecution) 1 else 0,
                             )
                         }
                         appendNewTranscript(
                             role = "action",
-                            text = if (ok) result.summaryLabel else "Gagal: ${result.summaryLabel}",
+                            text = when {
+                                openedFormOnly || taskState == "OPENED_FORM_ONLY" -> "${result.summaryLabel} (form dibuka)"
+                                ok -> result.summaryLabel
+                                else -> "Gagal: ${result.summaryLabel}"
+                            },
                             isFinal = true,
                         )
                         val allowSpeechAfterTool = LiveInteractionModePolicy.shouldSpeakForToolResult(
@@ -2136,6 +2185,7 @@ internal class LiveSessionCoordinator(
                     val remaining = activeToolCount.decrementAndGet().coerceAtLeast(0)
                     if (remaining == 0) {
                         _uiState.update { it.copy(isExecutingAction = false) }
+                        syncCursorOverlayState()
                         if (_uiState.value.isScreenMonitoringActive) {
                             watcherWakeChannel.trySend(Unit)
                         }

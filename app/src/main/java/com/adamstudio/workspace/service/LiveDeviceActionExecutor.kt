@@ -59,6 +59,13 @@ internal open class LiveDeviceActionExecutor(
     @Volatile
     var onUiMissionProgressListener: ((String) -> Unit)? = null
 
+    init {
+        context?.let { ctx ->
+            LiveDeviceControlBridge.fallbackAppContext =
+                runCatching { ctx.applicationContext }.getOrNull() ?: ctx
+        }
+    }
+
     private val orchestrator = LiveHarnessOrchestrator(
         runtime = LiveHarnessRuntime(
             context = context,
@@ -99,7 +106,7 @@ internal open class LiveDeviceActionExecutor(
         return orchestrator.executeStep(name, argsJson).result
     }
 
-    private fun handleOpenApp(appNameRaw: String): LiveActionExecutionResult {
+    private suspend fun handleOpenApp(appNameRaw: String): LiveActionExecutionResult {
         val query = appNameRaw.trim()
         if (query.isEmpty()) {
             return LiveActionExecutionResult(
@@ -131,18 +138,77 @@ internal open class LiveDeviceActionExecutor(
             responseJson = JSONObject().put("ok", false).put("error", "Intent peluncuran untuk ${match.label} tidak tersedia."),
         )
 
+        val svc = LiveDeviceControlBridge.activeService
+        val beforePkg = svc?.getCurrentForegroundPackage().orEmpty()
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, launchIntent, match.label)
 
+        var afterPkg = ""
+        var verified = false
+        var verificationUnavailable = false
+        var stuckOnPreviousPkg = false
+
+        if (launchResult.ok) {
+            if (svc == null) {
+                verificationUnavailable = true
+            } else {
+                val ownPkg = ctx.packageName.orEmpty()
+                repeat(5) { attempt ->
+                    afterPkg = svc.getCurrentForegroundPackage().orEmpty()
+                    val reachedTarget = afterPkg.equals(match.packageName, ignoreCase = true)
+                    val leftOldNonTarget = beforePkg.isNotBlank() &&
+                        afterPkg.isNotBlank() &&
+                        !afterPkg.equals(beforePkg, ignoreCase = true) &&
+                        !afterPkg.equals(ownPkg, ignoreCase = true)
+                    if (reachedTarget || leftOldNonTarget) {
+                        verified = reachedTarget
+                        return@repeat
+                    }
+                    if (attempt < 4) {
+                        settleDelayFn(150L)
+                    }
+                }
+                if (afterPkg.isBlank()) {
+                    afterPkg = svc.getCurrentForegroundPackage().orEmpty()
+                }
+                verified = afterPkg.equals(match.packageName, ignoreCase = true)
+                stuckOnPreviousPkg = !verified &&
+                    beforePkg.isNotBlank() &&
+                    afterPkg.isNotBlank() &&
+                    beforePkg.equals(afterPkg, ignoreCase = true) &&
+                    !beforePkg.equals(match.packageName, ignoreCase = true)
+            }
+        }
+
+        val finalOk = launchResult.ok && !stuckOnPreviousPkg
         return LiveActionExecutionResult(
-            summaryLabel = if (launchResult.ok) "Membuka ${match.label}" else "Gagal membuka ${match.label}",
+            summaryLabel = when {
+                !launchResult.ok -> "Gagal membuka ${match.label}"
+                stuckOnPreviousPkg -> "${match.label} belum terbuka"
+                else -> "Membuka ${match.label}"
+            },
             responseJson = JSONObject()
-                .put("ok", launchResult.ok)
+                .put("ok", finalOk)
                 .put("appName", match.label)
                 .put("packageName", match.packageName)
+                .put("verified", verified)
+                .put("taskState", when {
+                    finalOk && verified -> "COMPLETED"
+                    finalOk -> "LAUNCH_SENT"
+                    else -> "FAILED"
+                })
                 .apply {
+                    if (afterPkg.isNotBlank()) put("foregroundPackage", afterPkg)
+                    if (verificationUnavailable) put("verificationUnavailable", true)
                     if (launchResult.viaAccessibility) put("viaAccessibility", true)
                     if (launchResult.blockedByBal) put("blockedByBal", true)
-                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Sistem menolak membuka ${match.label}." })
+                    if (!launchResult.ok) {
+                        put("error", launchResult.error.ifBlank { "Sistem menolak membuka ${match.label}." })
+                    } else if (stuckOnPreviousPkg) {
+                        put(
+                            "error",
+                            "Intent buka ${match.label} (${match.packageName}) dikirim, tetapi layar masih tetap di $afterPkg (aplikasi belum terbuka).",
+                        )
+                    }
                 },
         )
     }

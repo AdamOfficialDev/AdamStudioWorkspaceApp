@@ -23,11 +23,23 @@ import kotlin.math.roundToInt
  */
 internal class LiveHarnessOrchestrator(
     private val runtime: LiveHarnessRuntime,
-    private val openAppHandler: (String) -> LiveActionExecutionResult,
+    private val openAppHandler: suspend (String) -> LiveActionExecutionResult,
     private val listAppsHandler: (String) -> LiveActionExecutionResult,
     private val openUrlHandler: (String) -> LiveActionExecutionResult,
 ) {
     suspend fun executeStep(name: String, argsJson: String): LiveHarnessStepOutcome {
+        return executeStepInternal(name, argsJson, skipPostObserve = false)
+    }
+
+    internal suspend fun executeSubStep(name: String, argsJson: String): LiveActionExecutionResult {
+        return executeStepInternal(name, argsJson, skipPostObserve = true).result
+    }
+
+    private suspend fun executeStepInternal(
+        name: String,
+        argsJson: String,
+        skipPostObserve: Boolean,
+    ): LiveHarnessStepOutcome {
         val args = runCatching {
             if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
         }.getOrDefault(JSONObject())
@@ -41,6 +53,14 @@ internal class LiveHarnessOrchestrator(
             )
 
         val canonical = descriptor.name
+        val shouldTrackUiEffect = !skipPostObserve &&
+            descriptor.kind == LiveToolKind.UI_MUTATION &&
+            canonical != "delegate_ui_mission"
+        val preSvc = if (shouldTrackUiEffect) runtime.accessibilityProvider() else null
+        val preUiSignature = preSvc?.let { captureLightUiSignature(it) }
+        val preForegroundPkg = preUiSignature?.first?.takeIf { it.isNotBlank() }
+            ?: if (shouldTrackUiEffect) runtime.foregroundPackageProvider?.invoke().orEmpty() else ""
+
         var retried = false
         var recoveryNote: String? = null
 
@@ -223,9 +243,14 @@ internal class LiveHarnessOrchestrator(
                     explicitSystem = explicitSystem,
                 ) ?: openAppHandler(appName)
                 if (res.responseJson.optBoolean("ok", false) && !res.responseJson.has("note")) {
+                    val verified = res.responseJson.optBoolean("verified", true)
                     res.responseJson.put(
                         "note",
-                        "Aplikasi berhasil dibuka. Jika pengguna hanya menyuruh membuka aplikasi, tugas selesai; gunakan delegate_ui_mission hanya jika pengguna memang meminta aksi lanjutan di dalamnya.",
+                        if (verified) {
+                            "Aplikasi terverifikasi terbuka di layar depan. Jika pengguna hanya menyuruh membuka aplikasi, tugas selesai; gunakan delegate_ui_mission hanya jika pengguna meminta aksi lanjutan di dalamnya."
+                        } else {
+                            "Intent buka aplikasi dikirim, tetapi belum terverifikasi berpindah ke layar depan. Periksa foregroundPackage / screenAfter sebelum mengatakan selesai."
+                        },
                     )
                 }
                 res
@@ -383,7 +408,7 @@ internal class LiveHarnessOrchestrator(
                 startAppRaw = args.optString("start_app"),
                 runtime = runtime,
                 openAppHandler = openAppHandler,
-                executeStepFn = { subTool, subArgs -> executeStep(subTool, subArgs).result },
+                executeStepFn = { subTool, subArgs -> executeSubStep(subTool, subArgs) },
             )
             "delegate_web_research" -> LiveSubAgentEngine.runResearchIntel(
                 actionRaw = args.optString("action"),
@@ -419,7 +444,7 @@ internal class LiveHarnessOrchestrator(
         }
 
         val settleMs = descriptor.settleDelayMs
-        if (settleMs > 0L && result.responseJson.optBoolean("ok", false)) {
+        if (!skipPostObserve && settleMs > 0L && result.responseJson.optBoolean("ok", false)) {
             runtime.settleDelayFn(settleMs)
             runtime.requestImmediateFrame()
             val snapshot = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
@@ -427,7 +452,24 @@ internal class LiveHarnessOrchestrator(
                     runCatching { svc.dumpScreenElements(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS) }.getOrNull()
                 }
             if (snapshot != null && snapshot.optBoolean("ok", false)) {
-                result.responseJson.put("screenAfter", compactSnapshot(snapshot))
+                val compacted = compactSnapshot(snapshot)
+                result.responseJson.put("screenAfter", compacted)
+                if (shouldTrackUiEffect && preUiSignature != null && preUiSignature.third > 0) {
+                    val postSig = computeSignatureFromSnapshot(compacted)
+                    val postPkg = compacted.optString("package").ifBlank {
+                        runtime.foregroundPackageProvider?.invoke().orEmpty()
+                    }
+                    val fgChanged = preForegroundPkg.isNotBlank() &&
+                        postPkg.isNotBlank() &&
+                        !preForegroundPkg.equals(postPkg, ignoreCase = true)
+                    val uiChanged = fgChanged || preUiSignature.second != postSig.first || preUiSignature.third != postSig.second
+                    if (!result.responseJson.has("foregroundChanged")) {
+                        result.responseJson.put("foregroundChanged", fgChanged)
+                    }
+                    if (!result.responseJson.has("actionEffectDetected")) {
+                        result.responseJson.put("actionEffectDetected", uiChanged)
+                    }
+                }
             }
         }
 
@@ -436,6 +478,38 @@ internal class LiveHarnessOrchestrator(
             retried = retried,
             recoveryNote = recoveryNote,
         )
+    }
+
+    private fun captureLightUiSignature(svc: LiveDeviceControlService): Triple<String, Int, Int> {
+        val pkg = runCatching { svc.getCurrentForegroundPackage() }.getOrDefault("")
+        val nodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList())
+        if (nodes.isEmpty()) return Triple(pkg, 0, 0)
+        var hash = 17
+        val limit = minOf(nodes.size, 40)
+        for (i in 0 until limit) {
+            val n = nodes[i]
+            hash = 31 * hash + n.text.hashCode()
+            hash = 31 * hash + n.desc.hashCode()
+            hash = 31 * hash + (if (n.checked) 1 else 0)
+            hash = 31 * hash + n.px
+            hash = 31 * hash + n.py
+        }
+        return Triple(pkg, hash, nodes.size)
+    }
+
+    private fun computeSignatureFromSnapshot(snapshot: JSONObject): Pair<Int, Int> {
+        val elements = snapshot.optJSONArray("elements") ?: return 0 to 0
+        var hash = 17
+        val limit = minOf(elements.length(), 40)
+        for (i in 0 until limit) {
+            val el = elements.optJSONObject(i) ?: continue
+            hash = 31 * hash + el.optString("text").hashCode()
+            hash = 31 * hash + el.optString("desc").hashCode()
+            hash = 31 * hash + (if (el.optBoolean("checked", false)) 1 else 0)
+            hash = 31 * hash + el.optInt("px", el.optInt("x", 0))
+            hash = 31 * hash + el.optInt("py", el.optInt("y", 0))
+        }
+        return hash to snapshot.optInt("elementCount", elements.length())
     }
 
     private suspend fun executeTapNodeWithRecovery(index: Int): LiveHarnessStepOutcome {

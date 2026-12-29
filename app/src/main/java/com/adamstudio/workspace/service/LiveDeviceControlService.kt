@@ -93,9 +93,24 @@ object LiveDeviceControlBridge {
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+    private val _liveCursorEnabled = MutableStateFlow(true)
+    val liveCursorEnabled: StateFlow<Boolean> = _liveCursorEnabled.asStateFlow()
+
+    private val _liveSessionActive = MutableStateFlow(false)
+    val liveSessionActive: StateFlow<Boolean> = _liveSessionActive.asStateFlow()
+
+    @Volatile
+    internal var fallbackAppContext: Context? = null
+
     internal fun setService(service: LiveDeviceControlService?) {
         activeService = service
         _isConnected.value = service != null
+    }
+
+    fun updateCursorOverlayState(enabled: Boolean, sessionActive: Boolean) {
+        _liveCursorEnabled.value = enabled
+        _liveSessionActive.value = sessionActive
+        activeService?.cursorOverlayController?.setState(enabled, sessionActive)
     }
 
     /**
@@ -158,6 +173,11 @@ open class LiveDeviceControlService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lastIndexedNodes = ConcurrentHashMap<Int, IndexedScreenNode>()
 
+    internal val cursorOverlayController: LiveCursorOverlayController? by lazy(LazyThreadSafetyMode.NONE) {
+        val ctx: Context? = runCatching { baseContext }.getOrNull() ?: LiveDeviceControlBridge.fallbackAppContext
+        ctx?.let { LiveCursorOverlayController(it) }
+    }
+
     @Volatile
     private var lastObservedPackage: String = ""
 
@@ -200,7 +220,12 @@ open class LiveDeviceControlService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        LiveDeviceControlBridge.fallbackAppContext = runCatching { applicationContext }.getOrNull() ?: this
         LiveDeviceControlBridge.setService(this)
+        cursorOverlayController?.setState(
+            enabled = LiveDeviceControlBridge.liveCursorEnabled.value,
+            liveSessionActive = LiveDeviceControlBridge.liveSessionActive.value,
+        )
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -249,6 +274,7 @@ open class LiveDeviceControlService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        cursorOverlayController?.destroy()
         lastIndexedNodes.clear()
         clearStandbySnapshot()
         LiveDeviceControlBridge.setService(null)
@@ -256,6 +282,7 @@ open class LiveDeviceControlService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        cursorOverlayController?.destroy()
         lastIndexedNodes.clear()
         clearStandbySnapshot()
         LiveDeviceControlBridge.setService(null)
@@ -267,7 +294,18 @@ open class LiveDeviceControlService : AccessibilityService() {
     open fun getSnapshotNodes(): List<IndexedScreenNode> = lastIndexedNodes.values.sortedBy { it.index }
 
     protected open fun resolveActiveDisplayMetrics(): LiveDisplayGeometry.RealDisplayMetrics {
-        return LiveDisplayGeometry.resolveRealDisplayMetrics(this)
+        val ctx = runCatching { baseContext }.getOrNull() ?: LiveDeviceControlBridge.fallbackAppContext
+        return if (ctx != null) {
+            LiveDisplayGeometry.resolveRealDisplayMetrics(ctx)
+        } else {
+            LiveDisplayGeometry.RealDisplayMetrics(
+                widthPx = 1080,
+                heightPx = 2400,
+                densityDpi = 420,
+                rotationDegrees = 0,
+                orientation = LiveDisplayGeometry.ORIENTATION_PORTRAIT,
+            )
+        }
     }
 
     protected open fun activeFrameDimensions(): Pair<Int, Int> {
@@ -295,7 +333,9 @@ open class LiveDeviceControlService : AccessibilityService() {
     }
 
     internal open fun collectCandidateRoots(): List<Pair<AccessibilityNodeInfo, String>> {
-        val ownPackage = packageName
+        val ownPackage = runCatching { packageName }.getOrNull()
+            ?: LiveDeviceControlBridge.fallbackAppContext?.packageName
+            ?: "com.adamstudio.workspace"
         val result = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
         val winList = runCatching { windows }.getOrNull().orEmpty()
 
@@ -714,7 +754,19 @@ open class LiveDeviceControlService : AccessibilityService() {
         val safePy = py.coerceIn(0, (screenH - 1).coerceAtLeast(0))
         val (xNorm, yNorm) = LiveDisplayGeometry.pixelToNormalizedRounded(safePx, safePy, screenW, screenH)
         val hitLabel = findBestNodeAtPixel(safePx, safePy)
-        val ok = dispatchTapWithSingleRetry(safePx.toFloat(), safePy.toFloat(), durationMs.coerceIn(40L, 2_000L))
+        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+        cursorOverlayController?.moveToAndAwait(safePx.toFloat(), safePy.toFloat(), awaitArrival = true)
+        val boundedDuration = durationMs.coerceIn(40L, 2_000L)
+        val isLongPress = boundedDuration >= 450L
+        if (isLongPress) {
+            cursorOverlayController?.startLongPressHalo(safePx.toFloat(), safePy.toFloat(), boundedDuration)
+        }
+        val ok = dispatchTapWithSingleRetry(safePx.toFloat(), safePy.toFloat(), boundedDuration)
+        if (isLongPress) {
+            cursorOverlayController?.finishLongPressHalo()
+        } else if (ok) {
+            cursorOverlayController?.triggerTapRipple(safePx.toFloat(), safePy.toFloat(), doubleTap = false)
+        }
         return JSONObject()
             .put("ok", ok)
             .put("x", xNorm)
@@ -803,19 +855,25 @@ open class LiveDeviceControlService : AccessibilityService() {
                 if (depthUp == 0 && !snapWasFullScreen && LiveGeometryGuard.isFullScreenContainer(candRect, screenW, screenH)) {
                     break
                 }
-                if (clickableNode.isClickable && clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    val cx = candRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
-                    val cy = candRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
-                    val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
-                    return JSONObject()
-                        .put("ok", true)
-                        .put("index", index)
-                        .put("matched", snapshot.bestLabel)
-                        .put("method", "action_click")
-                        .put("x", lx)
-                        .put("y", ly)
-                        .put("px", cx)
-                        .put("py", cy)
+                if (clickableNode.isClickable) {
+                    val targetRect = if (candRect.width() > 0 && candRect.height() > 0) candRect else snapshot.rect
+                    val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
+                    val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
+                    cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+                    cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true)
+                    if (clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false)
+                        val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
+                        return JSONObject()
+                            .put("ok", true)
+                            .put("index", index)
+                            .put("matched", snapshot.bestLabel)
+                            .put("method", "action_click")
+                            .put("x", lx)
+                            .put("y", ly)
+                            .put("px", cx)
+                            .put("py", cy)
+                    }
                 }
                 clickableNode = clickableNode.parent
                 depthUp += 1
@@ -872,11 +930,22 @@ open class LiveDeviceControlService : AccessibilityService() {
                 break
             }
             if (clickableNode.isClickable) {
+                val targetRect = if (candRect.width() > 0 && candRect.height() > 0) candRect else Rect().also { best.getBoundsInScreen(it) }
+                val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
+                val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
+                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true)
                 if (clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false)
+                    val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
                     return JSONObject()
                         .put("ok", true)
                         .put("matched", matchedLabel)
                         .put("method", "action_click")
+                        .put("x", lx)
+                        .put("y", ly)
+                        .put("px", cx)
+                        .put("py", cy)
                 }
                 break
             }
@@ -907,18 +976,24 @@ open class LiveDeviceControlService : AccessibilityService() {
                 if (depthUp == 0 && !snapWasFullScreen && LiveGeometryGuard.isFullScreenContainer(candRect, screenW, screenH)) {
                     break
                 }
-                if (clickableNode.isClickable && clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    val cx = candRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
-                    val cy = candRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
-                    val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
-                    return JSONObject()
-                        .put("ok", true)
-                        .put("matched", snapshot.bestLabel)
-                        .put("method", "action_click")
-                        .put("x", lx)
-                        .put("y", ly)
-                        .put("px", cx)
-                        .put("py", cy)
+                if (clickableNode.isClickable) {
+                    val targetRect = if (candRect.width() > 0 && candRect.height() > 0) candRect else snapshot.rect
+                    val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
+                    val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
+                    cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+                    cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true)
+                    if (clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false)
+                        val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
+                        return JSONObject()
+                            .put("ok", true)
+                            .put("matched", snapshot.bestLabel)
+                            .put("method", "action_click")
+                            .put("x", lx)
+                            .put("y", ly)
+                            .put("px", cx)
+                            .put("py", cy)
+                    }
                 }
                 clickableNode = clickableNode.parent
                 depthUp += 1
@@ -991,12 +1066,27 @@ open class LiveDeviceControlService : AccessibilityService() {
                     if (up > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH, target.isScrollable)) {
                         break
                     }
-                    if (target.isLongClickable && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
-                        return JSONObject()
-                            .put("ok", true)
-                            .put("index", index)
-                            .put("matched", snapshot.bestLabel)
-                            .put("method", "action_long_click")
+                    if (target.isLongClickable) {
+                        val targetRect = if (candRect.width() > 0 && candRect.height() > 0) candRect else snapshot.rect
+                        val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
+                        val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
+                        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+                        cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true)
+                        cursorOverlayController?.startLongPressHalo(cx.toFloat(), cy.toFloat(), bounded)
+                        val actionOk = target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                        cursorOverlayController?.finishLongPressHalo()
+                        if (actionOk) {
+                            val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
+                            return JSONObject()
+                                .put("ok", true)
+                                .put("index", index)
+                                .put("matched", snapshot.bestLabel)
+                                .put("method", "action_long_click")
+                                .put("x", lx)
+                                .put("y", ly)
+                                .put("px", cx)
+                                .put("py", cy)
+                        }
                     }
                     target = target.parent
                     up += 1
@@ -1041,8 +1131,26 @@ open class LiveDeviceControlService : AccessibilityService() {
             if (up > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH, target.isScrollable)) {
                 break
             }
-            if (target.isLongClickable && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
-                return JSONObject().put("ok", true).put("matched", label).put("method", "action_long_click")
+            if (target.isLongClickable) {
+                val targetRect = if (candRect.width() > 0 && candRect.height() > 0) candRect else Rect().also { best.getBoundsInScreen(it) }
+                val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
+                val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
+                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true)
+                cursorOverlayController?.startLongPressHalo(cx.toFloat(), cy.toFloat(), bounded)
+                val actionOk = target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                cursorOverlayController?.finishLongPressHalo()
+                if (actionOk) {
+                    val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("matched", label)
+                        .put("method", "action_long_click")
+                        .put("x", lx)
+                        .put("y", ly)
+                        .put("px", cx)
+                        .put("py", cy)
+                }
             }
             target = target.parent
             up += 1
@@ -1080,6 +1188,8 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("ok", false)
             .put("error", "Koordinat x/y atau px/py wajib diisi.")
 
+        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+        cursorOverlayController?.moveToAndAwait(resolved.px.toFloat(), resolved.py.toFloat(), awaitArrival = true)
         val path1 = Path().apply { moveTo(resolved.px.toFloat(), resolved.py.toFloat()) }
         val path2 = Path().apply { moveTo(resolved.px.toFloat(), resolved.py.toFloat()) }
         val stroke1 = GestureDescription.StrokeDescription(path1, 0L, 60L)
@@ -1089,6 +1199,9 @@ open class LiveDeviceControlService : AccessibilityService() {
             .addStroke(stroke2)
             .build()
         val ok = dispatchGestureAsync(gesture)
+        if (ok) {
+            cursorOverlayController?.triggerTapRipple(resolved.px.toFloat(), resolved.py.toFloat(), doubleTap = true)
+        }
         return JSONObject()
             .put("ok", ok)
             .put("x", resolved.xNorm)
@@ -1177,12 +1290,22 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
 
         val boundedMs = durationMs.coerceIn(120L, 1_500L)
+        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+        cursorOverlayController?.moveToAndAwait(resolvedStart.px.toFloat(), resolvedStart.py.toFloat(), awaitArrival = true)
+        cursorOverlayController?.animateDragAlong(
+            startPx = resolvedStart.px.toFloat(),
+            startPy = resolvedStart.py.toFloat(),
+            endPx = resolvedEnd.px.toFloat(),
+            endPy = resolvedEnd.py.toFloat(),
+            durationMs = boundedMs,
+        )
         val path = Path().apply {
             moveTo(resolvedStart.px.toFloat(), resolvedStart.py.toFloat())
             lineTo(resolvedEnd.px.toFloat(), resolvedEnd.py.toFloat())
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, boundedMs)
         val ok = dispatchGestureAsync(GestureDescription.Builder().addStroke(stroke).build())
+        cursorOverlayController?.finishDrag(resolvedEnd.px.toFloat(), resolvedEnd.py.toFloat())
         return JSONObject()
             .put("ok", ok)
             .put("from", JSONArray().put(resolvedStart.xNorm).put(resolvedStart.yNorm))
@@ -1268,7 +1391,17 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("error", "Arah tidak valid: gunakan up, down, left, atau right.")
 
         val timing = profile.timing
+        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+        cursorOverlayController?.moveToAndAwait(coords[0], coords[1], awaitArrival = true)
+        cursorOverlayController?.animateDragAlong(
+            startPx = coords[0],
+            startPy = coords[1],
+            endPx = coords[2],
+            endPy = coords[3],
+            durationMs = timing.moveDurationMs.coerceAtLeast(120L),
+        )
         val gestureOk = dispatchHumanScrollGesture(coords, timing, useSingleStroke = profile.useSingleStroke)
+        cursorOverlayController?.finishDrag(coords[2], coords[3])
         if (gestureOk) {
             return JSONObject()
                 .put("ok", true)
@@ -1559,6 +1692,16 @@ open class LiveDeviceControlService : AccessibilityService() {
                 )
         }
 
+        val fieldRect = Rect().also { target.getBoundsInScreen(it) }
+        if (fieldRect.width() > 0 && fieldRect.height() > 0) {
+            cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value)
+            cursorOverlayController?.moveToAndAwait(
+                fieldRect.centerX().toFloat(),
+                fieldRect.centerY().toFloat(),
+                awaitArrival = true,
+            )
+            cursorOverlayController?.triggerTapRipple(fieldRect.centerX().toFloat(), fieldRect.centerY().toFloat(), doubleTap = false)
+        }
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         if (!clickedWrapper || !target.isFocused) {
             val clickedField = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -1753,11 +1896,15 @@ open class LiveDeviceControlService : AccessibilityService() {
 
     private suspend fun executeCloseAppInRecents(): JSONObject {
         val beforePkg = getCurrentForegroundPackage()
-        if (beforePkg.equals(packageName, ignoreCase = true)) {
+        val ownPkg = runCatching { packageName }.getOrNull()
+            ?: LiveDeviceControlBridge.fallbackAppContext?.packageName
+            ?: "com.adamstudio.workspace"
+        if (beforePkg.equals(ownPkg, ignoreCase = true)) {
             dispatchSystemGlobalAction(GLOBAL_ACTION_HOME)
             delay(320L)
             return JSONObject()
                 .put("ok", true)
+                .put("verified", true)
                 .put("action", "close_app")
                 .put("method", "home_protect_live_host")
                 .put("closedPackage", beforePkg)
@@ -1767,41 +1914,73 @@ open class LiveDeviceControlService : AccessibilityService() {
         if (!openedRecents) {
             return JSONObject()
                 .put("ok", false)
+                .put("verified", false)
                 .put("action", "close_app")
                 .put("error", "Sistem gagal membuka tampilan Recent Apps.")
         }
         delay(620L)
         dumpScreenElements(HARD_MAX_ELEMENTS)
         val nodes = getSnapshotNodes()
-        val cardCenterX = nodes
-            .firstOrNull { n ->
-                n.xNorm in 220..780 &&
-                    n.yNorm in 240..720 &&
-                    !n.text.contains("clear", ignoreCase = true) &&
-                    !n.text.contains("hapus", ignoreCase = true) &&
-                    !n.text.contains("tutup semua", ignoreCase = true)
-            }?.xNorm?.toDouble() ?: 500.0
-        val dismissRes = dragGesture(
+        val beforeToken = beforePkg.substringAfterLast('.').lowercase()
+        val nonDismissLabels = listOf("clear", "hapus", "tutup semua", "screenshot", "select", "pilih", "split", "bagikan")
+        val targetCard = nodes.firstOrNull { n ->
+            val lbl = "${n.text} ${n.desc}".lowercase()
+            beforeToken.length >= 3 &&
+                lbl.contains(beforeToken) &&
+                n.xNorm in 150..850 &&
+                n.yNorm in 180..760 &&
+                nonDismissLabels.none { tok -> lbl.contains(tok) }
+        } ?: nodes.firstOrNull { n ->
+            val lbl = "${n.text} ${n.desc}".lowercase()
+            n.xNorm in 220..780 &&
+                n.yNorm in 240..720 &&
+                nonDismissLabels.none { tok -> lbl.contains(tok) }
+        }
+        val cardCenterX = targetCard?.xNorm?.toDouble() ?: 500.0
+        val cardStartY = targetCard?.yNorm?.toDouble()?.coerceIn(420.0, 660.0) ?: 580.0
+        var dismissRes = dragGesture(
             startX = cardCenterX,
-            startY = 580.0,
+            startY = cardStartY,
             endX = cardCenterX,
-            endY = 95.0,
+            endY = 85.0,
             durationMs = 260L,
         )
         delay(450L)
-        val afterDump = dumpScreenElements(45)
-        val ok = dismissRes.optBoolean("ok", false)
+        var afterDump = dumpScreenElements(45)
+        var afterPkg = afterDump.optString("package")
+        var stillSameForeground = beforePkg.isNotBlank() && afterPkg.equals(beforePkg, ignoreCase = true)
+
+        if (dismissRes.optBoolean("ok", false) && stillSameForeground) {
+            dismissRes = dragGesture(
+                startX = 500.0,
+                startY = 620.0,
+                endX = 500.0,
+                endY = 60.0,
+                durationMs = 280L,
+            )
+            delay(450L)
+            afterDump = dumpScreenElements(45)
+            afterPkg = afterDump.optString("package")
+            stillSameForeground = beforePkg.isNotBlank() && afterPkg.equals(beforePkg, ignoreCase = true)
+        }
+
+        val gestureOk = dismissRes.optBoolean("ok", false)
+        val ok = gestureOk && !stillSameForeground
+        val verified = ok && (beforePkg.isBlank() || (afterPkg.isNotBlank() && !afterPkg.equals(beforePkg, ignoreCase = true)))
         return JSONObject()
             .put("ok", ok)
+            .put("verified", verified)
             .put("action", "close_app")
             .put("closedPackage", beforePkg)
             .put("method", "recents_swipe_dismiss")
             .apply {
-                if (!ok) {
+                if (!gestureOk) {
                     put("error", dismissRes.optString("error", "Gagal menggeser kartu aplikasi di Recents."))
+                } else if (stillSameForeground) {
+                    put("error", "Geser Recents tidak menutup $beforePkg; aplikasi tersebut masih aktif di layar.")
                 }
                 if (afterDump.optBoolean("ok", false)) {
-                    put("afterPackage", afterDump.optString("package"))
+                    put("afterPackage", afterPkg)
                 }
             }
     }
@@ -1811,6 +1990,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         if (!openedRecents) {
             return JSONObject()
                 .put("ok", false)
+                .put("verified", false)
                 .put("action", "clear_recents")
                 .put("error", "Sistem gagal membuka tampilan Recent Apps.")
         }
@@ -1832,13 +2012,19 @@ open class LiveDeviceControlService : AccessibilityService() {
             if (clearNode != null) {
                 val tapRes = tapScreenNode(clearNode)
                 delay(420L)
+                val tapOk = tapRes.optBoolean("ok", false)
+                val afterDump = if (tapOk) dumpScreenElements(30) else null
                 return JSONObject()
-                    .put("ok", tapRes.optBoolean("ok", false))
+                    .put("ok", tapOk)
+                    .put("verified", tapOk)
                     .put("action", "clear_recents")
                     .put("method", "recents_clear_all_button")
                     .put("matched", clearNode.bestLabel)
                     .apply {
-                        if (!tapRes.optBoolean("ok", false)) {
+                        if (afterDump != null && afterDump.optBoolean("ok", false)) {
+                            put("afterPackage", afterDump.optString("package"))
+                        }
+                        if (!tapOk) {
                             put("error", tapRes.optString("error", "Gagal mengetuk tombol Hapus Semua di Recents."))
                         }
                     }
@@ -1851,6 +2037,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
         return JSONObject()
             .put("ok", false)
+            .put("verified", false)
             .put("action", "clear_recents")
             .put("error", "Tombol Hapus Semua / Clear all tidak ditemukan otomatis di Recents; periksa screenAfter dan ketuk ikon tutup secara visual.")
     }
@@ -2379,7 +2566,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         return dispatchGestureAsync(GestureDescription.Builder().addStroke(fallbackStroke).build())
     }
 
-    private suspend fun dispatchGestureAsync(gesture: GestureDescription): Boolean {
+    internal open suspend fun dispatchGestureAsync(gesture: GestureDescription): Boolean {
         return suspendCancellableCoroutine { cont ->
             mainHandler.post {
                 val dispatched = runCatching {

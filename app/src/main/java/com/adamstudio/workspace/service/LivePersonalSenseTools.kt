@@ -304,15 +304,28 @@ internal object LivePersonalSenseTools {
         }
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "kalender")
         return LiveActionExecutionResult(
-            summaryLabel = if (launchResult.ok) "Siapkan agenda: ${cleanTitle.take(24)}" else "Gagal membuka kalender",
+            summaryLabel = if (launchResult.ok) "Buka form agenda: ${cleanTitle.take(24)}" else "Gagal membuka kalender",
             responseJson = JSONObject()
                 .put("ok", launchResult.ok)
+                .put("openedFormOnly", launchResult.ok)
+                .put("completed", false)
+                .put("verified", false)
+                .put("taskState", if (launchResult.ok) "OPENED_FORM_ONLY" else "FAILED")
                 .put("title", cleanTitle)
                 .put("startMs", startMs)
                 .put("endMs", endMs)
                 .apply {
                     if (launchResult.blockedByBal) put("blockedByBal", true)
-                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Aplikasi Kalender tidak tersedia." })
+                    if (launchResult.ok) {
+                        put(
+                            "note",
+                            "Form agenda kalender baru dibuka di layar (BELUM tersimpan). " +
+                                "Jika harus langsung tersimpan, panggil delegate_ui_mission untuk mengetuk Simpan/Save; " +
+                                "jika tidak, beri tahu pengguna form baru disiapkan.",
+                        )
+                    } else {
+                        put("error", launchResult.error.ifBlank { "Aplikasi Kalender tidak tersedia." })
+                    }
                 },
         )
     }
@@ -499,17 +512,25 @@ internal object LivePersonalSenseTools {
             }
         }
 
+        val analysisFailed = visionAnalysis.isBlank() && visionError.isNotBlank()
         LiveActionExecutionResult(
-            summaryLabel = if (visionAnalysis.isNotBlank()) "Lihat kamera ($lens)" else "Foto kamera ($lens)",
+            summaryLabel = when {
+                analysisFailed -> "Analisis kamera gagal"
+                visionAnalysis.isNotBlank() -> "Lihat kamera ($lens)"
+                else -> "Foto kamera ($lens)"
+            },
             responseJson = JSONObject()
-                .put("ok", true)
+                .put("ok", !analysisFailed)
                 .put("lens", lens)
                 .put("bytes", jpegBytes.size)
                 .put("savedPath", savedPath)
                 .put("analysis", visionAnalysis)
+                .put("verified", visionAnalysis.isNotBlank())
                 .apply {
-                    if (visionAnalysis.isBlank() && visionError.isNotBlank()) {
+                    if (analysisFailed) {
+                        put("capturedOnly", true)
                         put("visionNote", visionError)
+                        put("error", "Foto berhasil diambil ke $savedPath, tetapi analisis AI gagal: $visionError")
                     }
                 },
         )

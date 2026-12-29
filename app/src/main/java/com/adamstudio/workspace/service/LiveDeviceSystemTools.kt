@@ -61,13 +61,20 @@ internal object LiveDeviceSystemTools {
         }
         val label = pageRaw.trim().ifBlank { "main" }
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, effectiveIntent, "pengaturan '$label'")
+        val fgPkg = if (launchResult.ok) {
+            LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty()
+        } else {
+            ""
+        }
         return LiveActionExecutionResult(
             summaryLabel = if (launchResult.ok) "Buka Pengaturan ($label)" else "Gagal buka Pengaturan",
             responseJson = JSONObject()
                 .put("ok", launchResult.ok)
                 .put("page", label)
+                .put("taskState", if (launchResult.ok) "OPENED_SCREEN" else "FAILED")
                 .apply {
                     effectiveIntent.data?.schemeSpecificPart?.let { put("packageName", it) }
+                    if (fgPkg.isNotBlank()) put("foregroundPackage", fgPkg)
                     if (launchResult.blockedByBal) put("blockedByBal", true)
                     if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Sistem menolak membuka halaman pengaturan '$label'." })
                 },
@@ -157,14 +164,27 @@ internal object LiveDeviceSystemTools {
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "alarm")
         val formatted = "%02d:%02d".format(hour, minute)
         return LiveActionExecutionResult(
-            summaryLabel = if (launchResult.ok) "Alarm $formatted" else "Gagal pasang alarm",
+            summaryLabel = if (launchResult.ok) "Buka form alarm $formatted" else "Gagal pasang alarm",
             responseJson = JSONObject()
                 .put("ok", launchResult.ok)
+                .put("openedFormOnly", launchResult.ok)
+                .put("completed", false)
+                .put("verified", false)
+                .put("taskState", if (launchResult.ok) "OPENED_FORM_ONLY" else "FAILED")
                 .put("time", formatted)
                 .put("label", label.trim())
                 .apply {
                     if (launchResult.blockedByBal) put("blockedByBal", true)
-                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Aplikasi jam/alarm tidak merespons." })
+                    if (launchResult.ok) {
+                        put(
+                            "note",
+                            "Form alarm $formatted baru dibuka di layar (BELUM otomatis tersimpan). " +
+                                "Jika target harus langsung tersimpan/aktif sekarang, panggil delegate_ui_mission untuk mengetuk Simpan/Save atau memverifikasi alarm aktif; " +
+                                "jika menunggu konfirmasi pengguna, sampaikan jujur bahwa form alarm baru disiapkan.",
+                        )
+                    } else {
+                        put("error", launchResult.error.ifBlank { "Aplikasi jam/alarm tidak merespons." })
+                    }
                 },
         )
     }
@@ -191,14 +211,26 @@ internal object LiveDeviceSystemTools {
         }
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "timer")
         return LiveActionExecutionResult(
-            summaryLabel = if (launchResult.ok) "Timer ${seconds}d" else "Gagal pasang timer",
+            summaryLabel = if (launchResult.ok) "Buka form timer ${seconds}d" else "Gagal pasang timer",
             responseJson = JSONObject()
                 .put("ok", launchResult.ok)
+                .put("openedFormOnly", launchResult.ok)
+                .put("completed", false)
+                .put("verified", false)
+                .put("taskState", if (launchResult.ok) "OPENED_FORM_ONLY" else "FAILED")
                 .put("seconds", seconds)
                 .put("label", label.trim())
                 .apply {
                     if (launchResult.blockedByBal) put("blockedByBal", true)
-                    if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Aplikasi jam/timer tidak merespons." })
+                    if (launchResult.ok) {
+                        put(
+                            "note",
+                            "Form timer ${seconds}d baru dibuka di layar (BELUM otomatis berjalan). " +
+                                "Jika timer harus langsung dimulai sekarang, lanjutkan dengan delegate_ui_mission untuk menekan Mulai/Start.",
+                        )
+                    } else {
+                        put("error", launchResult.error.ifBlank { "Aplikasi jam/timer tidak merespons." })
+                    }
                 },
         )
     }
@@ -642,12 +674,19 @@ internal object LiveDeviceSystemTools {
         }
         val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "panel $panel")
+        val fgPkg = if (launchResult.ok) {
+            LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty()
+        } else {
+            ""
+        }
         return LiveActionExecutionResult(
             summaryLabel = if (launchResult.ok) "Buka panel $panel" else "Gagal buka panel $panel",
             responseJson = JSONObject()
                 .put("ok", launchResult.ok)
                 .put("panel", panel)
+                .put("taskState", if (launchResult.ok) "OPENED_SCREEN" else "FAILED")
                 .apply {
+                    if (fgPkg.isNotBlank()) put("foregroundPackage", fgPkg)
                     if (launchResult.blockedByBal) put("blockedByBal", true)
                     if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Sistem menolak membuka panel '$panel'." })
                 },

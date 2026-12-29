@@ -858,6 +858,7 @@ internal fun AdamStudioRootScreen(
                         }
                     },
                     onToggleDeviceControl = viewModel::setLiveDeviceControlEnabled,
+                    onToggleCursorEnabled = viewModel::setLiveCursorEnabled,
                     onRequestAccessibilityPermission = {
                         showAccessibilityDisclosureDialog = true
                     },

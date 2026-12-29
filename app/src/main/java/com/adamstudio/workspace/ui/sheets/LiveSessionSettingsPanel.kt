@@ -89,6 +89,7 @@ internal data class LiveSettingsSnapshot(
     val autoOverlayEnabled: Boolean,
     val hasOverlayPermission: Boolean,
     val deviceControlEnabled: Boolean,
+    val cursorEnabled: Boolean = true,
     val isAccessibilityActive: Boolean,
     val isAccessibilitySettingOnButUnbound: Boolean,
     val streamFps: Int,
@@ -145,6 +146,7 @@ internal fun LiveSessionSettingsPanel(
     onToggleAutoOverlay: (Boolean) -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onToggleDeviceControl: (Boolean) -> Unit,
+    onToggleCursorEnabled: (Boolean) -> Unit = {},
     onRequestAccessibilityPermission: () -> Unit,
     onSelectFps: (Int) -> Unit,
     onSelectJpegQuality: (Int) -> Unit,
@@ -1027,6 +1029,34 @@ internal fun LiveSessionSettingsPanel(
                                 )
                             }
                         }
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Kursor AI Real-Time",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.foreground,
+                            )
+                            Text(
+                                text = "Tampilkan kursor bergerak halus di layar saat AI mengetuk, menahan, atau menggeser koordinat X/Y.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedForeground,
+                            )
+                        }
+                        Switch(
+                            checked = snapshot.cursorEnabled,
+                            onCheckedChange = onToggleCursorEnabled,
+                            modifier = Modifier.testTag("live_cursor_overlay_switch"),
+                        )
                     }
                 }
             }

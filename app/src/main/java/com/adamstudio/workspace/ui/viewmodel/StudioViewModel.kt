@@ -1192,6 +1192,7 @@ class StudioViewModel(
         liveSessionCoordinator.selectLiveInteractionMode(mode)
     fun setLiveAutoOverlay(enabled: Boolean) = liveSessionCoordinator.setAutoOverlayEnabled(enabled)
     fun setLiveDeviceControlEnabled(enabled: Boolean) = liveSessionCoordinator.setDeviceControlEnabled(enabled)
+    fun setLiveCursorEnabled(enabled: Boolean) = liveSessionCoordinator.setLiveCursorEnabled(enabled)
     fun selectLiveFps(fps: Int) = liveSessionCoordinator.selectLiveFps(fps)
     fun selectLiveJpegQuality(quality: Int) = liveSessionCoordinator.selectLiveJpegQuality(quality)
     fun selectLiveMaxFrameEdgePx(edgePx: Int) = liveSessionCoordinator.selectLiveMaxFrameEdgePx(edgePx)

@@ -177,9 +177,11 @@ object LiveInteractionModePolicy {
 
         // Always speak if user input / permission / confirmation is required.
         val ok = responseJson.optBoolean("ok", false)
+        val disabledBySetting = responseJson.optBoolean("disabledBySetting", false) ||
+            responseJson.optString("disabledBySetting").trim().isNotEmpty()
         if (!ok) {
             if (responseJson.has("permissionMissing") ||
-                responseJson.optBoolean("disabledBySetting", false) ||
+                disabledBySetting ||
                 responseJson.optBoolean("abortedBySensitiveScreen", false) ||
                 responseJson.optBoolean("abortedByUserAppSwitch", false) ||
                 responseJson.optBoolean("deniedByUser", false) ||
@@ -192,6 +194,14 @@ object LiveInteractionModePolicy {
                 return true
             }
             return false
+        }
+
+        // Honest reporting rule: if an intent only opened a form (alarm/timer/calendar) without saving yet,
+        // allow brief truthful clarification instead of staying silently ambiguous.
+        if (responseJson.optBoolean("openedFormOnly", false) ||
+            responseJson.optString("taskState") == "OPENED_FORM_ONLY"
+        ) {
+            return true
         }
 
         // Memory recall returns an answer requested by user.

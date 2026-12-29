@@ -56,7 +56,7 @@ internal object LiveSubAgentEngine {
         maxStepsRaw: Int,
         startAppRaw: String,
         runtime: LiveHarnessRuntime,
-        openAppHandler: (String) -> LiveActionExecutionResult,
+        openAppHandler: suspend (String) -> LiveActionExecutionResult,
         executeStepFn: suspend (toolName: String, argsJson: String) -> LiveActionExecutionResult,
     ): LiveActionExecutionResult {
         val goal = goalRaw.trim()
@@ -97,12 +97,28 @@ internal object LiveSubAgentEngine {
                     .put("ok", openedOk)
                     .put("summary", openRes.summaryLabel),
             )
-            if (openedOk) {
-                runtime.onUiMissionProgress?.invoke("UI · Membuka $cleanStartApp…")
-                runtime.settleDelayFn(620L)
-                runtime.requestImmediateFrame()
-                runtime.settleDelayFn(100L)
+            if (!openedOk) {
+                val openErr = openRes.responseJson.optString("error")
+                    .ifBlank { "Gagal membuka $cleanStartApp sebelum menjalankan misi UI." }
+                return LiveActionExecutionResult(
+                    summaryLabel = "Gagal membuka $cleanStartApp",
+                    responseJson = JSONObject()
+                        .put("ok", false)
+                        .put("completed", false)
+                        .put("taskState", "FAILED")
+                        .put("goal", goal)
+                        .put("stepsExecuted", 0)
+                        .put("effectiveMaxSteps", effectiveMaxSteps)
+                        .put("progressExtensionsUsed", 0)
+                        .put("visionFramesSent", 0)
+                        .put("history", history)
+                        .put("error", openErr),
+                )
             }
+            runtime.onUiMissionProgress?.invoke("UI · Membuka $cleanStartApp…")
+            runtime.settleDelayFn(580L)
+            runtime.requestImmediateFrame()
+            runtime.settleDelayFn(100L)
         }
 
         var completed = false
@@ -112,9 +128,10 @@ internal object LiveSubAgentEngine {
         var abortedByUserAppSwitch = false
         var stepsExecuted = 0
         var consecutiveFailures = 0
+        var consecutiveVerifierRejections = 0
         var consecutiveInvalidTools = 0
+        var lastStepOk: Boolean? = null
         var lastPlannedTool = if (cleanStartApp.isNotEmpty()) "open_app" else ""
-        var lastFrameTimestampSeen = 0L
 
         var step = 1
         while (step <= effectiveMaxSteps) {
@@ -262,8 +279,36 @@ internal object LiveSubAgentEngine {
             finalVerification = planObj.optString("verification").trim()
             finalSummary = planObj.optString("summary").trim()
             if (isDone) {
-                completed = true
-                break
+                val claimEvidence = finalVerification.ifBlank {
+                    if (stepsExecuted > 0 && lastStepOk == true) finalSummary else ""
+                }
+                val rejectionReason = verifyCompletionClaim(
+                    goal = goal,
+                    verification = claimEvidence,
+                    stepsExecuted = stepsExecuted,
+                    lastStepOk = lastStepOk,
+                    screenDump = dump,
+                )
+                if (rejectionReason == null) {
+                    completed = true
+                    break
+                }
+                completed = false
+                consecutiveVerifierRejections += 1
+                history.put(
+                    JSONObject()
+                        .put("step", step)
+                        .put("package", fgPkg)
+                        .put("tool", "verifier_check")
+                        .put("ok", false)
+                        .put("error", "[VERIFIER_REJECTED] $rejectionReason"),
+                )
+                if (step >= effectiveMaxSteps || consecutiveVerifierRejections >= 3) {
+                    finalSummary = rejectionReason
+                    break
+                }
+                step += 1
+                continue
             }
 
             val plannedTool = LiveToolRegistry.resolve(planObj.optString("tool"))?.name ?: planObj.optString("tool").trim()
@@ -312,7 +357,9 @@ internal object LiveSubAgentEngine {
             }
 
             stepsExecuted += 1
+            consecutiveVerifierRejections = 0
             val stepOk = stepRes.responseJson.optBoolean("ok", false)
+            lastStepOk = stepOk
             if (!stepOk) {
                 failedActionsInPkg.add(actionSignature)
                 consecutiveFailures += 1
@@ -334,25 +381,24 @@ internal object LiveSubAgentEngine {
             )
             currentCoroutineContext().ensureActive()
             val postDelayMs = when (plannedTool) {
-                "open_app" -> 650L
-                "global_action" -> 450L
-                "swipe_scroll", "scroll_until_found", "drag_swipe" -> 380L
-                else -> 320L
+                "open_app" -> 580L
+                "global_action" -> 420L
+                "swipe_scroll", "scroll_until_found", "drag_swipe" -> 340L
+                else -> 260L
             }
             runtime.settleDelayFn(postDelayMs)
             runtime.requestImmediateFrame()
-            // Wait briefly for a genuinely fresh post-action frame before planning the next tap/drag.
-            var waitedMs = 0L
-            while (waitedMs < 400L) {
-                runtime.settleDelayFn(80L)
-                waitedMs += 80L
-                val probe = runCatching { runtime.latestFrameJpegProvider?.invoke() }.getOrNull()
-                if (probe != null && probe.isNotEmpty() && probe.contentHashCode() != preActionFrameHash) {
-                    lastFrameTimestampSeen = System.currentTimeMillis()
-                    break
+            if (runtime.latestFrameJpegProvider != null) {
+                var waitedMs = 0L
+                while (waitedMs < 320L) {
+                    runtime.settleDelayFn(80L)
+                    waitedMs += 80L
+                    val probe = runCatching { runtime.latestFrameJpegProvider.invoke() }.getOrNull()
+                    if (probe != null && probe.isNotEmpty() && probe.contentHashCode() != preActionFrameHash) {
+                        break
+                    }
                 }
             }
-            if (lastFrameTimestampSeen < 0L) lastFrameTimestampSeen = 0L
 
             if (step >= effectiveMaxSteps &&
                 !abortedBySensitive &&
@@ -429,6 +475,79 @@ internal object LiveSubAgentEngine {
                     }
                 },
         )
+    }
+
+    /**
+     * Independent post-condition check preventing hallucinated `done=true` claims:
+     * rejects empty verification, completion immediately after a failed sub-step,
+     * failure keywords inside the verification string, or visible Switch/CheckBox
+     * states on screen that explicitly contradict a requested ON/OFF goal.
+     */
+    internal fun verifyCompletionClaim(
+        goal: String,
+        verification: String,
+        stepsExecuted: Int,
+        lastStepOk: Boolean?,
+        screenDump: JSONObject,
+    ): String? {
+        val cleanVerif = verification.trim()
+        if (cleanVerif.isEmpty()) {
+            return "Klaim selesai ditolak: field 'verification' kosong (wajib menyebut bukti nyata di layar)."
+        }
+        val lowerVerif = cleanVerif.lowercase()
+        val failureMarkers = listOf(
+            "belum",
+            "gagal",
+            "tidak ditemukan",
+            "not found",
+            "failed",
+            "still closed",
+            "unable to",
+        )
+        if (failureMarkers.any { lowerVerif.contains(it) }) {
+            return "Klaim selesai ditolak karena verification menunjukkan tugas belum berhasil ('$cleanVerif')."
+        }
+        if (lastStepOk == false) {
+            return "Klaim selesai ditolak: langkah terakhir gagal dieksekusi dan belum ada langkah verifikasi pemulihan yang berhasil."
+        }
+        val contradiction = detectSwitchStateContradiction(goal, screenDump)
+        if (contradiction != null) {
+            return contradiction
+        }
+        return null
+    }
+
+    private fun detectSwitchStateContradiction(goal: String, screenDump: JSONObject): String? {
+        val lowerGoal = goal.lowercase()
+        val wantsOn = listOf("nyalakan", "aktifkan", "hidupkan", "enable", "turn on", "buka ").any { lowerGoal.contains(it) }
+        val wantsOff = listOf("matikan", "nonaktifkan", "disable", "turn off").any { lowerGoal.contains(it) }
+        if (wantsOn == wantsOff) return null
+
+        val elements = screenDump.optJSONArray("elements") ?: return null
+        val goalTokens = lowerGoal
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 4 && it !in setOf("nyalakan", "aktifkan", "hidupkan", "matikan", "nonaktifkan", "enable", "disable", "turn", "switch", "toggle", "setting", "settings", "pengaturan") }
+            .toSet()
+        if (goalTokens.isEmpty()) return null
+
+        for (i in 0 until elements.length()) {
+            val el = elements.optJSONObject(i) ?: continue
+            val isToggle = el.optBoolean("checkable", false) ||
+                el.optString("class").contains("Switch", ignoreCase = true) ||
+                el.optString("class").contains("CheckBox", ignoreCase = true)
+            if (!isToggle || !el.has("checked")) continue
+            val combinedLabel = "${el.optString("text")} ${el.optString("desc")}".lowercase()
+            if (goalTokens.any { combinedLabel.contains(it) }) {
+                val isChecked = el.optBoolean("checked", false)
+                if (wantsOn && !isChecked) {
+                    return "Klaim selesai ditolak: tombol '$combinedLabel' di layar masih checked=false padahal tujuan meminta aktif/ON."
+                }
+                if (wantsOff && isChecked) {
+                    return "Klaim selesai ditolak: tombol '$combinedLabel' di layar masih checked=true padahal tujuan meminta nonaktif/OFF."
+                }
+            }
+        }
+        return null
     }
 
     private fun computeScreenFingerprint(
