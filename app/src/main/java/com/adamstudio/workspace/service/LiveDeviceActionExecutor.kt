@@ -54,6 +54,7 @@ internal open class LiveDeviceActionExecutor(
     private val uiPlanner: (suspend (String) -> Result<String>)? = null,
     private val uiPlannerWithImage: (suspend (prompt: String, frameJpeg: ByteArray?) -> Result<String>)? = null,
     private val latestFrameJpegProvider: (suspend () -> ByteArray?)? = null,
+    private val retryHighResFrameProvider: (suspend (maxEdgePx: Int) -> ByteArray?)? = null,
     private val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
 ) {
     @Volatile
@@ -87,12 +88,17 @@ internal open class LiveDeviceActionExecutor(
             uiPlannerWithImage = uiPlannerWithImage,
             latestFrameJpegProvider = latestFrameJpegProvider ?: {
                 LiveScreenShareBridge.captureLatestFrameJpeg()
-                    ?: kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                    ?: kotlinx.coroutines.withTimeoutOrNull(1_100L) {
                         LiveDeviceControlBridge.activeService?.captureScreenshotJpeg(
                             maxEdgePx = com.adamstudio.workspace.data.model.LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
-                            jpegQuality = 72,
+                            jpegQuality = 62,
                         )
                     }
+            },
+            retryHighResFrameProvider = retryHighResFrameProvider ?: { maxEdgePx ->
+                kotlinx.coroutines.withTimeoutOrNull(1_300L) {
+                    LiveDeviceControlBridge.activeService?.captureHighResRetryJpeg(maxEdgePx = maxEdgePx)
+                } ?: LiveScreenShareBridge.captureLatestFrameJpeg()
             },
             onUiMissionProgress = { label -> onUiMissionProgressListener?.invoke(label) },
             webResearchExecutor = webResearchExecutor,
@@ -152,7 +158,8 @@ internal open class LiveDeviceActionExecutor(
                 verificationUnavailable = true
             } else {
                 val ownPkg = ctx.packageName.orEmpty()
-                repeat(5) { attempt ->
+                var matchedEarly = false
+                for (attempt in 0 until 5) {
                     afterPkg = svc.getCurrentForegroundPackage().orEmpty()
                     val reachedTarget = afterPkg.equals(match.packageName, ignoreCase = true)
                     val leftOldNonTarget = beforePkg.isNotBlank() &&
@@ -161,13 +168,14 @@ internal open class LiveDeviceActionExecutor(
                         !afterPkg.equals(ownPkg, ignoreCase = true)
                     if (reachedTarget || leftOldNonTarget) {
                         verified = reachedTarget
-                        return@repeat
+                        matchedEarly = true
+                        break
                     }
                     if (attempt < 4) {
                         settleDelayFn(150L)
                     }
                 }
-                if (afterPkg.isBlank()) {
+                if (!matchedEarly && afterPkg.isBlank()) {
                     afterPkg = svc.getCurrentForegroundPackage().orEmpty()
                 }
                 verified = afterPkg.equals(match.packageName, ignoreCase = true)
@@ -357,6 +365,7 @@ internal open class LiveDeviceActionExecutor(
         const val TOOL_DELEGATE_WORKSPACE_TASK = "delegate_workspace_task"
         const val TOOL_JARVIS_MEMORY = "jarvis_memory"
         const val TOOL_JARVIS_ROUTINE = "jarvis_routine"
+        const val TOOL_HIGHLIGHT_SCREEN_AREA = "highlight_screen_area"
 
         val ALL_CANONICAL_TOOLS: Set<String> = LiveToolRegistry.ALL_CANONICAL_NAMES
 

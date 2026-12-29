@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.location.Geocoder
 import android.location.Location
@@ -578,7 +579,13 @@ internal object LivePersonalSenseTools {
                                                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                                                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                                             }.build()
-                                            session.capture(req, null, handler)
+                                            session.capture(
+                                                req,
+                                                createFailFastCaptureCallback {
+                                                    if (cont.isActive) cont.resume(null)
+                                                },
+                                                handler,
+                                            )
                                         }.onFailure {
                                             if (cont.isActive) cont.resume(null)
                                         }
@@ -682,6 +689,25 @@ internal object LivePersonalSenseTools {
             if (text != null) return Result.success(text)
         }
         return Result.failure(IllegalStateException(lastErr))
+    }
+
+    internal fun createFailFastCaptureCallback(
+        onFailed: () -> Unit,
+    ): CameraCaptureSession.CaptureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureFailed(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            failure: CaptureFailure,
+        ) {
+            onFailed()
+        }
+
+        override fun onCaptureSequenceAborted(
+            session: CameraCaptureSession,
+            sequenceId: Int,
+        ) {
+            onFailed()
+        }
     }
 
     private fun missingContext(label: String) = LiveActionExecutionResult(

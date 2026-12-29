@@ -10,8 +10,11 @@ import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.harness.singleturn.SingleTurnAiService
 import com.adamstudio.workspace.harness.web.GeminiWebResearchTools
 import com.adamstudio.workspace.service.LiveActionExecutionResult
+import com.adamstudio.workspace.service.LiveDeviceControlBridge
 import com.adamstudio.workspace.service.LiveDeviceControlService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -29,6 +32,7 @@ internal object LiveSubAgentEngine {
 
     const val DEFAULT_UI_MAX_STEPS = 16
     const val HARD_MAX_UI_STEPS = 32
+    const val HIGH_RES_RETRY_EDGE_PX = 1_024
     private const val MAX_PLANNER_ATTEMPTS_PER_STEP = 3
 
     private val UI_NAVIGATOR_ALLOWED_TOOLS = setOf(
@@ -85,42 +89,6 @@ internal object LiveSubAgentEngine {
         var unchangedScreenStreak = 0
         var visionFramesSent = 0
 
-        val cleanStartApp = startAppRaw.trim()
-        if (cleanStartApp.isNotEmpty()) {
-            val openRes = openAppHandler(cleanStartApp)
-            val openedOk = openRes.responseJson.optBoolean("ok", false)
-            history.put(
-                JSONObject()
-                    .put("step", 0)
-                    .put("tool", "open_app")
-                    .put("args", JSONObject().put("app_name", cleanStartApp))
-                    .put("ok", openedOk)
-                    .put("summary", openRes.summaryLabel),
-            )
-            if (!openedOk) {
-                val openErr = openRes.responseJson.optString("error")
-                    .ifBlank { "Gagal membuka $cleanStartApp sebelum menjalankan misi UI." }
-                return LiveActionExecutionResult(
-                    summaryLabel = "Gagal membuka $cleanStartApp",
-                    responseJson = JSONObject()
-                        .put("ok", false)
-                        .put("completed", false)
-                        .put("taskState", "FAILED")
-                        .put("goal", goal)
-                        .put("stepsExecuted", 0)
-                        .put("effectiveMaxSteps", effectiveMaxSteps)
-                        .put("progressExtensionsUsed", 0)
-                        .put("visionFramesSent", 0)
-                        .put("history", history)
-                        .put("error", openErr),
-                )
-            }
-            runtime.onUiMissionProgress?.invoke("UI · Membuka $cleanStartApp…")
-            runtime.settleDelayFn(580L)
-            runtime.requestImmediateFrame()
-            runtime.settleDelayFn(100L)
-        }
-
         var completed = false
         var finalSummary = ""
         var finalVerification = ""
@@ -131,35 +99,148 @@ internal object LiveSubAgentEngine {
         var consecutiveVerifierRejections = 0
         var consecutiveInvalidTools = 0
         var lastStepOk: Boolean? = null
-        var lastPlannedTool = if (cleanStartApp.isNotEmpty()) "open_app" else ""
+        var lastActionEffectDetected: Boolean? = null
+        var lastPlannedTool = ""
 
-        var step = 1
-        while (step <= effectiveMaxSteps) {
-            currentCoroutineContext().ensureActive()
-            runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · Membaca layar…")
+        LiveDeviceControlBridge.setUiMissionActive(true)
+        try {
+            val cleanStartApp = startAppRaw.trim()
+            if (cleanStartApp.isNotEmpty()) {
+                val prevPkgBeforeLaunch = runCatching { runtime.foregroundPackageProvider?.invoke().orEmpty() }.getOrDefault("")
+                LiveDeviceControlBridge.markAiGestureDispatch(1_200L)
+                val openRes = openAppHandler(cleanStartApp)
+                val openedOk = openRes.responseJson.optBoolean("ok", false)
+                val targetPkg = openRes.responseJson.optString("packageName").trim()
+                history.put(
+                    JSONObject()
+                        .put("step", 0)
+                        .put("tool", "open_app")
+                        .put("args", JSONObject().put("app_name", cleanStartApp))
+                        .put("ok", openedOk)
+                        .put("summary", openRes.summaryLabel),
+                )
+                if (!openedOk) {
+                    val openErr = openRes.responseJson.optString("error")
+                        .ifBlank { "Gagal membuka $cleanStartApp sebelum menjalankan misi UI." }
+                    return LiveActionExecutionResult(
+                        summaryLabel = "Gagal membuka $cleanStartApp",
+                        responseJson = JSONObject()
+                            .put("ok", false)
+                            .put("completed", false)
+                            .put("taskState", "FAILED")
+                            .put("goal", goal)
+                            .put("stepsExecuted", 0)
+                            .put("effectiveMaxSteps", effectiveMaxSteps)
+                            .put("progressExtensionsUsed", 0)
+                            .put("visionFramesSent", 0)
+                            .put("history", history)
+                            .put("error", openErr),
+                    )
+                }
+                runtime.onUiMissionProgress?.invoke("UI · Membuka $cleanStartApp…")
+                // Adaptive launch polling: exit as soon as target app is actually in foreground (saves ~350–450ms on fast launches).
+                var waitedLaunchMs = 0L
+                val maxLaunchWaitMs = 600L
+                val launchPollMs = 120L
+                while (waitedLaunchMs < maxLaunchWaitMs) {
+                    currentCoroutineContext().ensureActive()
+                    val nowPkg = runCatching { runtime.foregroundPackageProvider?.invoke().orEmpty() }.getOrDefault("")
+                    val reachedTarget = targetPkg.isNotBlank() && nowPkg.equals(targetPkg, ignoreCase = true)
+                    val leftOldPkg = targetPkg.isBlank() &&
+                        prevPkgBeforeLaunch.isNotBlank() &&
+                        nowPkg.isNotBlank() &&
+                        !nowPkg.equals(prevPkgBeforeLaunch, ignoreCase = true)
+                    if (reachedTarget || leftOldPkg) {
+                        break
+                    }
+                    runtime.settleDelayFn(launchPollMs)
+                    waitedLaunchMs += launchPollMs
+                }
+                runtime.requestImmediateFrame()
+                lastPlannedTool = "open_app"
+            }
 
-            val dump = try {
-                svc.dumpScreenElements(90)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                JSONObject().put("ok", false).put("error", e.message ?: "dump gagal")
-            }
-            val digest = try {
-                svc.extractScreenDigest(32)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                JSONObject().put("ok", false)
-            }
-            val fgPkg = dump.optString("package")
-                .ifBlank { runtime.foregroundPackageProvider?.invoke().orEmpty() }
+            var step = 1
+            while (step <= effectiveMaxSteps) {
+                currentCoroutineContext().ensureActive()
+                runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · Membaca layar…")
 
-            if (LivePrivacyGuard.isSensitivePackage(fgPkg)) {
-                abortedBySensitive = true
-                finalSummary = "Misi UI dihentikan otomatis karena memasuki aplikasi sensitif ($fgPkg)."
-                break
-            }
+                val knownFgPkg = runCatching { runtime.foregroundPackageProvider?.invoke().orEmpty() }.getOrDefault("")
+                if (LivePrivacyGuard.isSensitivePackage(knownFgPkg)) {
+                    abortedBySensitive = true
+                    finalSummary = "Misi UI dihentikan otomatis karena memasuki aplikasi sensitif ($knownFgPkg)."
+                    break
+                }
+
+                // Parallel pre-step capture cuts real-world per-step latency significantly when screenshot fallback is needed.
+                // Capture the frame concurrently ONLY when the foreground package is already known non-sensitive;
+                // otherwise wait for dumpScreenElements to confirm privacy BEFORE touching the screen/frame provider.
+                val useHighResRetryFrame = lastStepOk == false ||
+                    lastActionEffectDetected == false ||
+                    unchangedScreenStreak > 0
+                val fetchFrame: suspend () -> ByteArray? = {
+                    if (useHighResRetryFrame) {
+                        runtime.retryHighResFrameProvider?.invoke(HIGH_RES_RETRY_EDGE_PX)
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: runtime.latestFrameJpegProvider?.invoke()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        runtime.latestFrameJpegProvider?.invoke()?.takeIf { it.isNotEmpty() }
+                    }
+                }
+                val canCaptureFrameConcurrently = knownFgPkg.isNotBlank()
+                val (dump, digest, concurrentFrame) = coroutineScope {
+                    val dumpDeferred = async(kotlinx.coroutines.Dispatchers.IO) {
+                        try {
+                            svc.dumpScreenElements(90)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            JSONObject().put("ok", false).put("error", e.message ?: "dump gagal")
+                        }
+                    }
+                    val digestDeferred = async(kotlinx.coroutines.Dispatchers.IO) {
+                        try {
+                            svc.extractScreenDigest(32)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            JSONObject().put("ok", false)
+                        }
+                    }
+                    val frameDeferred = if (canCaptureFrameConcurrently) {
+                        async(kotlinx.coroutines.Dispatchers.IO) {
+                            try {
+                                fetchFrame()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    Triple(dumpDeferred.await(), digestDeferred.await(), frameDeferred?.await())
+                }
+                val fgPkg = dump.optString("package").ifBlank { knownFgPkg }
+
+                if (LivePrivacyGuard.isSensitivePackage(fgPkg)) {
+                    abortedBySensitive = true
+                    finalSummary = "Misi UI dihentikan otomatis karena memasuki aplikasi sensitif ($fgPkg)."
+                    break
+                }
+
+                val capturedFrame = if (canCaptureFrameConcurrently) {
+                    concurrentFrame
+                } else {
+                    try {
+                        fetchFrame()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
 
             // Stop immediately if the user manually jumped to Home/launcher or switched apps outside the agent's action.
             if (stepsExecuted > 0 &&
@@ -197,13 +278,7 @@ internal object LiveSubAgentEngine {
                 lastPkg = fgPkg
             }
 
-            val frameJpeg = try {
-                runtime.latestFrameJpegProvider?.invoke()?.takeIf { it.isNotEmpty() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
+            val frameJpeg = if (LivePrivacyGuard.isSensitivePackage(fgPkg)) null else capturedFrame
             if (frameJpeg != null) {
                 visionFramesSent += 1
             }
@@ -346,6 +421,7 @@ internal object LiveSubAgentEngine {
             lastPlannedTool = plannedTool
             runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · ${humanizeSubStep(plannedTool)}")
             val stepRes = try {
+                LiveDeviceControlBridge.markAiGestureDispatch(1_500L)
                 executeStepFn(plannedTool, plannedArgs.toString())
             } catch (e: CancellationException) {
                 throw e
@@ -354,12 +430,20 @@ internal object LiveSubAgentEngine {
                     summaryLabel = "Gagal $plannedTool",
                     responseJson = JSONObject().put("ok", false).put("error", e.message ?: "error"),
                 )
+            } finally {
+                LiveDeviceControlBridge.markAiGestureDispatch(650L)
             }
 
             stepsExecuted += 1
             consecutiveVerifierRejections = 0
             val stepOk = stepRes.responseJson.optBoolean("ok", false)
             lastStepOk = stepOk
+            lastActionEffectDetected = when {
+                stepRes.responseJson.optBoolean("needsReobserve", false) -> false
+                stepRes.responseJson.has("actionEffectDetected") ->
+                    stepRes.responseJson.optBoolean("actionEffectDetected", true)
+                else -> null
+            }
             if (!stepOk) {
                 failedActionsInPkg.add(actionSignature)
                 consecutiveFailures += 1
@@ -380,23 +464,47 @@ internal object LiveSubAgentEngine {
                     },
             )
             currentCoroutineContext().ensureActive()
-            val postDelayMs = when (plannedTool) {
-                "open_app" -> 580L
-                "global_action" -> 420L
-                "swipe_scroll", "scroll_until_found", "drag_swipe" -> 340L
-                else -> 260L
+            val openAlreadyVerified = plannedTool == "open_app" &&
+                stepRes.responseJson.optBoolean("verified", false)
+            val maxSettleMs = when {
+                openAlreadyVerified -> 120L
+                plannedTool == "open_app" -> 320L
+                plannedTool == "global_action" -> 260L
+                plannedTool == "swipe_scroll" || plannedTool == "scroll_until_found" || plannedTool == "drag_swipe" -> 220L
+                else -> 160L
             }
-            runtime.settleDelayFn(postDelayMs)
+            val pollSliceMs = 40L
             runtime.requestImmediateFrame()
-            if (runtime.latestFrameJpegProvider != null) {
-                var waitedMs = 0L
-                while (waitedMs < 320L) {
-                    runtime.settleDelayFn(80L)
-                    waitedMs += 80L
-                    val probe = runCatching { runtime.latestFrameJpegProvider.invoke() }.getOrNull()
-                    if (probe != null && probe.isNotEmpty() && probe.contentHashCode() != preActionFrameHash) {
+            var waitedMs = 0L
+            while (waitedMs < maxSettleMs) {
+                currentCoroutineContext().ensureActive()
+                val chunk = minOf(pollSliceMs, maxSettleMs - waitedMs)
+                runtime.settleDelayFn(chunk)
+                waitedMs += chunk
+                val curFg = try {
+                    runtime.foregroundPackageProvider?.invoke().orEmpty()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    ""
+                }
+                val fgChanged = fgPkg.isNotBlank() && curFg.isNotBlank() && !curFg.equals(fgPkg, ignoreCase = true)
+                if (fgChanged) {
+                    break
+                }
+                if (runtime.latestFrameJpegProvider != null) {
+                    val probe = try {
+                        runtime.latestFrameJpegProvider.invoke()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (probe != null && probe.isNotEmpty() && preActionFrameHash != 0 && probe.contentHashCode() != preActionFrameHash) {
                         break
                     }
+                } else if (waitedMs >= 80L) {
+                    break
                 }
             }
 
@@ -412,6 +520,9 @@ internal object LiveSubAgentEngine {
                 progressExtensionsUsed += 1
             }
             step += 1
+            }
+        } finally {
+            LiveDeviceControlBridge.setUiMissionActive(false)
         }
 
         currentCoroutineContext().ensureActive()
@@ -517,16 +628,34 @@ internal object LiveSubAgentEngine {
         return null
     }
 
+    private val WANTS_ON_REGEX = Regex("""\b(nyalakan|aktifkan|hidupkan|enable|turn\s+on)\b""")
+    private val WANTS_OFF_REGEX = Regex("""\b(matikan|nonaktifkan|disable|turn\s+off)\b""")
+    private val SWITCH_GOAL_STOPWORDS = setOf(
+        "nyalakan", "aktifkan", "hidupkan", "matikan", "nonaktifkan",
+        "enable", "disable", "turn", "switch", "toggle",
+        "setting", "settings", "pengaturan", "setelan",
+        "buka", "cek", "lihat", "periksa", "tolong", "coba",
+        "halaman", "menu", "bagian", "lalu", "kemudian", "terus",
+        "status", "kondisi", "apakah", "sudah", "belum", "agar", "supaya",
+        "dalam", "dari", "pada", "untuk", "dengan", "yang", "atau",
+    )
+
+    private fun normalizeSwitchComparableText(raw: String): String {
+        return raw.lowercase()
+            .replace("wi-fi", "wifi")
+            .replace("e-sim", "esim")
+    }
+
     private fun detectSwitchStateContradiction(goal: String, screenDump: JSONObject): String? {
-        val lowerGoal = goal.lowercase()
-        val wantsOn = listOf("nyalakan", "aktifkan", "hidupkan", "enable", "turn on", "buka ").any { lowerGoal.contains(it) }
-        val wantsOff = listOf("matikan", "nonaktifkan", "disable", "turn off").any { lowerGoal.contains(it) }
+        val lowerGoal = normalizeSwitchComparableText(goal)
+        val wantsOn = WANTS_ON_REGEX.containsMatchIn(lowerGoal)
+        val wantsOff = WANTS_OFF_REGEX.containsMatchIn(lowerGoal)
         if (wantsOn == wantsOff) return null
 
         val elements = screenDump.optJSONArray("elements") ?: return null
         val goalTokens = lowerGoal
             .split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 4 && it !in setOf("nyalakan", "aktifkan", "hidupkan", "matikan", "nonaktifkan", "enable", "disable", "turn", "switch", "toggle", "setting", "settings", "pengaturan") }
+            .filter { it.length >= 4 && it !in SWITCH_GOAL_STOPWORDS }
             .toSet()
         if (goalTokens.isEmpty()) return null
 
@@ -536,7 +665,7 @@ internal object LiveSubAgentEngine {
                 el.optString("class").contains("Switch", ignoreCase = true) ||
                 el.optString("class").contains("CheckBox", ignoreCase = true)
             if (!isToggle || !el.has("checked")) continue
-            val combinedLabel = "${el.optString("text")} ${el.optString("desc")}".lowercase()
+            val combinedLabel = normalizeSwitchComparableText("${el.optString("text")} ${el.optString("desc")}")
             if (goalTokens.any { combinedLabel.contains(it) }) {
                 val isChecked = el.optBoolean("checked", false)
                 if (wantsOn && !isChecked) {
@@ -612,7 +741,7 @@ internal object LiveSubAgentEngine {
         parseWarning: String = "",
     ): Result<String> {
         val compactScreen = if (screenDump.optBoolean("ok", false)) {
-            LiveHarnessOrchestrator.compactSnapshotSafe(screenDump, 10_000).toString()
+            LiveHarnessOrchestrator.compactSnapshotSafe(screenDump, 8_000).toString()
         } else {
             screenDump.toString().take(1_200)
         }
@@ -704,12 +833,12 @@ internal object LiveSubAgentEngine {
             prompt = prompt,
             preferredModel = plannerModel,
             rawApiKeys = settings.apiKey,
-            maxTokens = 1_024,
+            maxTokens = 384,
             geminiBaseUrl = settings.geminiBaseUrl,
             inlineImageJpeg = frameJpeg,
             inlineImageMimeType = "image/jpeg",
             thinkingLevel = plannerThinking,
-            callTimeoutMs = 22_000L,
+            callTimeoutMs = 15_000L,
             maxKeyAttempts = 2,
         )
     }

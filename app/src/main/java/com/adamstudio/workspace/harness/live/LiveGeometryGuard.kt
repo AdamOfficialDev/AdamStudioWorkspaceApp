@@ -34,7 +34,34 @@ object LiveGeometryGuard {
         val xNorm: Int,
         val yNorm: Int,
         val coordSpace: CoordSpace,
+        val frameOrientationMismatch: Boolean = false,
     )
+
+    data class ClickableCandidate(
+        val rect: Rect,
+        val label: String = "",
+    )
+
+    data class SnapResult(
+        val px: Int,
+        val py: Int,
+        val snapped: Boolean,
+        val dx: Int,
+        val dy: Int,
+        val label: String = "",
+        val targetRect: Rect? = null,
+    )
+
+    fun isFrameOrientationMismatched(
+        frameW: Int,
+        frameH: Int,
+        screenW: Int,
+        screenH: Int,
+    ): Boolean {
+        if (frameW <= 0 || frameH <= 0 || screenW <= 0 || screenH <= 0) return false
+        if (frameW == frameH || screenW == screenH) return false
+        return (frameW > frameH) != (screenW > screenH)
+    }
 
     fun parseCoordSpace(raw: String?): CoordSpace? {
         return when (raw?.trim()?.lowercase()) {
@@ -105,6 +132,7 @@ object LiveGeometryGuard {
             CoordSpace.NORMALIZED
         }
 
+        var orientationMismatch = false
         val (resolvedPx, resolvedPy, actualSpace) = when (effectiveSpace) {
             CoordSpace.PIXEL -> Triple(
                 x.roundToInt().coerceIn(0, w - 1),
@@ -113,6 +141,7 @@ object LiveGeometryGuard {
             )
             CoordSpace.FRAME_PIXEL -> {
                 if (frameW > 0 && frameH > 0) {
+                    orientationMismatch = isFrameOrientationMismatched(frameW, frameH, w, h)
                     val scaledX = ((x / frameW.toDouble()) * w.toDouble()).roundToInt().coerceIn(0, w - 1)
                     val scaledY = ((y / frameH.toDouble()) * h.toDouble()).roundToInt().coerceIn(0, h - 1)
                     Triple(scaledX, scaledY, CoordSpace.FRAME_PIXEL)
@@ -130,7 +159,107 @@ object LiveGeometryGuard {
             }
         }
         val (nx, ny) = pixelToNormalizedRounded(resolvedPx, resolvedPy, w, h)
-        return ResolvedPixelPoint(resolvedPx, resolvedPy, nx, ny, actualSpace)
+        return ResolvedPixelPoint(
+            px = resolvedPx,
+            py = resolvedPy,
+            xNorm = nx,
+            yNorm = ny,
+            coordSpace = actualSpace,
+            frameOrientationMismatch = orientationMismatch,
+        )
+    }
+
+    /**
+     * Safe snap-to-element for visual taps (`NORMALIZED`, `FRAME_PIXEL`, raw `PIXEL`):
+     * - If `(px, py)` is already inside a compact clickable element, keep exact coords (do not yank).
+     * - If `(px, py)` lands just outside (<= [maxSnapRadiusPx]) a SINGLE unambiguous compact
+     *   clickable element (excluding full-screen containers and ambiguous ties), snap to its center.
+     */
+    fun snapPointToNearbyClickable(
+        px: Int,
+        py: Int,
+        candidates: List<ClickableCandidate>,
+        screenW: Int,
+        screenH: Int,
+        maxSnapRadiusPx: Int = 32,
+    ): SnapResult {
+        val w = screenW.coerceAtLeast(1)
+        val h = screenH.coerceAtLeast(1)
+        val safePx = px.coerceIn(0, w - 1)
+        val safePy = py.coerceIn(0, h - 1)
+        val totalArea = w.toLong() * h.toLong()
+        val maxCompactArea = (totalArea * 40L) / 100L
+        val maxRadius = maxSnapRadiusPx.coerceAtLeast(0).toDouble()
+
+        val compact = candidates.filter { cand ->
+            val r = cand.rect
+            val area = r.width().toLong() * r.height().toLong()
+            r.width() > 0 && r.height() > 0 &&
+                !isFullScreenContainer(r, w, h) &&
+                area <= maxCompactArea
+        }
+        if (compact.isEmpty()) {
+            return SnapResult(safePx, safePy, snapped = false, dx = 0, dy = 0)
+        }
+
+        // Already inside a compact clickable element: preserve exact pixel coordinates, only attach hit label.
+        val containing = compact
+            .filter { it.rect.contains(safePx, safePy) }
+            .minByOrNull { it.rect.width().toLong() * it.rect.height().toLong() }
+        if (containing != null) {
+            return SnapResult(
+                px = safePx,
+                py = safePy,
+                snapped = false,
+                dx = 0,
+                dy = 0,
+                label = containing.label,
+                targetRect = Rect(containing.rect),
+            )
+        }
+
+        if (maxRadius <= 0.0) {
+            return SnapResult(safePx, safePy, snapped = false, dx = 0, dy = 0)
+        }
+
+        val scored = compact.mapNotNull { cand ->
+            val r = cand.rect
+            val distX = when {
+                safePx < r.left -> r.left - safePx
+                safePx > r.right -> safePx - r.right
+                else -> 0
+            }
+            val distY = when {
+                safePy < r.top -> r.top - safePy
+                safePy > r.bottom -> safePy - r.bottom
+                else -> 0
+            }
+            val edgeDist = kotlin.math.hypot(distX.toDouble(), distY.toDouble())
+            if (edgeDist > maxRadius) null else cand to edgeDist
+        }.sortedBy { it.second }
+
+        if (scored.isEmpty()) {
+            return SnapResult(safePx, safePy, snapped = false, dx = 0, dy = 0)
+        }
+        val (best, bestDist) = scored[0]
+        // Ambiguous tie guard: never guess when two distinct compact buttons are nearly equidistant.
+        if (scored.size >= 2) {
+            val secondDist = scored[1].second
+            if (secondDist - bestDist <= 4.0) {
+                return SnapResult(safePx, safePy, snapped = false, dx = 0, dy = 0)
+            }
+        }
+        val targetX = best.rect.centerX().coerceIn(0, w - 1)
+        val targetY = best.rect.centerY().coerceIn(0, h - 1)
+        return SnapResult(
+            px = targetX,
+            py = targetY,
+            snapped = true,
+            dx = targetX - safePx,
+            dy = targetY - safePy,
+            label = best.label,
+            targetRect = Rect(best.rect),
+        )
     }
 
     /**

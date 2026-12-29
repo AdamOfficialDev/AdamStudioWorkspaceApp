@@ -56,10 +56,17 @@ internal class LiveHarnessOrchestrator(
         val shouldTrackUiEffect = !skipPostObserve &&
             descriptor.kind == LiveToolKind.UI_MUTATION &&
             canonical != "delegate_ui_mission"
-        val preSvc = if (shouldTrackUiEffect) runtime.accessibilityProvider() else null
-        val preUiSignature = preSvc?.let { captureLightUiSignature(it) }
+        val shouldTrackForegroundSwitch = !skipPostObserve &&
+            (shouldTrackUiEffect || descriptor.kind == LiveToolKind.APP_SWITCH)
+        val preSvc = if (shouldTrackForegroundSwitch) runtime.accessibilityProvider() else null
+        val preUiSignature = if (shouldTrackUiEffect) preSvc?.let { captureLightUiSignature(it) } else null
         val preForegroundPkg = preUiSignature?.first?.takeIf { it.isNotBlank() }
-            ?: if (shouldTrackUiEffect) runtime.foregroundPackageProvider?.invoke().orEmpty() else ""
+            ?: if (shouldTrackForegroundSwitch) {
+                runCatching { preSvc?.getCurrentForegroundPackage() }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: runtime.foregroundPackageProvider?.invoke().orEmpty()
+            } else {
+                ""
+            }
 
         var retried = false
         var recoveryNote: String? = null
@@ -359,6 +366,39 @@ internal class LiveHarnessOrchestrator(
             "extract_screen_digest" -> withAccessibility("Meringkas teks layar…") { svc ->
                 svc.extractScreenDigest(args.optInt("max_items", 50).coerceIn(10, 120))
             }
+            "highlight_screen_area" -> {
+                val style = args.optString("style", "circle")
+                val px = if (args.has("px") && !args.isNull("px")) args.optDouble("px", Double.NaN).takeIf { !it.isNaN() } else null
+                val py = if (args.has("py") && !args.isNull("py")) args.optDouble("py", Double.NaN).takeIf { !it.isNaN() } else null
+                val x = if (args.has("x") && !args.isNull("x")) args.optDouble("x", Double.NaN).takeIf { !it.isNaN() } else null
+                val y = if (args.has("y") && !args.isNull("y")) args.optDouble("y", Double.NaN).takeIf { !it.isNaN() } else null
+                val wPx = if (args.has("width_px") && !args.isNull("width_px")) args.optDouble("width_px", Double.NaN).takeIf { !it.isNaN() } else null
+                val hPx = if (args.has("height_px") && !args.isNull("height_px")) args.optDouble("height_px", Double.NaN).takeIf { !it.isNaN() } else null
+                val endPx = if (args.has("end_px") && !args.isNull("end_px")) args.optDouble("end_px", Double.NaN).takeIf { !it.isNaN() } else null
+                val endPy = if (args.has("end_py") && !args.isNull("end_py")) args.optDouble("end_py", Double.NaN).takeIf { !it.isNaN() } else null
+                val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
+                val label = args.optString("label")
+                val color = args.optString("color", "sky")
+                val durationMs = args.optLong("duration_ms", 3_200L)
+                val summary = if (style.equals("clear", ignoreCase = true)) "Hapus anotasi layar" else "Sorot layar"
+                withAccessibility(summary) { svc ->
+                    svc.showScreenAnnotation(
+                        style = style,
+                        px = px,
+                        py = py,
+                        xNorm = x,
+                        yNorm = y,
+                        widthPx = wPx,
+                        heightPx = hPx,
+                        endPx = endPx,
+                        endPy = endPy,
+                        coordSpace = coordSpace,
+                        label = label,
+                        colorKey = color,
+                        durationMs = durationMs,
+                    )
+                }
+            }
             "search_in_app" -> handleSearchInApp(
                 appNameRaw = args.optString("app_name"),
                 queryRaw = args.optString("query"),
@@ -445,12 +485,52 @@ internal class LiveHarnessOrchestrator(
 
         val settleMs = descriptor.settleDelayMs
         if (!skipPostObserve && settleMs > 0L && result.responseJson.optBoolean("ok", false)) {
-            runtime.settleDelayFn(settleMs)
-            runtime.requestImmediateFrame()
-            val snapshot = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
-                ?: runtime.accessibilityProvider()?.let { svc ->
-                    runCatching { svc.dumpScreenElements(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS) }.getOrNull()
+            val alreadyVerifiedSwitch = descriptor.kind == LiveToolKind.APP_SWITCH &&
+                result.responseJson.optBoolean("verified", false)
+            val svcForSettle = runtime.accessibilityProvider()
+            var snapshot: JSONObject? = null
+            if (alreadyVerifiedSwitch) {
+                runtime.requestImmediateFrame()
+                snapshot = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
+                    ?: svcForSettle?.let { svc ->
+                        runCatching { svc.dumpScreenElements(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS) }.getOrNull()
+                    }
+            } else if (svcForSettle == null) {
+                runtime.settleDelayFn(settleMs)
+                runtime.requestImmediateFrame()
+                snapshot = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
+            } else {
+                var waitedMs = 0L
+                val pollStepMs = 50L
+                while (waitedMs < settleMs) {
+                    val chunk = minOf(pollStepMs, settleMs - waitedMs)
+                    runtime.settleDelayFn(chunk)
+                    waitedMs += chunk
+                    val curPkg = runCatching { svcForSettle.getCurrentForegroundPackage() }.getOrDefault("")
+                    val pkgChanged = preForegroundPkg.isNotBlank() &&
+                        curPkg.isNotBlank() &&
+                        !preForegroundPkg.equals(curPkg, ignoreCase = true)
+                    if (pkgChanged) {
+                        break
+                    }
+                    if (descriptor.kind != LiveToolKind.APP_SWITCH && shouldTrackUiEffect && preUiSignature != null && preUiSignature.third > 0) {
+                        val candidate = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
+                            ?: runCatching { svcForSettle.dumpScreenElements(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS) }.getOrNull()
+                        if (candidate != null && candidate.optBoolean("ok", false)) {
+                            snapshot = candidate
+                            val sig = computeSignatureFromSnapshot(compactSnapshot(candidate))
+                            if (preUiSignature.second != sig.first || preUiSignature.third != sig.second) {
+                                break
+                            }
+                        }
+                    }
                 }
+                runtime.requestImmediateFrame()
+                if (snapshot == null) {
+                    snapshot = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
+                        ?: runCatching { svcForSettle.dumpScreenElements(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS) }.getOrNull()
+                }
+            }
             if (snapshot != null && snapshot.optBoolean("ok", false)) {
                 val compacted = compactSnapshot(snapshot)
                 result.responseJson.put("screenAfter", compacted)
@@ -459,18 +539,33 @@ internal class LiveHarnessOrchestrator(
                     val postPkg = compacted.optString("package").ifBlank {
                         runtime.foregroundPackageProvider?.invoke().orEmpty()
                     }
+                    val preOri = result.responseJson.optString("orientation")
+                    val postOri = compacted.optString("orientation")
+                    val orientationChanged = preOri.isNotBlank() &&
+                        postOri.isNotBlank() &&
+                        !preOri.equals(postOri, ignoreCase = true)
                     val fgChanged = preForegroundPkg.isNotBlank() &&
                         postPkg.isNotBlank() &&
                         !preForegroundPkg.equals(postPkg, ignoreCase = true)
-                    val uiChanged = fgChanged || preUiSignature.second != postSig.first || preUiSignature.third != postSig.second
+                    val uiChanged = fgChanged || orientationChanged || preUiSignature.second != postSig.first || preUiSignature.third != postSig.second
                     if (!result.responseJson.has("foregroundChanged")) {
                         result.responseJson.put("foregroundChanged", fgChanged)
                     }
                     if (!result.responseJson.has("actionEffectDetected")) {
                         result.responseJson.put("actionEffectDetected", uiChanged)
                     }
+                    if (orientationChanged && !result.responseJson.has("orientationChanged")) {
+                        result.responseJson.put("orientationChanged", true)
+                    }
+                    val effectMissing = !result.responseJson.optBoolean("actionEffectDetected", true)
+                    if ((effectMissing || orientationChanged) && !result.responseJson.has("needsReobserve")) {
+                        result.responseJson.put("needsReobserve", true)
+                    }
                 }
             }
+        }
+        if (result.responseJson.optBoolean("orientationMismatch", false) && !result.responseJson.has("needsReobserve")) {
+            result.responseJson.put("needsReobserve", true)
         }
 
         return LiveHarnessStepOutcome(
@@ -830,28 +925,50 @@ internal class LiveHarnessOrchestrator(
             )
         }
         val appName = appNameRaw.trim()
+        val svc = runtime.accessibilityProvider()
         if (appName.isNotEmpty()) {
             val openRes = openAppHandler(appName)
             if (!openRes.responseJson.optBoolean("ok", false)) {
                 return openRes
             }
-            runtime.settleDelayFn(720L)
-        }
-
-        val svc = runtime.accessibilityProvider() ?: return accessibilityMissingResult()
-        runCatching { svc.dumpScreenElements(65) }
-        var targetEditIndex = findSearchInputNodeIndex(svc)
-        if (targetEditIndex == null) {
-            val tapSearch = runCatching { svc.tapElementByText("search") }.getOrNull()
-            if (tapSearch?.optBoolean("ok", false) == true) {
-                runtime.settleDelayFn(380L)
-                runCatching { svc.dumpScreenElements(65) }
-                targetEditIndex = findSearchInputNodeIndex(svc)
+            val alreadyVerified = openRes.responseJson.optBoolean("verified", false)
+            if (svc == null) {
+                if (!alreadyVerified) runtime.settleDelayFn(450L)
+            } else {
+                val maxLaunchWait = if (alreadyVerified) 240L else 480L
+                var waitedMs = 0L
+                while (waitedMs < maxLaunchWait) {
+                    runCatching { svc.dumpScreenElements(65) }
+                    if (findSearchInputNodeIndex(svc) != null) break
+                    val chunk = minOf(60L, maxLaunchWait - waitedMs)
+                    runtime.settleDelayFn(chunk)
+                    waitedMs += chunk
+                }
             }
         }
 
+        val activeSvc = svc ?: return accessibilityMissingResult()
+        if (appName.isEmpty()) {
+            runCatching { activeSvc.dumpScreenElements(65) }
+        }
+        var targetEditIndex = findSearchInputNodeIndex(activeSvc)
+        if (targetEditIndex == null) {
+            val tapSearch = runCatching { activeSvc.tapElementByText("search") }.getOrNull()
+            if (tapSearch?.optBoolean("ok", false) == true) {
+                var waitedMs = 0L
+                while (waitedMs < 240L) {
+                    runtime.settleDelayFn(60L)
+                    waitedMs += 60L
+                    runCatching { activeSvc.dumpScreenElements(65) }
+                    targetEditIndex = findSearchInputNodeIndex(activeSvc)
+                    if (targetEditIndex != null) break
+                }
+            }
+        }
+
+        val preSubmitSig = captureLightUiSignature(activeSvc)
         val typeRes = runCatching {
-            svc.typeTextIntoField(
+            activeSvc.typeTextIntoField(
                 text = query,
                 clearExisting = true,
                 pressEnter = submit,
@@ -867,9 +984,20 @@ internal class LiveHarnessOrchestrator(
             )
         }
         if (submit) {
-            runtime.settleDelayFn(450L)
+            var waitedMs = 0L
+            while (waitedMs < 300L) {
+                runtime.settleDelayFn(60L)
+                waitedMs += 60L
+                val afterDump = runCatching { activeSvc.dumpScreenElements(65) }.getOrNull()
+                if (afterDump != null && afterDump.optBoolean("ok", false)) {
+                    val postSig = computeSignatureFromSnapshot(compactSnapshot(afterDump))
+                    if (preSubmitSig.third == 0 || preSubmitSig.second != postSig.first || preSubmitSig.third != postSig.second) {
+                        break
+                    }
+                }
+            }
         }
-        val digest = runCatching { svc.extractScreenDigest(25) }.getOrNull()
+        val digest = runCatching { activeSvc.extractScreenDigest(25) }.getOrNull()
         val combined = JSONObject(typeRes.toString())
             .put("query", query)
             .apply {

@@ -39,9 +39,12 @@ import com.adamstudio.workspace.harness.live.LiveHarnessRuntime
 import com.adamstudio.workspace.harness.live.LiveInteractionModePolicy
 import com.adamstudio.workspace.harness.live.LivePromptCatalog
 import com.adamstudio.workspace.harness.live.LiveSubAgentEngine
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityWindowInfo
 import com.adamstudio.workspace.service.LiveActionExecutionResult
 import com.adamstudio.workspace.service.LiveBalGuard
 import com.adamstudio.workspace.service.LiveCursorMotionMath
+import com.adamstudio.workspace.service.LiveCursorOverlayController
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
 import com.adamstudio.workspace.service.LiveDeviceControlBridge
 import com.adamstudio.workspace.service.LiveDeviceControlService
@@ -693,6 +696,212 @@ class LiveTruthfulVerificationAndCursorE2eTest {
         composeTestRule.waitForIdle()
         assertFalse(uiState.cursorEnabled)
         composeTestRule.onNodeWithTag("live_cursor_overlay_switch").assertIsOff()
+    }
+
+    @Test
+    fun `LiveDeviceControlService onServiceConnected binds cursor to real service context with safe LayoutParams`() {
+        val serviceController = Robolectric.buildService(LiveDeviceControlService::class.java).create()
+        val service = serviceController.get()
+        val method = LiveDeviceControlService::class.java.getDeclaredMethod("onServiceConnected").apply {
+            isAccessible = true
+        }
+        method.invoke(service)
+
+        val cursor = requireNotNull(service.cursorOverlayController)
+        assertTrue(
+            "Cursor controller MUST bind to AccessibilityService context, not applicationContext",
+            cursor.isUsingAccessibilityServiceContext(),
+        )
+
+        var capturedParams: WindowManager.LayoutParams? = null
+        cursor.addViewOverrideForTest = { _, _, params ->
+            capturedParams = params
+        }
+
+        LiveDeviceControlBridge.updateCursorOverlayState(enabled = true, sessionActive = true)
+        assertTrue(cursor.isOverlayAttached())
+        assertEquals(LiveCursorOverlayController.MODE_ACCESSIBILITY, cursor.overlayMode())
+        assertTrue(LiveDeviceControlBridge.cursorOverlayAttached.value)
+        assertEquals(LiveCursorOverlayController.MODE_ACCESSIBILITY, LiveDeviceControlBridge.cursorOverlayMode.value)
+        assertNull(LiveDeviceControlBridge.cursorOverlayError.value)
+
+        val params = requireNotNull(capturedParams)
+        assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, params.type)
+        assertTrue((params.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) != 0)
+        assertEquals(0, params.fitInsetsTypes)
+        assertEquals(0, params.x)
+        assertEquals(0, params.y)
+        assertEquals(1.0f, params.alpha, 0.001f)
+        assertEquals("AdamStudioAiCursor", params.title.toString())
+        assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, params.layoutInDisplayCutoutMode)
+
+        // Idle dim alpha must remain clearly visible (SkyDive style, never vanishing to 0.28f)
+        assertTrue(LiveCursorOverlayController.IDLE_DIM_ALPHA >= 0.75f)
+
+        // Own-package TYPE_SYSTEM overlay (fallback cursor) must always be skipped even when totalWindows == 1
+        assertTrue(
+            LiveDeviceControlService.shouldSkipOverlayWindow(
+                windowPackage = "com.adamstudio.workspace",
+                ownPackage = "com.adamstudio.workspace",
+                windowType = AccessibilityWindowInfo.TYPE_SYSTEM,
+                isFocused = false,
+                isActive = false,
+                totalWindows = 1,
+            ),
+        )
+        assertFalse(
+            LiveDeviceControlService.shouldSkipOverlayWindow(
+                windowPackage = "com.adamstudio.workspace",
+                ownPackage = "com.adamstudio.workspace",
+                windowType = AccessibilityWindowInfo.TYPE_APPLICATION,
+                isFocused = true,
+                isActive = true,
+                totalWindows = 1,
+            ),
+        )
+
+        cursor.destroy()
+        assertFalse(cursor.isOverlayAttached())
+        assertFalse(LiveDeviceControlBridge.cursorOverlayAttached.value)
+    }
+
+    @Test
+    fun `LiveCursorOverlayController falls back to TYPE_APPLICATION_OVERLAY on BadTokenException and reports honest errors`() {
+        val service = Robolectric.buildService(LiveDeviceControlService::class.java).create().get()
+        val method = LiveDeviceControlService::class.java.getDeclaredMethod("onServiceConnected").apply {
+            isAccessible = true
+        }
+        method.invoke(service)
+        val cursor = requireNotNull(service.cursorOverlayController)
+
+        // 1. Primary fails with BadTokenException, overlay permission GRANTED -> falls back safely (alpha <= 0.8f)
+        LiveBalGuard.canDrawOverlaysOverride = { true }
+        val attemptTypes = mutableListOf<Int>()
+        var fallbackParams: WindowManager.LayoutParams? = null
+        cursor.addViewOverrideForTest = { _, _, params ->
+            attemptTypes.add(params.type)
+            if (params.type == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+                throw WindowManager.BadTokenException("Unable to add window -- token null is not valid")
+            }
+            fallbackParams = params
+        }
+
+        LiveDeviceControlBridge.updateCursorOverlayState(enabled = true, sessionActive = true)
+        assertEquals(
+            listOf(
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            ),
+            attemptTypes,
+        )
+        assertTrue(cursor.isOverlayAttached())
+        assertEquals(LiveCursorOverlayController.MODE_APP_OVERLAY_FALLBACK, cursor.overlayMode())
+        assertNull(cursor.lastAttachError())
+        val fbParams = requireNotNull(fallbackParams)
+        assertTrue("Fallback overlay alpha must stay <= 0.8f for Android 12+ touch passthrough", fbParams.alpha <= 0.8f)
+        assertTrue((fbParams.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) != 0)
+        assertEquals(0, fbParams.fitInsetsTypes)
+
+        // Detach before next scenario
+        LiveDeviceControlBridge.updateCursorOverlayState(enabled = true, sessionActive = false)
+        assertFalse(cursor.isOverlayAttached())
+
+        // 2. Primary fails with BadTokenException, overlay permission DENIED -> honest error reported
+        LiveBalGuard.canDrawOverlaysOverride = { false }
+        cursor.addViewOverrideForTest = { _, _, params ->
+            throw WindowManager.BadTokenException("Token denied by OEM")
+        }
+        LiveDeviceControlBridge.updateCursorOverlayState(enabled = true, sessionActive = true)
+        assertFalse(cursor.isOverlayAttached())
+        assertEquals(LiveCursorOverlayController.MODE_NONE, cursor.overlayMode())
+        val deniedErr = requireNotNull(cursor.lastAttachError())
+        assertTrue(deniedErr.contains("BadTokenException", ignoreCase = true))
+        assertEquals(deniedErr, LiveDeviceControlBridge.cursorOverlayError.value)
+
+        // 3. Both primary and fallback throw -> combined honest error reported
+        LiveBalGuard.canDrawOverlaysOverride = { true }
+        cursor.addViewOverrideForTest = { _, _, params ->
+            if (params.type == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+                throw WindowManager.BadTokenException("a11y refused")
+            }
+            throw IllegalStateException("overlay window denied")
+        }
+        LiveDeviceControlBridge.updateCursorOverlayState(enabled = true, sessionActive = true)
+        assertFalse(cursor.isOverlayAttached())
+        val combinedErr = requireNotNull(LiveDeviceControlBridge.cursorOverlayError.value)
+        assertTrue(combinedErr.contains("BadTokenException"))
+        assertTrue(combinedErr.contains("IllegalStateException"))
+
+        // 4. Disabling cursor clears stale error state cleanly
+        LiveDeviceControlBridge.updateCursorOverlayState(enabled = false, sessionActive = true)
+        assertNull(cursor.lastAttachError())
+        assertNull(LiveDeviceControlBridge.cursorOverlayError.value)
+    }
+
+    @Test
+    fun `LiveSessionSheet renders honest cursor status for attached, fallback, error, and accessibility-off states`() {
+        var uiState by mutableStateOf(
+            LiveSessionUiState(
+                activeModelId = "gemini-live-1",
+                deviceControlEnabled = true,
+                cursorEnabled = true,
+                isAccessibilityActive = false,
+            ),
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme(skin = ThemeSkin.OBSIDIAN) {
+                LiveSessionSheet(
+                    state = uiState,
+                    hasApiKey = true,
+                    onMinimize = {},
+                    onStartLive = {},
+                    onStopLive = {},
+                    onRequestScreenShare = {},
+                    onStopScreenShare = {},
+                    onToggleMute = {},
+                    onSendText = { false },
+                    onSelectModel = {},
+                    onSelectVoice = {},
+                    onClearTranscripts = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("live_config_toggle_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("live_settings_list")
+            .performScrollToNode(hasTestTag("live_cursor_overlay_status"))
+
+        // 1. Accessibility OFF
+        composeTestRule.onNodeWithText("Belum tampil", substring = true).assertIsDisplayed()
+
+        // 2. Primary attached
+        uiState = uiState.copy(
+            isAccessibilityActive = true,
+            isCursorOverlayAttached = true,
+            cursorOverlayMode = LiveCursorOverlayController.MODE_ACCESSIBILITY,
+            cursorOverlayError = null,
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Overlay Aksesibilitas", substring = true).assertIsDisplayed()
+
+        // 3. Fallback attached
+        uiState = uiState.copy(
+            cursorOverlayMode = LiveCursorOverlayController.MODE_APP_OVERLAY_FALLBACK,
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Overlay Aplikasi cadangan", substring = true).assertIsDisplayed()
+
+        // 4. Honest OS error
+        uiState = uiState.copy(
+            isCursorOverlayAttached = false,
+            cursorOverlayMode = LiveCursorOverlayController.MODE_NONE,
+            cursorOverlayError = "BadTokenException: Token denied",
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("BadTokenException", substring = true).assertIsDisplayed()
     }
 
     private fun awaitTrue(timeoutMs: Long = 2_500L, predicate: () -> Boolean) {

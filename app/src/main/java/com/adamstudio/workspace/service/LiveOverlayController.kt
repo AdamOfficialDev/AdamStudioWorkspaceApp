@@ -69,6 +69,7 @@ open class LiveOverlayController(
     private var pillEqualizer: OverlayEqualizerView? = null
     private var pillLabel: TextView? = null
     private var pillMicDot: View? = null
+    private var pillCancelButton: LinearLayout? = null
 
     private var expandedDot: View? = null
     private var expandedTitle: TextView? = null
@@ -100,6 +101,8 @@ open class LiveOverlayController(
     private var isExpanded = false
     private var isShowing = false
     private var isDimmed = false
+    @Volatile
+    private var lastAttachError: String? = null
 
     private val idleDimRunnable = Runnable {
         val snap = lastSnapshot ?: return@Runnable
@@ -115,12 +118,15 @@ open class LiveOverlayController(
     var onApproveAction: (() -> Unit)? = null
     var onDenyAction: (() -> Unit)? = null
     var onCancelAction: (() -> Unit)? = null
+    var onOverlayStatusChanged: ((visible: Boolean, error: String?) -> Unit)? = null
 
     open fun canDrawOverlays(): Boolean = runCatching {
         Settings.canDrawOverlays(appContext)
     }.getOrDefault(false)
 
     open fun isVisible(): Boolean = isShowing
+
+    fun lastAttachError(): String? = lastAttachError
 
     open fun showOrUpdate(state: LiveSessionUiState) {
         val snapshot = LiveOverlayFormatter.buildSnapshot(state)
@@ -145,6 +151,11 @@ open class LiveOverlayController(
     internal fun activeSnapshotForTest(): LiveOverlaySnapshot? = lastSnapshot
     internal fun isExpandedForTest(): Boolean = isExpanded
     internal fun expandedCardWidthForTest(): Int = expandedCard?.layoutParams?.width ?: 0
+    internal fun cancelActionContainerForTest(): View? = cancelActionContainer
+    internal fun pillCancelButtonForTest(): View? = pillCancelButton
+    internal fun attachOverlayForTest() = attachOverlayInternal()
+    internal fun removeOverlayForTest() = removeOverlayInternal()
+    internal fun bindSnapshotForTest(snapshot: LiveOverlaySnapshot) = bindSnapshotInternal(snapshot)
 
     private fun attachOverlayInternal() {
         val wm = windowManager ?: return
@@ -209,6 +220,35 @@ open class LiveOverlayController(
         }
         pillMicDot = pMicDot
 
+        val pStopBtn = LinearLayout(appContext).apply {
+            gravity = Gravity.CENTER
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                marginStart = dp(2)
+                marginEnd = -dp(11)
+            }
+            contentDescription = "Hentikan aksi AI sekarang"
+            visibility = View.GONE
+            addView(LinearLayout(appContext).apply {
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(COLOR_DESTRUCTIVE_SOFT)
+                    setStroke(dp(1), COLOR_DESTRUCTIVE)
+                }
+                addView(OverlayIconView(appContext, OverlayIconKind.CLOSE, COLOR_DESTRUCTIVE).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(12), dp(12))
+                })
+            })
+            setOnClickListener {
+                resetIdleDimTimer()
+                onCancelAction?.invoke()
+            }
+        }
+        pillCancelButton = pStopBtn
+
         val pill = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -221,6 +261,7 @@ open class LiveOverlayController(
             addView(pEq)
             addView(pLabel)
             addView(pMicDot)
+            addView(pStopBtn)
         }
         collapsedPill = pill
         attachDragAndTapListener(pill, toggleExpandOnTap = true)
@@ -542,12 +583,20 @@ open class LiveOverlayController(
         container.addView(pill)
         container.addView(card)
 
-        val added = runCatching {
+        val added = try {
             wm.addView(container, params)
             true
-        }.getOrDefault(false)
+        } catch (err: Throwable) {
+            val detail = "${err.javaClass.simpleName}: ${err.message ?: "gagal menampilkan overlay Live"}"
+            android.util.Log.e("LiveOverlayController", "Failed to attach Live overlay: $detail", err)
+            lastAttachError = detail
+            isShowing = false
+            onOverlayStatusChanged?.invoke(false, detail)
+            false
+        }
 
         if (added) {
+            lastAttachError = null
             rootContainer = container
             isShowing = true
             isExpanded = false
@@ -560,6 +609,7 @@ open class LiveOverlayController(
             }
             startPulseAnimation(dot)
             resetIdleDimTimer()
+            onOverlayStatusChanged?.invoke(true, null)
         }
     }
 
@@ -695,11 +745,9 @@ open class LiveOverlayController(
         if (prev?.isExecutingAction != snapshot.isExecutingAction ||
             prev?.hasPendingApproval != snapshot.hasPendingApproval
         ) {
-            cancelActionContainer?.visibility = if (snapshot.isExecutingAction && !snapshot.hasPendingApproval) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+            val showCancel = snapshot.isExecutingAction && !snapshot.hasPendingApproval
+            cancelActionContainer?.visibility = if (showCancel) View.VISIBLE else View.GONE
+            pillCancelButton?.visibility = if (showCancel) View.VISIBLE else View.GONE
         }
 
         // Wake up brightness on speech, action, or approval; otherwise schedule gentle dim
@@ -941,16 +989,18 @@ open class LiveOverlayController(
     private fun resolveWindowMetrics(): WindowMetricsInfo {
         val wm = windowManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
-            val metrics = wm.currentWindowMetrics
-            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
-            )
-            return WindowMetricsInfo(
-                widthPx = metrics.bounds.width(),
-                heightPx = metrics.bounds.height(),
-                topInsetPx = insets.top,
-                bottomInsetPx = insets.bottom,
-            )
+            val metrics = runCatching { wm.currentWindowMetrics }.getOrNull()
+            if (metrics != null) {
+                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                )
+                return WindowMetricsInfo(
+                    widthPx = metrics.bounds.width(),
+                    heightPx = metrics.bounds.height(),
+                    topInsetPx = insets.top,
+                    bottomInsetPx = insets.bottom,
+                )
+            }
         }
         val dm = appContext.resources.displayMetrics
         return WindowMetricsInfo(
@@ -1001,6 +1051,7 @@ open class LiveOverlayController(
         pillEqualizer = null
         pillLabel = null
         pillMicDot = null
+        pillCancelButton = null
         expandedDot = null
         expandedTitle = null
         expandedTransportBadge = null
@@ -1011,6 +1062,7 @@ open class LiveOverlayController(
         captionText = null
         approvalContainer = null
         approvalReasonText = null
+        cancelActionContainer = null
         muteButton = null
         muteIcon = null
         muteLabel = null
@@ -1020,11 +1072,17 @@ open class LiveOverlayController(
         layoutParams = null
         lastSnapshot = null
         autoExpandedForApprovalKey = null
+        val wasShowing = isShowing
         isShowing = false
         isExpanded = false
         isDimmed = false
         if (view != null) {
-            runCatching { windowManager?.removeViewImmediate(view) }
+            runCatching { windowManager?.removeViewImmediate(view) }.onFailure { err ->
+                android.util.Log.w("LiveOverlayController", "removeViewImmediate failed: ${err.message}")
+            }
+        }
+        if (wasShowing) {
+            onOverlayStatusChanged?.invoke(false, null)
         }
     }
 
@@ -1177,6 +1235,7 @@ private enum class OverlayIconKind {
     BOLT,
     SHIELD,
     WARNING,
+    CLOSE,
 }
 
 /**
@@ -1308,6 +1367,10 @@ private class OverlayIconView(
                 canvas.drawPath(path, paint)
                 canvas.drawLine(w * 0.50f, h * 0.38f, w * 0.50f, h * 0.60f, paint)
                 canvas.drawCircle(w * 0.50f, h * 0.72f, sw * 0.55f, fillPaint)
+            }
+            OverlayIconKind.CLOSE -> {
+                canvas.drawLine(w * 0.22f, h * 0.22f, w * 0.78f, h * 0.78f, paint)
+                canvas.drawLine(w * 0.78f, h * 0.22f, w * 0.22f, h * 0.78f, paint)
             }
         }
     }

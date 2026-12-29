@@ -91,8 +91,8 @@ class LiveSessionUiRobolectricTest {
         composeRule.onNodeWithTag("live_model_option_${LiveModelCatalog.DUPLEX_LIVE_MODEL_ID}").performClick()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_voice_option_Puck"))
         composeRule.onNodeWithTag("live_voice_option_Puck").performClick()
-        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasText("50 TOOL"))
-        composeRule.onNodeWithText("50 TOOL").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasText("51 TOOL"))
+        composeRule.onNodeWithText("51 TOOL").assertIsDisplayed()
         composeRule.waitForIdle()
         assertEquals(LiveModelCatalog.DUPLEX_LIVE_MODEL_ID, selectedModel)
         assertEquals("Puck", selectedVoice)
@@ -473,7 +473,8 @@ class LiveSessionUiRobolectricTest {
 
         composeRule.onNodeWithText("gemini-live-1 · WebRTC · suara Zephyr").assertIsDisplayed()
         composeRule.onNodeWithTag("live_duplex_voice_only_note").assertIsDisplayed()
-        composeRule.onNodeWithText("gemini-live-1 · WebRTC (UDP) suara & layar full-duplex — beralih ke WebSocket untuk input teks terpisah").assertIsDisplayed()
+        composeRule.onNodeWithText("Mode WebRTC hanya suara & layar (tanpa ketik teks).").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_webrtc_switch_ws_button").assertIsDisplayed()
         composeRule.onNodeWithTag("live_text_input").assertDoesNotExist()
         composeRule.onNodeWithTag("live_quick_command_observe").assertDoesNotExist()
     }

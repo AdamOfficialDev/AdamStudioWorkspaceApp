@@ -90,6 +90,12 @@ internal data class LiveSettingsSnapshot(
     val hasOverlayPermission: Boolean,
     val deviceControlEnabled: Boolean,
     val cursorEnabled: Boolean = true,
+    val debugCrosshairEnabled: Boolean = false,
+    val isCursorOverlayAttached: Boolean = false,
+    val cursorOverlayMode: String = "none",
+    val cursorOverlayError: String? = null,
+    val cursorOverlayOriginPx: String = "0,0",
+    val coordinateDebugLog: List<com.adamstudio.workspace.service.LiveCoordinateLogEntry> = emptyList(),
     val isAccessibilityActive: Boolean,
     val isAccessibilitySettingOnButUnbound: Boolean,
     val streamFps: Int,
@@ -147,6 +153,9 @@ internal fun LiveSessionSettingsPanel(
     onRequestOverlayPermission: () -> Unit,
     onToggleDeviceControl: (Boolean) -> Unit,
     onToggleCursorEnabled: (Boolean) -> Unit = {},
+    onToggleDebugCrosshairEnabled: (Boolean) -> Unit = {},
+    onRecalibrateCursor: () -> Unit = {},
+    onClearCoordinateLog: () -> Unit = {},
     onRequestAccessibilityPermission: () -> Unit,
     onSelectFps: (Int) -> Unit,
     onSelectJpegQuality: (Int) -> Unit,
@@ -1051,12 +1060,235 @@ internal fun LiveSessionSettingsPanel(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.mutedForeground,
                             )
+                            val (cursorStatusText, cursorStatusColor) = when {
+                                !snapshot.cursorEnabled ->
+                                    "Status: Nonaktif (kursor disembunyikan)" to colors.mutedForeground
+                                snapshot.isCursorOverlayAttached && snapshot.cursorOverlayMode == com.adamstudio.workspace.service.LiveCursorOverlayController.MODE_ACCESSIBILITY ->
+                                    "Status: Tampil di layar (Overlay Aksesibilitas)" to colors.emerald
+                                snapshot.isCursorOverlayAttached && snapshot.cursorOverlayMode == com.adamstudio.workspace.service.LiveCursorOverlayController.MODE_APP_OVERLAY_FALLBACK ->
+                                    "Status: Tampil di layar (Overlay Aplikasi cadangan)" to colors.amber
+                                !snapshot.cursorOverlayError.isNullOrBlank() ->
+                                    "Status: Gagal tampil — ${snapshot.cursorOverlayError}" to colors.destructive
+                                !snapshot.isAccessibilityActive ->
+                                    "Status: Belum tampil — aktifkan Layanan Aksesibilitas terlebih dahulu" to colors.amber
+                                !snapshot.deviceControlEnabled ->
+                                    "Status: Nonaktif — aktifkan Kontrol Perangkat di atas" to colors.amber
+                                else ->
+                                    "Status: Siap — muncul otomatis saat sesi Live aktif" to colors.mutedForeground
+                            }
+                            Text(
+                                text = cursorStatusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cursorStatusColor,
+                                modifier = Modifier
+                                    .padding(top = 4.dp)
+                                    .testTag("live_cursor_overlay_status"),
+                            )
                         }
                         Switch(
                             checked = snapshot.cursorEnabled,
                             onCheckedChange = onToggleCursorEnabled,
                             modifier = Modifier.testTag("live_cursor_overlay_switch"),
                         )
+                    }
+
+                    // Fallback overlay accuracy notice with live origin readout
+                    if (snapshot.cursorEnabled &&
+                        snapshot.isCursorOverlayAttached &&
+                        snapshot.cursorOverlayMode == com.adamstudio.workspace.service.LiveCursorOverlayController.MODE_APP_OVERLAY_FALLBACK
+                    ) {
+                        Surface(
+                            color = colors.amber.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_cursor_fallback_warning"),
+                        ) {
+                            Text(
+                                text = "Mode overlay cadangan aktif (origin=${snapshot.cursorOverlayOriginPx}). Aktifkan Overlay Aksesibilitas agar posisi kursor bebas offset status bar/notch.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.amber,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
+
+                    // Calibration debug crosshair toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Crosshair Debug Kalibrasi",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.foreground,
+                            )
+                            Text(
+                                text = "Tampilkan garis bidik & kotak target sementara (~0.5 detik) saat AI mengetuk layar untuk cek presisi piksel.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedForeground,
+                            )
+                        }
+                        Switch(
+                            checked = snapshot.debugCrosshairEnabled,
+                            onCheckedChange = onToggleDebugCrosshairEnabled,
+                            modifier = Modifier.testTag("live_debug_crosshair_switch"),
+                        )
+                    }
+
+                    // Quick actions: Re-kalibrasi & Expandable Log Koordinat
+                    var showCoordLog by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StudioInteractiveSurface(
+                            onClick = onRecalibrateCursor,
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.secondary,
+                            borderColor = colors.border,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("live_recalibrate_cursor_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.RestartAlt,
+                                    contentDescription = "Re-kalibrasi kursor",
+                                    tint = colors.foreground,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Re-kalibrasi",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        StudioInteractiveSurface(
+                            onClick = { showCoordLog = !showCoordLog },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (showCoordLog) statusAccent.copy(alpha = 0.16f) else colors.secondary,
+                            borderColor = if (showCoordLog) statusAccent.copy(alpha = 0.55f) else colors.border,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("live_coord_log_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Tune,
+                                    contentDescription = "Buka log koordinat",
+                                    tint = if (showCoordLog) statusAccent else colors.foreground,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Log Koordinat (${snapshot.coordinateDebugLog.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (showCoordLog) statusAccent else colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (showCoordLog) {
+                        Surface(
+                            color = colors.background,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_coord_log_panel"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "Origin: (${snapshot.cursorOverlayOriginPx}) · Mode: ${snapshot.cursorOverlayMode}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                        ),
+                                        color = colors.mutedForeground,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (snapshot.coordinateDebugLog.isNotEmpty()) {
+                                        StudioInteractiveSurface(
+                                            onClick = onClearCoordinateLog,
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color.Transparent,
+                                            borderColor = Color.Transparent,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("live_coord_log_clear_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.DeleteSweep,
+                                                contentDescription = "Bersihkan log koordinat",
+                                                tint = colors.mutedForeground,
+                                                modifier = Modifier
+                                                    .padding(8.dp)
+                                                    .size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (snapshot.coordinateDebugLog.isEmpty()) {
+                                    Text(
+                                        text = "Belum ada log ketukan koordinat pada sesi ini.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedForeground,
+                                    )
+                                } else {
+                                    snapshot.coordinateDebugLog.take(8).forEach { entry ->
+                                        val snapText = if (entry.snapped) " snap(${entry.dx},${entry.dy})" else ""
+                                        val elemText = if (entry.tappedElement.isNotBlank()) " · \"${entry.tappedElement.take(24)}\"" else ""
+                                        Text(
+                                            text = "${entry.tool} [${entry.coordSpace}] (${entry.finalPx},${entry.finalPy})$snapText$elemText · origin(${entry.overlayOriginX},${entry.overlayOriginY})",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                            ),
+                                            color = colors.foreground,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

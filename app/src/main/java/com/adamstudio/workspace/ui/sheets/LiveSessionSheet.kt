@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -132,6 +133,9 @@ internal fun LiveSessionSheet(
     onEnterOverlayHomeMode: () -> Unit = {},
     onToggleDeviceControl: (Boolean) -> Unit = {},
     onToggleCursorEnabled: (Boolean) -> Unit = {},
+    onToggleDebugCrosshairEnabled: (Boolean) -> Unit = {},
+    onRecalibrateCursor: () -> Unit = {},
+    onClearCoordinateLog: () -> Unit = {},
     onRequestAccessibilityPermission: () -> Unit = {},
     onSelectFps: (Int) -> Unit = {},
     onSelectJpegQuality: (Int) -> Unit = {},
@@ -405,6 +409,12 @@ internal fun LiveSessionSheet(
                     hasOverlayPermission,
                     state.deviceControlEnabled,
                     state.cursorEnabled,
+                    state.debugCrosshairEnabled,
+                    state.isCursorOverlayAttached,
+                    state.cursorOverlayMode,
+                    state.cursorOverlayError,
+                    state.cursorOverlayOriginPx,
+                    state.coordinateDebugLog,
                     state.isAccessibilityActive,
                     state.isAccessibilitySettingOnButUnbound,
                     state.streamFps,
@@ -439,6 +449,12 @@ internal fun LiveSessionSheet(
                         hasOverlayPermission = hasOverlayPermission,
                         deviceControlEnabled = state.deviceControlEnabled,
                         cursorEnabled = state.cursorEnabled,
+                        debugCrosshairEnabled = state.debugCrosshairEnabled,
+                        isCursorOverlayAttached = state.isCursorOverlayAttached,
+                        cursorOverlayMode = state.cursorOverlayMode,
+                        cursorOverlayError = state.cursorOverlayError,
+                        cursorOverlayOriginPx = state.cursorOverlayOriginPx,
+                        coordinateDebugLog = state.coordinateDebugLog,
                         isAccessibilityActive = state.isAccessibilityActive,
                         isAccessibilitySettingOnButUnbound = state.isAccessibilitySettingOnButUnbound,
                         streamFps = state.streamFps,
@@ -478,6 +494,9 @@ internal fun LiveSessionSheet(
                     onRequestOverlayPermission = onRequestOverlayPermission,
                     onToggleDeviceControl = onToggleDeviceControl,
                     onToggleCursorEnabled = onToggleCursorEnabled,
+                    onToggleDebugCrosshairEnabled = onToggleDebugCrosshairEnabled,
+                    onRecalibrateCursor = onRecalibrateCursor,
+                    onClearCoordinateLog = onClearCoordinateLog,
                     onRequestAccessibilityPermission = onRequestAccessibilityPermission,
                     onSelectFps = onSelectFps,
                     onSelectJpegQuality = onSelectJpegQuality,
@@ -1129,18 +1148,69 @@ internal fun LiveSessionSheet(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val noteText = if (state.activeTransportMode == LiveTransportMode.WEBRTC) {
-                        "${state.activeModelId} · WebRTC (UDP) suara & layar full-duplex — beralih ke WebSocket untuk input teks terpisah"
-                    } else {
-                        "${state.activeModelId} · mode suara & layar full-duplex (tanpa input teks terpisah)"
+                    val isRtc = state.activeTransportMode == LiveTransportMode.WEBRTC
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.cardElevated.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.72f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = if (isRtc) 4.dp else 12.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Mic,
+                                contentDescription = null,
+                                tint = if (isRtc) colors.primary else colors.mutedForeground,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (isRtc) {
+                                    "Mode WebRTC hanya suara & layar (tanpa ketik teks)."
+                                } else {
+                                    "${state.activeModelId} · mode suara & layar full-duplex (tanpa input teks terpisah)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedForeground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_duplex_voice_only_note"),
+                            )
+                            if (isRtc) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = colors.primary.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { onSwitchToWebSocket() }
+                                        .testTag("live_webrtc_switch_ws_button"),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "Beralih ke WebSocket",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Text(
-                        text = noteText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.mutedForeground,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.testTag("live_duplex_voice_only_note"),
-                    )
                 }
             }
 

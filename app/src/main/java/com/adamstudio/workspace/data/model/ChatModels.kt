@@ -494,6 +494,7 @@ data class AppSettings(
     val liveAutoOverlay: Boolean = true,
     val liveDeviceControlEnabled: Boolean = true,
     val liveCursorEnabled: Boolean = true,
+    val liveDebugCrosshairEnabled: Boolean = false,
     val liveFps: Int = LiveModelCatalog.DEFAULT_FPS,
     val liveJpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
     val liveMaxFrameEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,

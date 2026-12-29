@@ -859,6 +859,9 @@ internal fun AdamStudioRootScreen(
                     },
                     onToggleDeviceControl = viewModel::setLiveDeviceControlEnabled,
                     onToggleCursorEnabled = viewModel::setLiveCursorEnabled,
+                    onToggleDebugCrosshairEnabled = viewModel::setLiveDebugCrosshairEnabled,
+                    onRecalibrateCursor = viewModel::recalibrateLiveCursor,
+                    onClearCoordinateLog = viewModel::clearLiveCoordinateLog,
                     onRequestAccessibilityPermission = {
                         showAccessibilityDisclosureDialog = true
                     },

@@ -147,6 +147,12 @@ internal class LiveSessionCoordinator(
             interactionMode = host.settings.value.liveInteractionMode,
             deviceControlEnabled = host.settings.value.liveDeviceControlEnabled,
             cursorEnabled = host.settings.value.liveCursorEnabled,
+            debugCrosshairEnabled = host.settings.value.liveDebugCrosshairEnabled,
+            isCursorOverlayAttached = LiveDeviceControlBridge.cursorOverlayAttached.value,
+            cursorOverlayMode = LiveDeviceControlBridge.cursorOverlayMode.value,
+            cursorOverlayError = LiveDeviceControlBridge.cursorOverlayError.value,
+            cursorOverlayOriginPx = LiveDeviceControlBridge.cursorOverlayOriginPx.value,
+            coordinateDebugLog = LiveDeviceControlBridge.coordinateDebugLog.value,
             streamFps = host.settings.value.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
             streamJpegQuality = host.settings.value.liveJpegQuality.coerceIn(30, 95),
             streamMaxEdgePx = host.settings.value.liveMaxFrameEdgePx.coerceIn(384, 1280),
@@ -258,6 +264,7 @@ internal class LiveSessionCoordinator(
                                 interactionMode = cfg.liveInteractionMode,
                                 deviceControlEnabled = cfg.liveDeviceControlEnabled,
                                 cursorEnabled = cfg.liveCursorEnabled,
+                                debugCrosshairEnabled = cfg.liveDebugCrosshairEnabled,
                                 streamFps = cfg.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
                                 streamJpegQuality = cfg.liveJpegQuality.coerceIn(30, 95),
                                 streamMaxEdgePx = cfg.liveMaxFrameEdgePx.coerceIn(384, 1280),
@@ -287,6 +294,7 @@ internal class LiveSessionCoordinator(
                         _uiState.update {
                             it.copy(
                                 cursorEnabled = cfg.liveCursorEnabled,
+                                debugCrosshairEnabled = cfg.liveDebugCrosshairEnabled,
                                 uiSubAgentModel = cfg.liveUiSubAgentModel,
                                 uiSubAgentDefaultModel = com.adamstudio.workspace.data.model.ModelCatalog.resolveLiveUiSubAgentModel(
                                     explicitModel = "",
@@ -366,6 +374,27 @@ internal class LiveSessionCoordinator(
                 }
             }
             launch {
+                kotlinx.coroutines.flow.combine(
+                    LiveDeviceControlBridge.cursorOverlayAttached,
+                    LiveDeviceControlBridge.cursorOverlayMode,
+                    LiveDeviceControlBridge.cursorOverlayError,
+                    LiveDeviceControlBridge.cursorOverlayOriginPx,
+                    LiveDeviceControlBridge.coordinateDebugLog,
+                ) { attached, mode, error, originPx, coordLog ->
+                    LiveCursorBridgeSnapshot(attached, mode, error, originPx, coordLog)
+                }.collect { snap ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            isCursorOverlayAttached = snap.attached,
+                            cursorOverlayMode = snap.mode,
+                            cursorOverlayError = snap.error,
+                            cursorOverlayOriginPx = snap.originPx,
+                            coordinateDebugLog = snap.coordLog,
+                        )
+                    }
+                }
+            }
+            launch {
                 LiveScreenShareBridge.isScreenSharing.collect { sharing ->
                     _uiState.update { cur ->
                         cur.copy(
@@ -420,6 +449,25 @@ internal class LiveSessionCoordinator(
         overlayController.onApproveAction = { approvePendingAction() }
         overlayController.onDenyAction = { denyPendingAction() }
         overlayController.onCancelAction = { cancelActiveToolAction() }
+        LiveDeviceControlBridge.onUserManualTakeover = { eventPkg ->
+            handleUserManualTakeover(eventPkg)
+        }
+    }
+
+    private fun handleUserManualTakeover(eventPackage: String) {
+        val hadMission = activeToolNames.values.any { it == "delegate_ui_mission" }
+        if (!hadMission) return
+        val pkgNote = eventPackage.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        cancelActiveUiMissions("Diambil alih manual oleh sentuhan pengguna$pkgNote.")
+        LiveDeviceControlBridge.activeService?.showCursorStatusLabel("Kendali Anda")
+        _uiState.update { cur ->
+            cur.copy(lastDeviceAction = "Kendali diambil alih manual")
+        }
+        appendNewTranscript(
+            role = "action",
+            text = "Misi UI dihentikan otomatis — kendali diambil alih oleh sentuhan Anda$pkgNote.",
+            isFinal = true,
+        )
     }
 
     private fun syncFrameBridgeCallbacks(transport: LiveSessionTransport) {
@@ -607,6 +655,14 @@ internal class LiveSessionCoordinator(
         syncCursorOverlayState()
     }
 
+    private data class LiveCursorBridgeSnapshot(
+        val attached: Boolean,
+        val mode: String,
+        val error: String?,
+        val originPx: String,
+        val coordLog: List<com.adamstudio.workspace.service.LiveCoordinateLogEntry>,
+    )
+
     fun setLiveCursorEnabled(enabled: Boolean) {
         val curSettings = host.settings.value
         if (curSettings.liveCursorEnabled != enabled) {
@@ -616,10 +672,31 @@ internal class LiveSessionCoordinator(
         syncCursorOverlayState()
     }
 
+    fun setLiveDebugCrosshairEnabled(enabled: Boolean) {
+        val curSettings = host.settings.value
+        if (curSettings.liveDebugCrosshairEnabled != enabled) {
+            host.updateSettings(curSettings.copy(liveDebugCrosshairEnabled = enabled))
+        }
+        LiveDeviceControlBridge.setDebugCrosshairEnabled(enabled)
+        _uiState.update { it.copy(debugCrosshairEnabled = enabled) }
+    }
+
+    fun recalibrateLiveCursor(): String {
+        val origin = LiveDeviceControlBridge.recalibrateCursorAndDisplay()
+        _uiState.update { it.copy(cursorOverlayOriginPx = origin) }
+        return origin
+    }
+
+    fun clearLiveCoordinateLog() {
+        LiveDeviceControlBridge.clearCoordinateDebugLog()
+        _uiState.update { it.copy(coordinateDebugLog = emptyList()) }
+    }
+
     private fun syncCursorOverlayState(state: LiveSessionUiState = _uiState.value) {
         val active = (state.connectionState == LiveConnectionState.LIVE ||
             state.connectionState == LiveConnectionState.RECONNECTING ||
             state.isExecutingAction) && state.deviceControlEnabled
+        LiveDeviceControlBridge.setDebugCrosshairEnabled(state.debugCrosshairEnabled)
         LiveDeviceControlBridge.updateCursorOverlayState(
             enabled = state.cursorEnabled,
             sessionActive = active,
@@ -1223,6 +1300,8 @@ internal class LiveSessionCoordinator(
         watcherJob?.cancel()
         watcherJob = null
         LiveDeviceControlBridge.onAccessibilityScreenPulse = null
+        LiveDeviceControlBridge.setUiMissionActive(false)
+        LiveDeviceControlBridge.activeService?.clearScreenAnnotations()
         LiveDeviceControlBridge.activeService?.clearStandbySnapshot()
         lastMonitoredPackage = ""
         lastMonitorSignature = 0L
@@ -1330,6 +1409,8 @@ internal class LiveSessionCoordinator(
         actionExecutor.watchRuleEngine.onRulesChanged = null
         actionExecutor.onUiMissionProgressListener = null
         LiveDeviceControlBridge.onAccessibilityScreenPulse = null
+        LiveDeviceControlBridge.onUserManualTakeover = null
+        LiveDeviceControlBridge.setUiMissionActive(false)
         bridgeObserverJob?.cancel()
         bridgeObserverJob = null
         overlayController.onToggleMute = null

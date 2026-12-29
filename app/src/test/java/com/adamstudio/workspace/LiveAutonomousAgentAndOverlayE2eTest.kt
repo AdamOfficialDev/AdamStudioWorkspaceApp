@@ -266,8 +266,8 @@ class LiveAutonomousAgentAndOverlayE2eTest {
     }
 
     @Test
-    fun `LiveHarnessOrchestrator exposes 50 tools and handles watcher and loop validation errors cleanly`() = runTest {
-        assertEquals(50, LiveToolRegistry.DESCRIPTORS.size)
+    fun `LiveHarnessOrchestrator exposes 51 tools and handles watcher and loop validation errors cleanly`() = runTest {
+        assertEquals(51, LiveToolRegistry.DESCRIPTORS.size)
         val expectedNewTools = listOf(
             "scroll_until_found",
             "wait_and_tap",
@@ -285,8 +285,8 @@ class LiveAutonomousAgentAndOverlayE2eTest {
         expectedNewTools.forEach { name ->
             assertNotNull("Missing tool in LiveToolRegistry: $name", LiveToolRegistry.resolve(name))
         }
-        assertEquals(50, GeminiLiveProtocol.buildDeviceControlToolsJson().getJSONObject(0).getJSONArray("functionDeclarations").length())
-        assertEquals(50, GeminiLiveInteractionsProtocol.buildToolsJsonArray().length())
+        assertEquals(51, GeminiLiveProtocol.buildDeviceControlToolsJson().getJSONObject(0).getJSONArray("functionDeclarations").length())
+        assertEquals(51, GeminiLiveInteractionsProtocol.buildToolsJsonArray().length())
 
         val engine = LiveWatchRuleEngine()
         var watchChangedCount = 0

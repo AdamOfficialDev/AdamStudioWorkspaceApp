@@ -426,17 +426,17 @@ class GeminiLiveScreenShareTest {
         // 9. Mutating open_url triggers settle delay + immediate frame + screenAfter injection
         val urlRes = executor.execute("open_url", """{"url":"https://example.com"}""")
         assertTrue(urlRes.responseJson.getBoolean("ok"))
-        assertEquals(750L, settled.last())
+        assertEquals(450L, settled.last())
         assertEquals(2, frameRequests)
         assertTrue(urlRes.responseJson.has("screenAfter"))
         assertEquals("com.android.chrome", urlRes.responseJson.getJSONObject("screenAfter").getString("package"))
         assertEquals("real_display_0_1000", urlRes.responseJson.getJSONObject("screenAfter").getString("coordinateSpace"))
 
         // 10. Settle delay mapping check
-        assertEquals(750L, LiveDeviceActionExecutor.settleDelayForAction("open_app"))
-        assertEquals(280L, LiveDeviceActionExecutor.settleDelayForAction("tap_node"))
-        assertEquals(380L, LiveDeviceActionExecutor.settleDelayForAction("swipe_scroll"))
-        assertEquals(420L, LiveDeviceActionExecutor.settleDelayForAction("global_action"))
+        assertEquals(450L, LiveDeviceActionExecutor.settleDelayForAction("open_app"))
+        assertEquals(180L, LiveDeviceActionExecutor.settleDelayForAction("tap_node"))
+        assertEquals(240L, LiveDeviceActionExecutor.settleDelayForAction("swipe_scroll"))
+        assertEquals(260L, LiveDeviceActionExecutor.settleDelayForAction("global_action"))
         assertEquals(0L, LiveDeviceActionExecutor.settleDelayForAction("observe_screen"))
         assertEquals(0L, LiveDeviceActionExecutor.settleDelayForAction("get_device_state"))
     }
@@ -901,7 +901,7 @@ class GeminiLiveScreenShareTest {
     @Test
     fun `live harness registry prompt geometry guard and orchestrator stay strictly aligned`() = runTest(testDispatcher) {
         // 1. Registry parity with protocol JSON and canonical set.
-        assertEquals(50, LiveToolRegistry.DESCRIPTORS.size)
+        assertEquals(51, LiveToolRegistry.DESCRIPTORS.size)
         assertEquals(LiveToolRegistry.ALL_CANONICAL_NAMES, LiveDeviceActionExecutor.ALL_CANONICAL_TOOLS)
         assertEquals("observe_screen", LiveToolRegistry.resolve("get_screen_elements")?.name)
         assertNull(LiveToolRegistry.resolve("does_not_exist"))
@@ -964,7 +964,7 @@ class GeminiLiveScreenShareTest {
 
         val openTikTok = orchestrator.executeStep("open_app", """{"app_name":"TikTok"}""")
         assertTrue(openTikTok.result.responseJson.getBoolean("ok"))
-        assertEquals(750L, delays.last())
+        assertEquals(450L, delays.last())
         assertEquals(2, frames)
         assertEquals("com.zhiliaoapp.musically", openTikTok.result.responseJson.getJSONObject("screenAfter").getString("package"))
     }
@@ -1590,7 +1590,7 @@ class GeminiLiveScreenShareTest {
         assertEquals("Kore", genCfg.getJSONArray("speech_config").getJSONObject(0).getString("voice"))
         assertEquals("audio/pcm;rate=16000", genCfg.getJSONObject("audio_config").getString("input_stream"))
         val tools = createObj.getJSONArray("tools")
-        assertEquals(50, tools.length())
+        assertEquals(51, tools.length())
         val firstTool = tools.getJSONObject(0)
         assertEquals("function", firstTool.getString("type"))
         assertEquals("object", firstTool.getJSONObject("parameters").getString("type"))
@@ -3180,7 +3180,7 @@ class GeminiLiveScreenShareTest {
             assertEquals("interaction.create", setupPayload.getString("event_type"))
             assertTrue(setupPayload.getString("system_instruction").contains("EXECUTION HONESTY"))
             assertTrue(setupPayload.getString("system_instruction").contains("NEVER claim an action succeeded"))
-            assertEquals(50, setupPayload.getJSONArray("tools").length())
+            assertEquals(51, setupPayload.getJSONArray("tools").length())
 
             // Stream open_app("TikTok") across step.start -> 2x step.delta -> step.stop.
             ws.listener.onMessage(ws.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_tt_e2e","name":"open_app"}}""")
