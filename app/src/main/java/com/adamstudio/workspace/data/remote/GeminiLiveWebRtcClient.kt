@@ -96,11 +96,13 @@ open class GeminiLiveWebRtcClient(
     private var peerConnection: PeerConnection? = null
     private var audioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
+    private var remoteAudioTrack: AudioTrack? = null
     private var audioRtpSender: RtpSender? = null
     private var videoSource: VideoSource? = null
     private var localVideoTrack: VideoTrack? = null
     private var videoRtpSender: RtpSender? = null
     private var eventsChannel: DataChannel? = null
+    private val outputAudioMuted = AtomicBoolean(false)
 
     private var previousAudioMode: Int? = null
     private var previousSpeakerphone: Boolean? = null
@@ -521,9 +523,12 @@ open class GeminiLiveWebRtcClient(
         if (receiver == null) return
         val track = runCatching { receiver.track() }.getOrNull()
         if (track is AudioTrack) {
+            synchronized(resourceLock) {
+                remoteAudioTrack = track
+            }
             runCatching {
                 track.setEnabled(true)
-                track.setVolume(1.0)
+                track.setVolume(if (outputAudioMuted.get()) 0.0 else 1.0)
             }
         }
     }
@@ -948,6 +953,13 @@ open class GeminiLiveWebRtcClient(
         }
     }
 
+    override fun setOutputAudioMuted(muted: Boolean) {
+        outputAudioMuted.set(muted)
+        synchronized(resourceLock) {
+            runCatching { remoteAudioTrack?.setVolume(if (muted) 0.0 else 1.0) }
+        }
+    }
+
     override fun setVideoTrackEnabled(enabled: Boolean) {
         videoEnabled.set(enabled)
         synchronized(resourceLock) {
@@ -993,6 +1005,8 @@ open class GeminiLiveWebRtcClient(
 
             runCatching { localAudioTrack?.dispose() }
             localAudioTrack = null
+            remoteAudioTrack = null
+            outputAudioMuted.set(false)
             runCatching { audioSource?.dispose() }
             audioSource = null
 

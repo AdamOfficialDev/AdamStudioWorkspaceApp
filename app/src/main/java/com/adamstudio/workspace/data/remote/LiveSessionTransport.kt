@@ -25,6 +25,7 @@ interface LiveSessionTransport {
     fun sendTextMessage(text: String): Boolean
     fun sendToolResponse(id: String, name: String, responseObj: JSONObject): Boolean
     fun setMicMuted(muted: Boolean) {}
+    fun setOutputAudioMuted(muted: Boolean) {}
     fun setVideoTrackEnabled(enabled: Boolean) {}
     fun currentRouteLabel(): String = "Speaker"
     fun disconnect()

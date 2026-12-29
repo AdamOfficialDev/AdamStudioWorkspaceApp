@@ -516,10 +516,15 @@ open class LiveDeviceControlService : AccessibilityService() {
 
                     if (seenKeys.add(dedupKey)) {
                         val isFullScreen = LiveGeometryGuard.isFullScreenContainer(clampedRect, screenW, screenH)
+                        val isCompactActionControl = (clickable || editable || longClickable || effectiveCheckable) &&
+                            !isFullScreen &&
+                            clampedRect.width() <= (screenW * 0.35f).toInt() &&
+                            clampedRect.height() <= (screenH * 0.16f).toInt()
                         val priority = when {
                             hasSemantics && !isFullScreen -> 0
+                            isCompactActionControl -> 0
                             (clickable || editable || longClickable || effectiveCheckable) && !isFullScreen -> 1
-                            scrollable -> 2
+                            scrollable -> 1
                             else -> 3
                         }
 
@@ -1194,6 +1199,14 @@ open class LiveDeviceControlService : AccessibilityService() {
     }
 
     open suspend fun swipeDirection(direction: String, amount: String = "medium"): JSONObject {
+        return swipeDirectionAdaptive(direction = direction, amount = amount, escalationLevel = 0)
+    }
+
+    open suspend fun swipeDirectionAdaptive(
+        direction: String,
+        amount: String = "medium",
+        escalationLevel: Int = 0,
+    ): JSONObject {
         val cleanDir = direction.trim().lowercase()
         val cleanAmt = amount.trim().lowercase().ifBlank { "medium" }
         val metrics = resolveActiveDisplayMetrics()
@@ -1203,32 +1216,70 @@ open class LiveDeviceControlService : AccessibilityService() {
         val targetScrollable = bestMatch.node
         val detectedAxis = bestMatch.axis
         val axisMatched = detectedAxis.isBlank() || LiveGeometryGuard.axisMatchesDirection(detectedAxis, cleanDir)
-        val targetRect = if (targetScrollable != null) {
-            Rect().also { targetScrollable.getBoundsInScreen(it) }.takeIf { r ->
-                r.width() >= (screenW * 0.25f) && r.height() >= (screenH * 0.14f)
+        val rawRect = targetScrollable?.let { Rect().also { r -> it.getBoundsInScreen(r) } }
+        val nodeClassName = targetScrollable?.className?.toString()?.substringAfterLast('.').orEmpty()
+        val nodeViewId = targetScrollable?.viewIdResourceName?.substringAfter(":id/", "").orEmpty()
+        val isWheelPicker = targetScrollable != null && LiveGeometryGuard.isWheelPickerContainer(
+            className = nodeClassName,
+            viewId = nodeViewId,
+            rect = rawRect,
+            screenW = screenW,
+            screenH = screenH,
+        )
+        val targetRect = rawRect?.takeIf { r ->
+            if (isWheelPicker) {
+                r.width() >= (screenW * 0.08f) && r.height() >= (screenH * 0.08f)
+            } else {
+                r.width() >= (screenW * 0.14f) && r.height() >= (screenH * 0.10f)
             }
-        } else {
-            null
         }
+        val containerKind = when {
+            isWheelPicker -> LiveGeometryGuard.ScrollContainerKind.WHEEL_PICKER
+            detectedAxis == LiveGeometryGuard.SCROLL_AXIS_HORIZONTAL -> LiveGeometryGuard.ScrollContainerKind.CAROUSEL
+            else -> LiveGeometryGuard.ScrollContainerKind.LIST
+        }
+        val profile = LiveGeometryGuard.computeAdaptiveScrollProfile(
+            amount = cleanAmt,
+            containerKind = containerKind,
+            escalationLevel = escalationLevel,
+        )
         val coords = if (targetRect != null && axisMatched) {
-            LiveGeometryGuard.computeSwipeCoordsInBounds(cleanDir, cleanAmt, targetRect, screenW, screenH)
+            LiveGeometryGuard.computeSwipeCoordsInBounds(
+                direction = cleanDir,
+                amount = cleanAmt,
+                containerRect = targetRect,
+                screenW = screenW,
+                screenH = screenH,
+                compactWheelMode = isWheelPicker,
+                fractionOverride = if (isWheelPicker || escalationLevel > 0) profile.travelFraction else null,
+            )
         } else {
-            computeSwipeCoords(cleanDir, cleanAmt, screenW, screenH)
+            LiveGeometryGuard.computeSwipeCoordsInBounds(
+                direction = cleanDir,
+                amount = cleanAmt,
+                containerRect = Rect(0, 0, screenW, screenH),
+                screenW = screenW,
+                screenH = screenH,
+                compactWheelMode = false,
+                fractionOverride = if (escalationLevel > 0) profile.travelFraction else null,
+            )
         } ?: return JSONObject()
             .put("ok", false)
             .put("error", "Arah tidak valid: gunakan up, down, left, atau right.")
 
-        val timing = LiveGeometryGuard.computeScrollGestureTiming(cleanAmt)
-        val gestureOk = dispatchHumanScrollGesture(coords, timing)
+        val timing = profile.timing
+        val gestureOk = dispatchHumanScrollGesture(coords, timing, useSingleStroke = profile.useSingleStroke)
         if (gestureOk) {
             return JSONObject()
                 .put("ok", true)
                 .put("direction", cleanDir)
                 .put("amount", cleanAmt)
+                .put("escalationLevel", escalationLevel)
+                .put("containerKind", containerKind.name.lowercase())
                 .put("durationMs", timing.totalDurationMs)
                 .put("containerScoped", targetRect != null && axisMatched)
                 .put("orientation", metrics.orientation)
-                .put("method", "human_gesture_scroll")
+                .put("method", if (profile.useSingleStroke) "adaptive_momentum_scroll" else "human_gesture_scroll")
                 .apply {
                     if (detectedAxis.isNotBlank()) put("detectedContainerAxis", detectedAxis)
                     if (!axisMatched && detectedAxis.isNotBlank()) {
@@ -1305,7 +1356,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             val digest = nodes.joinToString("|") { n -> "${n.text}:${n.desc}:${n.yNorm}:${n.rect.top}:${n.checked}" }
             if (step > 0 && digest == prevDigest) {
                 stagnantSteps += 1
-                if (stagnantSteps >= 2) {
+                if (stagnantSteps >= 3) {
                     return JSONObject()
                         .put("ok", true)
                         .put("found", false)
@@ -1313,6 +1364,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                         .put("query", cleanQuery)
                         .put("package", lastPkg)
                         .put("scrollsPerformed", scrollsPerformed)
+                        .put("stagnantEscalations", stagnantSteps)
                         .put("visibleCount", nodes.size)
                 }
             } else {
@@ -1322,7 +1374,16 @@ open class LiveDeviceControlService : AccessibilityService() {
 
             if (step == boundedMax) break
 
-            val swipeRes = swipeDirection(cleanDir, cleanAmt)
+            val adaptiveAmt = when {
+                stagnantSteps >= 2 -> "large"
+                stagnantSteps == 1 && cleanAmt == "small" -> "medium"
+                else -> cleanAmt
+            }
+            val swipeRes = if (stagnantSteps > 0) {
+                swipeDirectionAdaptive(cleanDir, adaptiveAmt, escalationLevel = stagnantSteps)
+            } else {
+                swipeDirection(cleanDir, adaptiveAmt)
+            }
             if (!swipeRes.optBoolean("ok", false)) {
                 return JSONObject()
                     .put("ok", false)
@@ -2068,9 +2129,15 @@ open class LiveDeviceControlService : AccessibilityService() {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 val area = rect.width().coerceAtLeast(0).toLong() * rect.height().coerceAtLeast(0).toLong()
-                val isReasonableContainer = rect.width() >= (screenW * 0.2f) && rect.height() >= (screenH * 0.12f)
+                val className = node.className?.toString()?.substringAfterLast('.').orEmpty()
+                val viewId = node.viewIdResourceName?.substringAfter(":id/", "").orEmpty()
+                val isWheel = LiveGeometryGuard.isWheelPickerContainer(className, viewId, rect, screenW, screenH)
+                val isReasonableContainer = if (isWheel) {
+                    rect.width() >= (screenW * 0.08f) && rect.height() >= (screenH * 0.08f)
+                } else {
+                    rect.width() >= (screenW * 0.14f) && rect.height() >= (screenH * 0.10f)
+                }
                 if (isReasonableContainer) {
-                    val className = node.className?.toString()?.substringAfterLast('.').orEmpty()
                     val actionIds = runCatching { node.actionList.map { it.id } }.getOrDefault(emptyList())
                     val axis = LiveGeometryGuard.detectScrollAxis(
                         actionIds = actionIds,
@@ -2241,6 +2308,7 @@ open class LiveDeviceControlService : AccessibilityService() {
     private suspend fun dispatchHumanScrollGesture(
         coords: FloatArray,
         timing: LiveGeometryGuard.ScrollGestureTiming,
+        useSingleStroke: Boolean = false,
     ): Boolean {
         val sx = coords[0]
         val sy = coords[1]
@@ -2249,6 +2317,11 @@ open class LiveDeviceControlService : AccessibilityService() {
         val movePath = Path().apply {
             moveTo(sx, sy)
             lineTo(ex, ey)
+        }
+        // Single continuous stroke preserves natural velocity for wheel/picker/carousel momentum & avoids continueStroke gaps.
+        if (useSingleStroke || timing.endHoldMs <= 0L) {
+            val singleStroke = GestureDescription.StrokeDescription(movePath, 0L, timing.moveDurationMs.coerceAtLeast(120L))
+            return dispatchGestureAsync(GestureDescription.Builder().addStroke(singleStroke).build())
         }
         val moveStroke = GestureDescription.StrokeDescription(movePath, 0L, timing.moveDurationMs, true)
         val holdPath = Path().apply { moveTo(ex, ey) }
@@ -2379,9 +2452,9 @@ open class LiveDeviceControlService : AccessibilityService() {
             editable: Boolean,
             scrollable: Boolean,
         ): String {
-            // Coarse grid buckets (12-unit) merge duplicate nested label/icon wrappers at identical coordinates.
-            val bx = xNorm / 12
-            val by = yNorm / 12
+            // Tight 5-unit grid merges duplicate nested wrappers at the same spot without swallowing neighboring icons/digits.
+            val bx = xNorm / 5
+            val by = yNorm / 5
             return "${text.lowercase()}|${desc.lowercase()}|${hint.lowercase()}|$viewId|$bx,$by|$editable|$scrollable"
         }
 

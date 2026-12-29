@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -44,6 +45,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,8 +61,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.LiveCapabilitiesStatus
+import com.adamstudio.workspace.data.model.LiveInteractionMode
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LivePersonaStyle
+import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveTransportMode
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
 import com.adamstudio.workspace.data.model.ModelCatalog
@@ -65,6 +72,7 @@ import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
 import com.adamstudio.workspace.ui.components.LiveUiSubAgentConfigBlock
 import com.adamstudio.workspace.ui.components.StudioBalancedGrid
+import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
@@ -94,6 +102,7 @@ internal data class LiveSettingsSnapshot(
     val webRtcAntiClipEnabled: Boolean,
     val isLocked: Boolean,
     val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
+    val interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
     val memoryEnabled: Boolean = true,
     val notificationAccessEnabled: Boolean = true,
     val proactiveNotifAlerts: Boolean = false,
@@ -143,6 +152,7 @@ internal fun LiveSessionSettingsPanel(
     onUpdateSystemInstruction: (String) -> Unit,
     modifier: Modifier = Modifier,
     onSelectPersonaStyle: (LivePersonaStyle) -> Unit = {},
+    onSelectInteractionMode: (LiveInteractionMode) -> Unit = {},
     onToggleMemoryEnabled: (Boolean) -> Unit = {},
     onClearJarvisMemories: () -> Unit = {},
     onToggleNotificationAccessEnabled: (Boolean) -> Unit = {},
@@ -316,6 +326,156 @@ internal fun LiveSessionSettingsPanel(
                                 }
                             }
                         }
+
+                        // Custom manual Live model ID input
+                        val normalizedActiveModel = LiveModelCatalog.normalizeLiveModelId(snapshot.activeModelId)
+                        val isPresetActive = LiveModelCatalog.isPresetLiveModel(normalizedActiveModel)
+                        var customModelDraft by remember(normalizedActiveModel) {
+                            mutableStateOf(if (isPresetActive) "" else normalizedActiveModel)
+                        }
+                        val cleanedDraft = customModelDraft
+                            .trim()
+                            .replace(Regex("^models/", RegexOption.IGNORE_CASE), "")
+                            .trim()
+                        val previewModelId = cleanedDraft.ifBlank { normalizedActiveModel }
+                        val previewProtocol = LiveModelCatalog.protocolForModel(previewModelId)
+                        val canApplyCustomModel = editable &&
+                            cleanedDraft.isNotBlank() &&
+                            !cleanedDraft.equals(normalizedActiveModel, ignoreCase = true)
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        if (!isPresetActive) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.emerald.copy(alpha = 0.13f),
+                                border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.58f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("live_model_custom_active_badge"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "Model Kustom Aktif",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.foreground,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = colors.background.copy(alpha = 0.72f),
+                                            ) {
+                                                Text(
+                                                    text = "KUSTOM",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 9.sp,
+                                                    color = colors.emerald,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = normalizedActiveModel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = colors.emerald,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Model kustom aktif",
+                                        tint = colors.emerald,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        StudioInputField(
+                            value = customModelDraft,
+                            onValueChange = { customModelDraft = it.take(128) },
+                            label = "ID Model Live Kustom (Manual)",
+                            placeholder = "cth. gemini-3.8-live",
+                            leadingIcon = Icons.Filled.Bolt,
+                            monospace = true,
+                            singleLine = true,
+                            showClearButton = editable,
+                            enabled = editable,
+                            inputTestTag = "live_model_custom_input",
+                            accent = colors.emerald,
+                            helperText = when {
+                                cleanedDraft.isNotBlank() || !isPresetActive -> {
+                                    val protoText = if (previewProtocol == LiveProtocolMode.LIVE_INTERACTIONS) {
+                                        "Live Interactions (full-duplex, tanpa input teks)"
+                                    } else if (LiveModelCatalog.supportsInteractionsWebRtc(previewModelId)) {
+                                        "BidiGenerateContent (WebRTC / WebSocket · mendukung input teks)"
+                                    } else {
+                                        "BidiGenerateContent (otomatis WebSocket · mendukung input teks)"
+                                    }
+                                    "Protokol: $protoText"
+                                }
+                                else -> "Masukkan ID model Live Gemini lain (awalan models/ dibersihkan otomatis)."
+                            },
+                        )
+
+                        StudioInteractiveSurface(
+                            onClick = {
+                                if (canApplyCustomModel) {
+                                    val normalized = LiveModelCatalog.normalizeLiveModelId(cleanedDraft)
+                                    onSelectModel(normalized)
+                                }
+                            },
+                            enabled = canApplyCustomModel,
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (canApplyCustomModel) colors.emerald.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.35f),
+                            borderColor = if (canApplyCustomModel) colors.emerald.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("live_model_custom_apply_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = if (canApplyCustomModel) colors.emerald else colors.mutedForeground,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (!editable) {
+                                        "Terkunci selama sesi aktif"
+                                    } else if (cleanedDraft.isNotBlank() && cleanedDraft.equals(normalizedActiveModel, ignoreCase = true)) {
+                                        "ID Model Sudah Aktif"
+                                    } else {
+                                        "Terapkan ID Model"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (canApplyCustomModel) colors.emerald else colors.mutedForeground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
@@ -330,23 +490,30 @@ internal fun LiveSessionSettingsPanel(
                         letterSpacing = 0.7.sp,
                         color = colors.mutedForeground,
                     )
+                    val activeSupportsWebRtc = LiveModelCatalog.supportsInteractionsWebRtc(snapshot.activeModelId)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         LiveModelCatalog.PRESET_TRANSPORTS.forEach { preset ->
-                            val selected = snapshot.activeTransportMode == preset.mode
-                            val tag = if (preset.mode == LiveTransportMode.WEBRTC) {
+                            val isWebRtcOption = preset.mode == LiveTransportMode.WEBRTC
+                            val optionEnabled = editable && (!isWebRtcOption || activeSupportsWebRtc)
+                            val effectiveSelected = if (activeSupportsWebRtc) {
+                                snapshot.activeTransportMode == preset.mode
+                            } else {
+                                !isWebRtcOption
+                            }
+                            val tag = if (isWebRtcOption) {
                                 "live_transport_option_webrtc"
                             } else {
                                 "live_transport_option_websocket"
                             }
                             StudioInteractiveSurface(
-                                onClick = { if (editable) onSelectTransportMode(preset.mode) },
-                                enabled = editable,
+                                onClick = { if (optionEnabled) onSelectTransportMode(preset.mode) },
+                                enabled = optionEnabled,
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (selected) colors.primary.copy(alpha = 0.14f) else colors.secondary.copy(alpha = 0.42f),
-                                borderColor = if (selected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.58f),
+                                color = if (effectiveSelected) colors.primary.copy(alpha = 0.14f) else colors.secondary.copy(alpha = 0.42f),
+                                borderColor = if (effectiveSelected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.58f),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag(tag),
@@ -366,12 +533,12 @@ internal fun LiveSessionSettingsPanel(
                                             text = preset.name,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (selected) colors.primary else colors.foreground,
+                                            color = if (effectiveSelected) colors.primary else colors.foreground,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        if (selected) {
+                                        if (effectiveSelected) {
                                             Icon(
                                                 imageVector = Icons.Filled.Check,
                                                 contentDescription = "Transport terpilih",
@@ -381,11 +548,11 @@ internal fun LiveSessionSettingsPanel(
                                         }
                                     }
                                     Text(
-                                        text = preset.badge,
+                                        text = if (isWebRtcOption && !activeSupportsWebRtc) "WS ONLY" else preset.badge,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 9.sp,
-                                        color = if (selected) colors.primary else colors.mutedForeground,
+                                        color = if (effectiveSelected) colors.primary else colors.mutedForeground,
                                     )
                                 }
                             }
@@ -393,10 +560,15 @@ internal fun LiveSessionSettingsPanel(
                     }
 
                     Text(
-                        text = if (snapshot.activeTransportMode == LiveTransportMode.WEBRTC) {
-                            "WebRTC (UDP) memberi latensi paling responsif dan tetap terkunci sesuai pilihanmu (tanpa pindah otomatis). Gunakan WebSocket (TCP) jika firewall memblokir UDP atau butuh input teks terpisah."
-                        } else {
-                            "WebSocket (TCP) mengutamakan paket utuh di jaringan lemah dan mendukung input teks terpisah pada Gemini Live 1."
+                        text = when {
+                            !activeSupportsWebRtc -> {
+                                val normalized = LiveModelCatalog.normalizeLiveModelId(snapshot.activeModelId)
+                                "$normalized memakai BidiGenerateContent, sehingga otomatis terhubung lewat WebSocket (TCP). WebRTC (UDP) hanya tersedia untuk Gemini Live 1 & Duplex."
+                            }
+                            snapshot.activeTransportMode == LiveTransportMode.WEBRTC ->
+                                "WebRTC (UDP) memberi latensi paling responsif dan tetap terkunci sesuai pilihanmu (tanpa pindah otomatis). Gunakan WebSocket (TCP) jika firewall memblokir UDP atau butuh input teks terpisah."
+                            else ->
+                                "WebSocket (TCP) mengutamakan paket utuh di jaringan lemah dan mendukung input teks terpisah pada model non-duplex (seperti Gemini Live 1 & Gemini 3.8 Live)."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.mutedForeground,
@@ -423,6 +595,80 @@ internal fun LiveSessionSettingsPanel(
                         accent = colors.violet,
                         tagPrefix = "live_ui_subagent",
                     )
+                }
+            }
+
+            // Card 1A-0: Mode Sesi Live (Mode Obrolan vs Mode Kendali) — Always editable live!
+            item(key = "section_interaction_mode") {
+                SettingsGroupCard(
+                    title = "MODE SESI LIVE",
+                    icon = Icons.Filled.Tune,
+                    accent = colors.primary,
+                    subtitle = "Langsung berlaku meski sesi sedang aktif.",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LiveInteractionMode.entries.forEach { mode ->
+                            val selected = snapshot.interactionMode == mode
+                            val accent = if (mode == LiveInteractionMode.KENDALI) colors.emerald else colors.primary
+                            StudioInteractiveSurface(
+                                onClick = { onSelectInteractionMode(mode) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) accent.copy(alpha = 0.14f) else colors.secondary.copy(alpha = 0.42f),
+                                borderColor = if (selected) accent.copy(alpha = 0.62f) else colors.border.copy(alpha = 0.58f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("live_mode_option_${mode.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = mode.displayName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.foreground,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = colors.background.copy(alpha = 0.72f),
+                                            ) {
+                                                Text(
+                                                    text = mode.badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 9.sp,
+                                                    color = if (selected) accent else colors.mutedForeground,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = mode.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.mutedForeground,
+                                        )
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = "Mode terpilih",
+                                            tint = accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

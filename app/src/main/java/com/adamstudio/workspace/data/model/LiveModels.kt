@@ -61,6 +61,24 @@ enum class LivePersonaStyle(
     ),
 }
 
+@Serializable
+enum class LiveInteractionMode(
+    val displayName: String,
+    val badge: String,
+    val description: String,
+) {
+    OBROLAN(
+        displayName = "Mode Obrolan",
+        badge = "SUARA",
+        description = "Percakapan dua arah penuh. AI selalu merespons dengan suara sambil tetap bisa menjalankan perintah.",
+    ),
+    KENDALI(
+        displayName = "Mode Kendali",
+        badge = "HENING",
+        description = "Fokus eksekusi perintah perangkat tanpa narasi berlebih. AI hanya berbicara saat ditanya, terjadi error, atau butuh konfirmasi.",
+    ),
+}
+
 enum class LiveNetworkQuality {
     UNKNOWN,
     GOOD,
@@ -94,6 +112,8 @@ data class LiveModelPreset(
 object LiveModelCatalog {
     const val DEFAULT_LIVE_MODEL_ID = "gemini-live-1"
     const val DUPLEX_LIVE_MODEL_ID = "gemini-live-duplex-1"
+    const val GEMINI_38_LIVE_MODEL_ID = "gemini-3.8-live"
+    const val GEMINI_38_LIVE_EXTENDED_THINKING_MODEL_ID = "gemini-3.8-live-extended-thinking"
     const val DEFAULT_VOICE_NAME = "Zephyr"
     const val DEFAULT_FPS = 2
     const val MAX_FPS = 5
@@ -108,7 +128,7 @@ object LiveModelCatalog {
         LiveModelPreset(
             id = DEFAULT_LIVE_MODEL_ID,
             name = "Gemini Live 1",
-            description = "Model Live stabil untuk suara dua arah, layar real-time, & teks cepat (mode WebSocket).",
+            description = "Model Live stabil untuk suara dua arah, layar real-time, & teks cepat (WebRTC / WebSocket).",
             badge = "DEFAULT",
         ),
         LiveModelPreset(
@@ -117,19 +137,31 @@ object LiveModelCatalog {
             description = "Full-duplex audio-visual (Live Interactions API): mendengar & melihat layar terus-menerus tanpa input teks terpisah.",
             badge = "BETA",
         ),
+        LiveModelPreset(
+            id = GEMINI_38_LIVE_MODEL_ID,
+            name = "Gemini 3.8 Live",
+            description = "Dialog real-time latensi rendah dengan tool calling asinkron (otomatis WebSocket BidiGenerateContent).",
+            badge = "WS LIVE",
+        ),
+        LiveModelPreset(
+            id = GEMINI_38_LIVE_EXTENDED_THINKING_MODEL_ID,
+            name = "Gemini 3.8 Live Extended Thinking",
+            description = "Model audio presisi tinggi untuk tugas kompleks dengan penalaran mendalam (otomatis WebSocket BidiGenerateContent).",
+            badge = "THINKING",
+        ),
     )
 
     val PRESET_TRANSPORTS: List<LiveTransportPreset> = listOf(
         LiveTransportPreset(
             mode = LiveTransportMode.WEBRTC,
             name = "WebRTC (UDP)",
-            description = "Latensi terendah untuk HP: audio & layar mengalir via RTP/UDP dengan AEC bawaan & event di DataChannel.",
+            description = "Latensi terendah untuk model Interactions Live (Gemini Live 1 & Duplex). Model Bidi seperti Gemini 3.8 Live otomatis memakai WebSocket.",
             badge = "LOW LATENCY",
         ),
         LiveTransportPreset(
             mode = LiveTransportMode.WEBSOCKET,
             name = "WebSocket (TCP)",
-            description = "Fallback stabil jika jaringan/firewall memblokir UDP. Mendukung teks & event proaktif pada Gemini Live 1.",
+            description = "Wajib untuk Gemini 3.8 Live / BidiGenerateContent, atau fallback stabil jika UDP diblokir.",
             badge = "STABLE",
         ),
     )
@@ -145,9 +177,14 @@ object LiveModelCatalog {
 
     fun normalizeLiveModelId(raw: String?): String {
         val cleaned = raw?.trim().orEmpty()
-            .removePrefix("models/")
+            .replace(Regex("^models/", RegexOption.IGNORE_CASE), "")
             .trim()
         return cleaned.ifBlank { DEFAULT_LIVE_MODEL_ID }
+    }
+
+    fun isPresetLiveModel(modelId: String?): Boolean {
+        val normalized = normalizeLiveModelId(modelId)
+        return PRESET_LIVE_MODELS.any { it.id.equals(normalized, ignoreCase = true) }
     }
 
     fun normalizeVoiceName(raw: String?): String {
@@ -155,9 +192,25 @@ object LiveModelCatalog {
         return cleaned.ifBlank { DEFAULT_VOICE_NAME }
     }
 
+    /**
+     * Only Google's Live Interactions models (`gemini-live-1` and `gemini-live-duplex-*`)
+     * accept `/v1beta/interactions/{id}:webrtc`. Standard Live API models (`gemini-3.8-live`,
+     * `gemini-3.8-live-extended-thinking`, `gemini-2.5-flash-native-audio-*`, etc.) MUST use
+     * `BidiGenerateContent` WebSocket instead or `/v1beta/interactions` returns HTTP 400.
+     */
+    fun supportsInteractionsWebRtc(modelId: String?): Boolean {
+        val normalized = normalizeLiveModelId(modelId)
+        return normalized.equals(DEFAULT_LIVE_MODEL_ID, ignoreCase = true) ||
+            normalized.equals(DUPLEX_LIVE_MODEL_ID, ignoreCase = true) ||
+            normalized.contains("duplex", ignoreCase = true)
+    }
+
     fun protocolForModel(modelId: String?): LiveProtocolMode {
         val normalized = normalizeLiveModelId(modelId)
-        return if (normalized.equals(DUPLEX_LIVE_MODEL_ID, ignoreCase = true)) {
+        return if (
+            normalized.equals(DUPLEX_LIVE_MODEL_ID, ignoreCase = true) ||
+            normalized.contains("duplex", ignoreCase = true)
+        ) {
             LiveProtocolMode.LIVE_INTERACTIONS
         } else {
             LiveProtocolMode.BIDI_GENERATE_CONTENT
@@ -190,6 +243,7 @@ data class LiveSessionConfig(
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
     val systemInstruction: String = LiveModelCatalog.DEFAULT_SYSTEM_INSTRUCTION,
     val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
+    val interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
     val fps: Int = LiveModelCatalog.DEFAULT_FPS,
     val jpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
     val maxFrameEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
@@ -216,6 +270,7 @@ data class LiveSessionUiState(
     val activeTransportMode: LiveTransportMode = LiveTransportMode.WEBRTC,
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
     val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
+    val interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
     val framesSent: Int = 0,
     val audioChunksSent: Int = 0,
     val audioChunksReceived: Int = 0,

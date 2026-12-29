@@ -11,6 +11,7 @@ import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.JarvisMemorySnapshot
 import com.adamstudio.workspace.data.model.LiveCapabilitiesStatus
 import com.adamstudio.workspace.data.model.LiveConnectionState
+import com.adamstudio.workspace.data.model.LiveInteractionMode
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LivePendingActionApproval
@@ -29,6 +30,7 @@ import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.LiveSessionTransport
 import com.adamstudio.workspace.data.remote.LiveToolCall
 import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.harness.live.LiveInteractionModePolicy
 import com.adamstudio.workspace.harness.live.LivePrivacyGuard
 import com.adamstudio.workspace.harness.live.LivePromptCatalog
 import com.adamstudio.workspace.harness.live.LiveToolRegistry
@@ -111,7 +113,10 @@ internal class LiveSessionCoordinator(
     private val initialAccessibilityStatus = LiveDeviceControlBridge.getAccessibilityStatus(host.application)
     private val initialCapabilitiesStatus = LivePersonalSenseTools.inspectCapabilitiesStatus(host.application)
 
-    private var activeTransportMode: LiveTransportMode = effectiveTransportMode(host.settings.value.liveTransportMode)
+    private var activeTransportMode: LiveTransportMode = effectiveTransportMode(
+        requested = host.settings.value.liveTransportMode,
+        modelId = host.settings.value.liveModelId,
+    )
 
     private val activeTransport: LiveSessionTransport
         get() = if (activeTransportMode == LiveTransportMode.WEBRTC && webRtcClient != null) {
@@ -120,8 +125,14 @@ internal class LiveSessionCoordinator(
             liveClient
         }
 
-    private fun effectiveTransportMode(requested: LiveTransportMode): LiveTransportMode =
-        if (requested == LiveTransportMode.WEBRTC && webRtcClient == null) {
+    private fun effectiveTransportMode(
+        requested: LiveTransportMode,
+        modelId: String = host.settings.value.liveModelId,
+    ): LiveTransportMode =
+        if (
+            requested == LiveTransportMode.WEBRTC &&
+            (webRtcClient == null || !LiveModelCatalog.supportsInteractionsWebRtc(modelId))
+        ) {
             LiveTransportMode.WEBSOCKET
         } else {
             requested
@@ -133,6 +144,7 @@ internal class LiveSessionCoordinator(
             activeTransportMode = activeTransportMode,
             voiceName = LiveModelCatalog.normalizeVoiceName(host.settings.value.liveVoiceName),
             personaStyle = host.settings.value.livePersonaStyle,
+            interactionMode = host.settings.value.liveInteractionMode,
             deviceControlEnabled = host.settings.value.liveDeviceControlEnabled,
             streamFps = host.settings.value.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
             streamJpegQuality = host.settings.value.liveJpegQuality.coerceIn(30, 95),
@@ -208,6 +220,10 @@ internal class LiveSessionCoordinator(
     private var lastMonitoredPackage: String = ""
     @Volatile
     private var lastMonitorSignature: Long = 0L
+    @Volatile
+    private var suppressModelAudioForTurn: Boolean = false
+    @Volatile
+    private var lastCompletedUserUtterance: String = ""
 
     init {
         actionExecutor.watchRuleEngine.onRulesChanged = { syncWatchRulesState() }
@@ -227,7 +243,7 @@ internal class LiveSessionCoordinator(
                 host.settings.collect { cfg ->
                     val state = _uiState.value.connectionState
                     if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
-                        val effectiveMode = effectiveTransportMode(cfg.liveTransportMode)
+                        val effectiveMode = effectiveTransportMode(cfg.liveTransportMode, cfg.liveModelId)
                         activeTransportMode = effectiveMode
                         _uiState.update {
                             it.copy(
@@ -235,6 +251,7 @@ internal class LiveSessionCoordinator(
                                 activeTransportMode = effectiveMode,
                                 voiceName = LiveModelCatalog.normalizeVoiceName(cfg.liveVoiceName),
                                 personaStyle = cfg.livePersonaStyle,
+                                interactionMode = cfg.liveInteractionMode,
                                 deviceControlEnabled = cfg.liveDeviceControlEnabled,
                                 streamFps = cfg.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
                                 streamJpegQuality = cfg.liveJpegQuality.coerceIn(30, 95),
@@ -324,7 +341,10 @@ internal class LiveSessionCoordinator(
                     val header = notif.title.ifBlank { notif.appLabel }
                     val snippet = notif.text.ifBlank { "(tanpa teks)" }.take(140)
                     appendSystemTranscript("Notifikasi masuk (${notif.appLabel}): $header — $snippet")
-                    if (activeTransport.supportsTextInput && LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)) {
+                    if (_uiState.value.interactionMode == LiveInteractionMode.OBROLAN &&
+                        activeTransport.supportsTextInput &&
+                        LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)
+                    ) {
                         activeTransport.sendTextMessage(
                             "[INCOMING_NOTIFICATION] app=${notif.appLabel} title=${header.take(80)} text=${notif.text.take(180)} canReply=${notif.canReply} key=${notif.key}",
                         )
@@ -481,13 +501,29 @@ internal class LiveSessionCoordinator(
         if (clean != curSettings.liveModelId) {
             host.updateSettings(curSettings.copy(liveModelId = clean))
         }
-        _uiState.update { it.copy(activeModelId = clean) }
+        val state = _uiState.value.connectionState
+        if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
+            val effective = effectiveTransportMode(curSettings.liveTransportMode, clean)
+            activeTransportMode = effective
+            _uiState.update { it.copy(activeModelId = clean, activeTransportMode = effective) }
+            syncFrameBridgeCallbacks(activeTransport)
+            if (curSettings.liveTransportMode == LiveTransportMode.WEBRTC &&
+                effective == LiveTransportMode.WEBSOCKET &&
+                webRtcClient != null
+            ) {
+                host.showToast("Model Live diatur ke $clean · otomatis memakai WebSocket (BidiGenerateContent)")
+                return
+            }
+        } else {
+            _uiState.update { it.copy(activeModelId = clean) }
+        }
         host.showToast("Model Live diatur ke $clean")
     }
 
     fun selectTransportMode(mode: LiveTransportMode) {
-        val effective = effectiveTransportMode(mode)
         val curSettings = host.settings.value
+        val activeModel = LiveModelCatalog.normalizeLiveModelId(_uiState.value.activeModelId.ifBlank { curSettings.liveModelId })
+        val effective = effectiveTransportMode(mode, activeModel)
         if (curSettings.liveTransportMode != mode) {
             host.updateSettings(curSettings.copy(liveTransportMode = mode))
         }
@@ -496,6 +532,10 @@ internal class LiveSessionCoordinator(
             activeTransportMode = effective
             _uiState.update { it.copy(activeTransportMode = effective) }
             syncFrameBridgeCallbacks(activeTransport)
+        }
+        if (mode == LiveTransportMode.WEBRTC && effective == LiveTransportMode.WEBSOCKET && webRtcClient != null) {
+            host.showToast("$activeModel memakai WebSocket (BidiGenerateContent). WebRTC hanya untuk Gemini Live 1 & Duplex.")
+            return
         }
         val label = if (effective == LiveTransportMode.WEBRTC) "WebRTC (UDP)" else "WebSocket (TCP)"
         host.showToast("Transport Live diatur ke $label")
@@ -517,6 +557,29 @@ internal class LiveSessionCoordinator(
         }
         _uiState.update { it.copy(personaStyle = style) }
         host.showToast("Persona Live diatur ke ${style.displayName}")
+    }
+
+    fun selectLiveInteractionMode(mode: LiveInteractionMode) {
+        val curSettings = host.settings.value
+        if (curSettings.liveInteractionMode != mode) {
+            host.updateSettings(curSettings.copy(liveInteractionMode = mode))
+        }
+        activeSessionConfig = activeSessionConfig.copy(interactionMode = mode)
+        if (mode == LiveInteractionMode.OBROLAN) {
+            suppressModelAudioForTurn = false
+            activeTransport.setOutputAudioMuted(false)
+        } else {
+            // Arm silent output only when next command runs; keep idle speech clear until then.
+            suppressModelAudioForTurn = false
+        }
+        _uiState.update { it.copy(interactionMode = mode) }
+        host.showToast(
+            if (mode == LiveInteractionMode.KENDALI) {
+                "Mode Kendali aktif (eksekusi hening)"
+            } else {
+                "Mode Obrolan aktif (suara penuh)"
+            },
+        )
     }
 
     fun setAutoOverlayEnabled(enabled: Boolean) {
@@ -867,7 +930,7 @@ internal class LiveSessionCoordinator(
         val settings = host.settings.value
         val modelId = LiveModelCatalog.normalizeLiveModelId(settings.liveModelId)
         val voiceName = LiveModelCatalog.normalizeVoiceName(settings.liveVoiceName)
-        val transportMode = effectiveTransportMode(settings.liveTransportMode)
+        val transportMode = effectiveTransportMode(settings.liveTransportMode, modelId)
         val keys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
         if (keys.isEmpty()) {
             // Category A.2 fix: never keep stale projection intent when start fails due to missing API key.
@@ -923,12 +986,14 @@ internal class LiveSessionCoordinator(
             capabilitiesSummary = capsSummary,
             memoryPromptContext = memContext,
             workspaceTelemetryContext = workspaceTelemetry,
+            interactionMode = settings.liveInteractionMode,
         )
         activeSessionConfig = LiveSessionConfig(
             modelId = modelId,
             voiceName = voiceName,
             systemInstruction = resolvedSystemInstruction,
             personaStyle = settings.livePersonaStyle,
+            interactionMode = settings.liveInteractionMode,
             fps = settings.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
             jpegQuality = settings.liveJpegQuality.coerceIn(30, 95),
             maxFrameEdgePx = settings.liveMaxFrameEdgePx.coerceIn(384, 1280),
@@ -952,6 +1017,7 @@ internal class LiveSessionCoordinator(
                 activeTransportMode = transportMode,
                 voiceName = voiceName,
                 personaStyle = settings.livePersonaStyle,
+                interactionMode = settings.liveInteractionMode,
                 deviceControlEnabled = settings.liveDeviceControlEnabled,
                 streamFps = activeSessionConfig.fps,
                 streamJpegQuality = activeSessionConfig.jpegQuality,
@@ -991,6 +1057,7 @@ internal class LiveSessionCoordinator(
                         capabilitiesSummary = capsSummary,
                         memoryPromptContext = jarvisMemoryStore.formatPromptContext(freshMem),
                         workspaceTelemetryContext = workspaceTelemetry,
+                        interactionMode = settings.liveInteractionMode,
                     ),
                 )
             }
@@ -1093,6 +1160,15 @@ internal class LiveSessionCoordinator(
             host.showToast("Model ${activeSessionConfig.modelId} (Interactions API) hanya mendukung suara & layar real-time, bukan teks terpisah.")
             return false
         }
+        // Preempt any stale UI mission when the user sends a fresh text instruction.
+        cancelActiveUiMissions("Digantikan oleh instruksi teks baru pengguna.")
+        lastCompletedUserUtterance = clean
+        val allowSpeech = LiveInteractionModePolicy.shouldSpeakForUserUtterance(_uiState.value.interactionMode, clean)
+        suppressModelAudioForTurn = !allowSpeech
+        activeTransport.setOutputAudioMuted(!allowSpeech)
+        if (!allowSpeech && !activeTransport.ownsAudioPipeline) {
+            audioEngine.interruptPlayback()
+        }
         LiveScreenShareBridge.requestImmediateFrame()
         val sent = activeTransport.sendTextMessage(clean)
         if (sent) {
@@ -1133,13 +1209,17 @@ internal class LiveSessionCoordinator(
         LiveScreenShareBridge.setLowBandwidthMode(false)
         activeUserTranscriptId = null
         lastFinalizedUserTranscript = ""
+        lastCompletedUserUtterance = ""
+        suppressModelAudioForTurn = false
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
 
         persistTranscriptIfNeeded()
 
         LiveScreenShareBridge.onFrameArgb = null
+        liveClient.setOutputAudioMuted(false)
         liveClient.disconnect()
+        webRtcClient?.setOutputAudioMuted(false)
         webRtcClient?.disconnect()
         audioEngine.stop()
         overlayController.hide()
@@ -1271,7 +1351,7 @@ internal class LiveSessionCoordinator(
 
                 override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {
                     if (myGen != transportGeneration.get()) return
-                    if (!transport.ownsAudioPipeline) {
+                    if (!suppressModelAudioForTurn && !transport.ownsAudioPipeline) {
                         audioEngine.enqueueOutputPcm(pcmBytes, sampleRateHz)
                     }
                     _uiState.update {
@@ -1285,13 +1365,14 @@ internal class LiveSessionCoordinator(
                     isModelSpeaking: Boolean,
                 ) {
                     if (myGen != transportGeneration.get()) return
+                    val effectiveSpeaking = isModelSpeaking && !suppressModelAudioForTurn
                     _uiState.update { cur ->
                         val nextStatus = if (
                             cur.connectionState == LiveConnectionState.LIVE &&
                             !cur.isExecutingAction &&
-                            cur.isModelSpeaking != isModelSpeaking
+                            cur.isModelSpeaking != effectiveSpeaking
                         ) {
-                            if (isModelSpeaking) {
+                            if (effectiveSpeaking) {
                                 "LIVE · AI sedang berbicara…"
                             } else {
                                 buildLiveListeningStatus(cur)
@@ -1302,7 +1383,7 @@ internal class LiveSessionCoordinator(
                         cur.copy(
                             audioChunksSent = cur.audioChunksSent + micSentDelta.coerceAtLeast(0),
                             audioChunksReceived = cur.audioChunksReceived + speakerReceivedDelta.coerceAtLeast(0),
-                            isModelSpeaking = isModelSpeaking,
+                            isModelSpeaking = effectiveSpeaking,
                             statusMessage = nextStatus,
                         )
                     }
@@ -1353,6 +1434,18 @@ internal class LiveSessionCoordinator(
                             } else {
                                 text
                             }
+                            if (completedText.isNotBlank()) {
+                                lastCompletedUserUtterance = completedText
+                                val allowSpeech = LiveInteractionModePolicy.shouldSpeakForUserUtterance(
+                                    _uiState.value.interactionMode,
+                                    completedText,
+                                )
+                                suppressModelAudioForTurn = !allowSpeech
+                                activeTransport.setOutputAudioMuted(!allowSpeech)
+                                if (!allowSpeech && !transport.ownsAudioPipeline) {
+                                    audioEngine.interruptPlayback()
+                                }
+                            }
                             maybeAutoInstallSkipAdsFromUserSpeech(completedText)
                         }
                     }
@@ -1401,6 +1494,8 @@ internal class LiveSessionCoordinator(
 
                 override fun onInterrupted() {
                     if (myGen != transportGeneration.get()) return
+                    // Preempt any stuck UI mission when the user interrupts with a new voice directive.
+                    cancelActiveUiMissions("Diinterupsi oleh perintah suara baru pengguna.")
                     if (!transport.ownsAudioPipeline) {
                         audioEngine.interruptPlayback()
                     }
@@ -1830,7 +1925,13 @@ internal class LiveSessionCoordinator(
                         )
                     }
                     appendNewTranscript(role = "action", text = actionLabel, isFinal = true)
-                    if (activeTransport.supportsTextInput && LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)) {
+                    if (LiveInteractionModePolicy.shouldForwardWatcherEventToModel(
+                            mode = _uiState.value.interactionMode,
+                            isNotifyOnly = false,
+                        ) &&
+                        activeTransport.supportsTextInput &&
+                        LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)
+                    ) {
                         activeTransport.sendTextMessage("[WATCHER_EVENT] Executed $actionLabel on $fgPkg.")
                     }
                 }
@@ -1839,7 +1940,13 @@ internal class LiveSessionCoordinator(
                 syncWatchRulesState()
                 val note = "Terdeteksi di layar: ${match.matchedLabel}"
                 appendSystemTranscript(note)
-                if (activeTransport.supportsTextInput && LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)) {
+                if (LiveInteractionModePolicy.shouldForwardWatcherEventToModel(
+                        mode = _uiState.value.interactionMode,
+                        isNotifyOnly = true,
+                    ) &&
+                    activeTransport.supportsTextInput &&
+                    LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)
+                ) {
                     activeTransport.sendTextMessage("[WATCHER_EVENT] Target appeared on $fgPkg: ${match.matchedLabel}")
                 }
             }
@@ -1872,9 +1979,9 @@ internal class LiveSessionCoordinator(
         if (calls.isEmpty()) return
         for (call in calls) {
             val canonicalIncoming = LiveToolRegistry.resolve(call.name)?.name ?: call.name.trim()
-            // Preempt any stale/stuck UI mission when a newer voice command spawns a fresh one
-            // so corrections (e.g. changing time/target mid-flight) never deadlock behind the old run.
-            if (canonicalIncoming == "delegate_ui_mission") {
+            // Preempt any stale/stuck UI mission whenever a new command/action tool arrives
+            // so corrections (e.g. open_app, global_action, changing alarm time) never deadlock behind the old run.
+            if (LiveInteractionModePolicy.shouldPreemptActiveMissionForTool(canonicalIncoming)) {
                 cancelActiveUiMissions("Digantikan oleh perintah baru pengguna.")
             }
             val jobKey = call.id.ifBlank { "${call.name}_${UUID.randomUUID()}" }
@@ -1928,6 +2035,9 @@ internal class LiveSessionCoordinator(
                                 reason = LivePrivacyGuard.approvalReason(canonicalTool, parsedArgs, activePkg),
                                 targetPackage = activePkg,
                             )
+                            // Always unmute output audio so the user hears/notices sensitive approval prompts.
+                            suppressModelAudioForTurn = false
+                            activeTransport.setOutputAudioMuted(false)
                             val deferred = CompletableDeferred<Boolean>()
                             pendingApprovalDeferred = deferred
                             _uiState.update { it.copy(pendingActionApproval = approval) }
@@ -1983,6 +2093,21 @@ internal class LiveSessionCoordinator(
                             text = if (ok) result.summaryLabel else "Gagal: ${result.summaryLabel}",
                             isFinal = true,
                         )
+                        val allowSpeechAfterTool = LiveInteractionModePolicy.shouldSpeakForToolResult(
+                            mode = _uiState.value.interactionMode,
+                            canonicalTool = canonicalTool,
+                            argsJson = parsedArgs,
+                            responseJson = result.responseJson,
+                            lastUserUtterance = lastCompletedUserUtterance,
+                        )
+                        suppressModelAudioForTurn = !allowSpeechAfterTool
+                        activeTransport.setOutputAudioMuted(!allowSpeechAfterTool)
+                        if (!allowSpeechAfterTool && !activeTransport.ownsAudioPipeline) {
+                            audioEngine.interruptPlayback()
+                        }
+                        if (!allowSpeechAfterTool && !result.responseJson.has("speechPolicy")) {
+                            result.responseJson.put("speechPolicy", "SILENT_MODE_NO_AUDIO")
+                        }
                         activeTransport.sendToolResponse(call.id, call.name, result.responseJson)
                     }
                 } catch (e: CancellationException) {

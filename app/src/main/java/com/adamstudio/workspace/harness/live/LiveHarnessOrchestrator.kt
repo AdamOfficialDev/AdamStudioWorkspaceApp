@@ -225,7 +225,7 @@ internal class LiveHarnessOrchestrator(
                 if (res.responseJson.optBoolean("ok", false) && !res.responseJson.has("note")) {
                     res.responseJson.put(
                         "note",
-                        "Aplikasi baru dibuka. Jika permintaan pengguna mencakup aksi di dalam aplikasi ini (set/buat/cari/pilih/ubah/dll.), TUGAS BELUM SELESAI — lanjutkan sekarang dengan delegate_ui_mission(goal=..., max_steps=12).",
+                        "Aplikasi berhasil dibuka. Jika pengguna hanya menyuruh membuka aplikasi, tugas selesai; gunakan delegate_ui_mission hanya jika pengguna memang meminta aksi lanjutan di dalamnya.",
                     )
                 }
                 res
@@ -244,7 +244,7 @@ internal class LiveHarnessOrchestrator(
                 if (res.responseJson.optBoolean("ok", false) && !res.responseJson.has("note")) {
                     res.responseJson.put(
                         "note",
-                        "Halaman Pengaturan Android dibuka. Jika pengguna meminta mengubah/mengaktifkan/menonaktifkan sesuatu di dalamnya, TUGAS BELUM SELESAI — lanjutkan sekarang dengan delegate_ui_mission(goal=..., max_steps=16).",
+                        "Halaman Pengaturan Android dibuka. Gunakan delegate_ui_mission hanya jika pengguna juga meminta mengubah opsi di dalamnya.",
                     )
                 }
                 res
@@ -1066,6 +1066,32 @@ internal class LiveHarnessOrchestrator(
                 full.optJSONArray("scrollContainers")?.let { put("scrollContainers", it) }
                 full.optJSONArray("elements")?.let { put("elements", it) }
             }
+        }
+
+        /**
+         * Serializes a screen snapshot within [maxChars] WITHOUT slicing JSON mid-element,
+         * keeping header metadata, scrollContainers, and as many complete interactive elements
+         * (including bottom-right FABs / action buttons) as fit inside the budget.
+         */
+        fun compactSnapshotSafe(full: JSONObject, maxChars: Int = 10_000): JSONObject {
+            val base = compactSnapshot(full)
+            val elements = base.optJSONArray("elements") ?: return base
+            if (base.toString().length <= maxChars) return base
+
+            val trimmed = JSONArray()
+            val wrapper = JSONObject(base.toString()).put("elements", trimmed)
+            var currentLen = wrapper.toString().length
+            for (i in 0 until elements.length()) {
+                val el = elements.optJSONObject(i) ?: continue
+                val elLen = el.toString().length + 1
+                if (currentLen + elLen > maxChars) {
+                    wrapper.put("elementsTruncated", true)
+                    break
+                }
+                trimmed.put(el)
+                currentLen += elLen
+            }
+            return wrapper
         }
     }
 }

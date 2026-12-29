@@ -1188,6 +1188,8 @@ class StudioViewModel(
     fun selectLiveVoice(voiceName: String) = liveSessionCoordinator.selectLiveVoice(voiceName)
     fun selectLivePersonaStyle(style: com.adamstudio.workspace.data.model.LivePersonaStyle) =
         liveSessionCoordinator.selectLivePersonaStyle(style)
+    fun selectLiveInteractionMode(mode: com.adamstudio.workspace.data.model.LiveInteractionMode) =
+        liveSessionCoordinator.selectLiveInteractionMode(mode)
     fun setLiveAutoOverlay(enabled: Boolean) = liveSessionCoordinator.setAutoOverlayEnabled(enabled)
     fun setLiveDeviceControlEnabled(enabled: Boolean) = liveSessionCoordinator.setDeviceControlEnabled(enabled)
     fun selectLiveFps(fps: Int) = liveSessionCoordinator.selectLiveFps(fps)

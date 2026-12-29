@@ -94,6 +94,13 @@ object LiveElementMatcher {
         setOf("aplikasi", "apps", "kelola aplikasi", "manage apps"),
         setOf("tentang ponsel", "about phone", "tentang perangkat", "about device"),
         setOf("navigasi ke atas", "navigate up"),
+        // --- Universal Messaging, Status/Updates, Composer & Alarm Synonyms ---
+        setOf("pembaruan", "updates", "status", "status saya", "my status", "stories", "cerita"),
+        setOf("buat status", "create status", "tambah status", "add status", "tulis status", "type a status", "ketik status", "status teks", "text status"),
+        setOf("ketik pesan", "type a message", "tulis pesan", "write a message", "pesan baru", "new message", "keterangan", "caption", "tambah keterangan", "add a caption"),
+        setOf("kirim status", "posting", "post", "unggah", "upload", "publikasikan", "publish", "send_btn", "send_button", "fab_send", "btn_send"),
+        setOf("alarm", "set alarm", "tambah alarm", "add alarm", "alarm baru", "new alarm", "jam", "hour", "menit", "minute"),
+        setOf("ubah", "edit", "pensil", "pencil", "compose", "tulis"),
     )
 
     /**

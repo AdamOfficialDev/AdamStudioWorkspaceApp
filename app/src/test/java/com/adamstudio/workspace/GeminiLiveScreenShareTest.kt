@@ -2703,6 +2703,77 @@ class GeminiLiveScreenShareTest {
     }
 
     @Test
+    fun `coordinator auto-routes gemini-3_8-live and extended thinking to WebSocket without hitting Interactions WebRTC and restores WebRTC for Interactions presets`() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+        val host = FakeCoordinatorHost(
+            application = app,
+            scope = scope,
+            initialSettings = AppSettings(
+                apiKey = "AIzaTestKey38Live",
+                liveModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                liveTransportMode = LiveTransportMode.WEBRTC,
+                liveAutoOverlay = false,
+            ),
+        )
+        val wsClient = FakeLiveClient()
+        val rtcClient = FakeWebRtcTransport()
+        val coordinator = LiveSessionCoordinator(
+            host = host,
+            keyPoolManager = KeyPoolCooldownManager(SettingsStore(app)),
+            liveClient = wsClient,
+            audioEngine = FakeLiveAudioEngine(),
+            webRtcClient = rtcClient,
+            overlayController = FakeLiveOverlayController(app, overlayAllowed = false),
+            actionExecutor = FakeActionExecutor(),
+            navigateToHome = {},
+            startServiceVoiceOnly = {},
+            startServiceScreenShare = { _, _, _ -> },
+            stopServiceProjectionOnly = {},
+            stopServiceAll = {},
+        )
+
+        // 1. Selecting gemini-3.8-live auto-switches effective transport to WEBSOCKET without overwriting WEBRTC preference
+        coordinator.selectLiveModel(LiveModelCatalog.GEMINI_38_LIVE_MODEL_ID)
+        runCurrent()
+        assertEquals(LiveTransportMode.WEBRTC, host.settingsFlow.value.liveTransportMode)
+        assertEquals(LiveTransportMode.WEBSOCKET, coordinator.uiState.value.activeTransportMode)
+        coordinator.startLiveSession()
+        advanceUntilIdle()
+        assertEquals(1, wsClient.connectCalls.size)
+        assertEquals(0, rtcClient.connectCalls.size)
+        wsClient.lastCallbacks?.onClosed(1000, "done")
+        runCurrent()
+
+        // 2. Selecting gemini-3.8-live-extended-thinking also routes strictly via WebSocket BidiGenerateContent
+        coordinator.selectLiveModel(LiveModelCatalog.GEMINI_38_LIVE_EXTENDED_THINKING_MODEL_ID)
+        runCurrent()
+        assertEquals(LiveTransportMode.WEBSOCKET, coordinator.uiState.value.activeTransportMode)
+        coordinator.startLiveSession()
+        advanceUntilIdle()
+        assertEquals(2, wsClient.connectCalls.size)
+        assertEquals(0, rtcClient.connectCalls.size)
+        wsClient.lastCallbacks?.onClosed(1000, "done")
+        runCurrent()
+
+        // 3. Trying to force WebRTC on gemini-3.8-live keeps effective transport on WEBSOCKET
+        coordinator.selectTransportMode(LiveTransportMode.WEBRTC)
+        runCurrent()
+        assertEquals(LiveTransportMode.WEBSOCKET, coordinator.uiState.value.activeTransportMode)
+
+        // 4. Switching back to gemini-live-1 restores saved WEBRTC transport automatically
+        coordinator.selectLiveModel(LiveModelCatalog.DEFAULT_LIVE_MODEL_ID)
+        runCurrent()
+        assertEquals(LiveTransportMode.WEBRTC, coordinator.uiState.value.activeTransportMode)
+        coordinator.startLiveSession()
+        advanceUntilIdle()
+        assertEquals(1, rtcClient.connectCalls.size)
+
+        coordinator.release()
+        scope.cancel()
+    }
+
+    @Test
     fun `webrtc SDP normalization handles CR whitespace blank answers and client async failure redacts secrets`() {
         // 1. Bare CR, trailing horizontal whitespace, intermediate blank lines, and blank inputs.
         assertEquals(

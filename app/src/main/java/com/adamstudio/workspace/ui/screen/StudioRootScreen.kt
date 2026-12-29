@@ -830,6 +830,7 @@ internal fun AdamStudioRootScreen(
                     onSelectTransportMode = viewModel::selectLiveTransportMode,
                     onSelectVoice = viewModel::selectLiveVoice,
                     onSelectPersonaStyle = viewModel::selectLivePersonaStyle,
+                    onSelectInteractionMode = viewModel::selectLiveInteractionMode,
                     onClearTranscripts = viewModel::clearLiveTranscripts,
                     onOpenSettings = {
                         viewModel.closeLiveSessionSheet()

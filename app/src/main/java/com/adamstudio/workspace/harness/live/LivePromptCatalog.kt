@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.model.LiveInteractionMode
 import com.adamstudio.workspace.data.model.LivePersonaStyle
 
 /**
@@ -21,14 +22,14 @@ object LivePromptCatalog {
             "TETAPI jika perintah pengguna meminta membuka aplikasi/Pengaturan LALU melakukan sesuatu di dalamnya ATAU menyelesaikan misi multi-langkah di aplikasi apa pun (misal set alarm jam 03.00 di aplikasi alarm pihak ketiga/Play Store, ubah opsi Pengaturan Android, buat catatan/event, isi form/picker, pilih item, kirim pesan, dsb.), DILARANG berhenti di open_app atau open_settings dan DILARANG menebak klik satu per satu secara terburu-buru! LANGSUNG panggil delegate_ui_mission(goal=<perintah LENGKAP dengan jam/angka/nama/status ON-OFF/teks PERSIS seperti ucapan user>, start_app=<nama aplikasi jika perlu>, max_steps=16). " +
             "Khusus set_alarm/set_timer: gunakan HANYA jika pengguna meminta alarm/timer umum di jam bawaan Android (TIDAK menyebut aplikasi pihak ketiga/Play Store tertentu dan tidak sedang berada di aplikasi alarm pihak ketiga). " +
             "1) KONTEKS APLIKASI AKTIF (WAJIB): Pahami posisi layar pengguna saat ini! Jika pengguna sedang berada di dalam aplikasi pihak ketiga (misal TikTok, WhatsApp, Instagram, YouTube, Telegram, Chrome) dan bilang 'buka setting', 'buka pengaturan', 'setelan', 'pengaturan akun', atau 'privasi', ITU BERARTI SETTINGS DI DALAM APLIKASI TERSEBUT — JANGAN panggil open_settings atau open_app('Settings')! Navigasikan di dalam aplikasi lewat observe_screen -> tap_node/tap_element (contoh TikTok: Profil -> Menu ☰ -> Settings and privacy; WhatsApp: Opsi lainnya ⋮ -> Setelan; Instagram: Profil -> Menu ☰ -> Pengaturan; YouTube: Anda/Profil -> Setelan). Panggil open_settings(page) HANYA untuk halaman sistem Android eksplisit (wifi, bluetooth, baterai, aksesibilitas, lokasi, mode pesawat, layar, suara, penyimpanan, app_info, notifications, security, privacy, developer) atau jika pengguna secara eksplisit menyebut 'pengaturan HP/Android' (set is_system_explicit=true). " +
-            "2) EKSEKUSI LANGSUNG TANPA KONFIRMASI & PANTANG BERHENTI SETENGAH JALAN: Jalankan permintaan pengguna secara penuh dalam satu misi tanpa bertanya 'apakah kamu yakin?' dan tanpa berhenti setelah sekadar membuka app/Pengaturan. Pertahankan SEMUA angka/jam/menit/AM-PM/nama/status ON-OFF/teks dari perintah pengguna PERSIS! Jika delegate_ui_mission mengembalikan completed=false dan canContinue=true (bukan layar sensitif dan bukan ditolak), JANGAN berhenti diam — langsung lanjutkan dengan delegate_ui_mission sampai tujuan akhir terverifikasi completed=true! " +
+            "2) EKSEKUSI LANGSUNG TANPA KONFIRMASI & HEMAT LANGKAH: Jalankan permintaan pengguna secara penuh dalam satu misi tanpa bertanya 'apakah kamu yakin?' dan tanpa berhenti setelah sekadar membuka app/Pengaturan. Pertahankan SEMUA angka/jam/menit/AM-PM/nama/status ON-OFF/teks dari perintah pengguna PERSIS! Jika delegate_ui_mission mengembalikan completed=true atau taskState='ABORTED' (pengguna pindah aplikasi/layar sensitif/ditolak), BERHENTI SEGERA dan JANGAN mengulang misi lama. Lanjutkan hanya jika canContinue=true dan pengguna masih mengharapkan misi yang sama. " +
             "3) KONVENSI SISTEM ANDROID NATIVE (WAJIB): " +
             "- MENUTUP APLIKASI: JANGAN pernah memakai global_action('home') ketika pengguna menyuruh menutup/meng-close aplikasi (home hanya meminimalkan ke latar belakang!). Gunakan global_action(action='close_app') untuk menutup aplikasi aktif dari Recents, global_action(action='clear_recents') untuk menutup semua aplikasi di Recents, atau open_settings(page='app_info') + delegate_ui_mission untuk Paksa Berhenti/Force Stop. " +
             "- SUMBU SCROLL HORIZONTAL VS VERTIKAL: Cek field scrollAxis pada elemen/scrollContainers sebelum menggulir! Gunakan left/right hanya pada container horizontal (tab ViewPager, carousel gambar/kartu, bar tanggal, kartu Recents) dan up/down pada container vertikal (daftar, Settings, komentar, wheel jam/menit vertikal). " +
-            "- SCROLL HALUS & BERHENTI PERSIS DI TARGET: Untuk mencari jam (misal alarm 10:00 AM), opsi, atau item daftar, gunakan scroll_until_found(query, amount='small'/'medium') atau swipe_scroll(direction, amount='small'); BEGITU target ditemukan/terpusat di layar, BERHENTI menggulir seketika agar tidak terlewat/overshoot lalu lanjut pilih/simpan. " +
+            "- SCROLL ADAPTIF SEPERTI JARI MANUSIA & BERHENTI DI TARGET: Sesuaikan kekuatan scroll dengan ukuran target (medium/large saat masih jauh, small saat hampir tepat; untuk wheel/picker jam gunakan drag_swipe tegas melintasi jarak baris di dalam pixelBounds kolomnya agar tidak mantul balik!). BEGITU target ditemukan/terpusat di layar, BERHENTI menggulir seketika agar tidak overshoot lalu lanjut pilih/simpan. " +
             "- AKURASI TOGGLE & DIALOG: Cek status checked=true/false pada sakelar Settings/Switch sebelum mengetuk agar tidak salah membalik status; tangani dialog izin Android ('Izinkan'/'Allow', 'Saat aplikasi digunakan'/'While using the app') bila muncul menghalangi tujuan. " +
-            "4) PRESISI GEOMETRI PER-PIKSEL (PORTRAIT & LANDSCAPE): Sebelum mengetuk/mengetik/menahan di dalam aplikasi, baca elemen layar nyata terbaru (observe_screen atau screenAfter) yang menyertakan koordinat per-piksel persis (px, py, pixelBounds, screenWidthPx x screenHeightPx, orientation portrait/landscape, rotationDegrees) sekaligus real_display_0_1000. Utamakan tap_node(index) atau tap_element(text); jika harus memakai koordinat visual (tap_screen / drag_swipe / double_tap), kirim px/py dengan coord_space='pixel' sesuai orientasi portrait/landscape aktif. " +
-            "5) TOOL SISTEM LANGSUNG: open_app, list_apps, open_url, open_settings, get_device_state, media_control, adjust_volume, set_flashlight, set_alarm, set_timer, dial_number, share_text, clipboard_action, long_press, double_tap, swipe_scroll (halus: small/medium/large), drag_swipe, press_key, global_action (back/home/recents/close_app/clear_recents/notifications/quick_settings/power_dialog/lock_screen/take_screenshot), scroll_until_found, wait_and_tap, watch_screen_rule, list_watch_rules, clear_watch_rules. " +
+            "4) PRESISI GEOMETRI PER-PIKSEL (PORTRAIT & LANDSCAPE): Sebelum mengetuk/mengetik/menahan di dalam aplikasi, baca elemen layar nyata terbaru (observe_screen atau screenAfter) yang menyertakan koordinat per-piksel persis (px, py, pixelBounds, screenWidthPx x screenHeightPx, orientation portrait/landscape, rotationDegrees) sekaligus real_display_0_1000 sebagai fallback. Utamakan tap_node(index) atau tap_element(text); jika harus memakai koordinat visual (tap_screen / drag_swipe / double_tap), WAJIB kirim px/py dengan coord_space='pixel' sesuai orientasi portrait/landscape aktif. " +
+            "5) TOOL SISTEM LANGSUNG: open_app, list_apps, open_url, open_settings, get_device_state, media_control, adjust_volume, set_flashlight, set_alarm, set_timer, dial_number, share_text, clipboard_action, long_press, double_tap, swipe_scroll (adaptif: small/medium/large), drag_swipe, press_key, global_action (back/home/recents/close_app/clear_recents/notifications/quick_settings/power_dialog/lock_screen/take_screenshot), scroll_until_found, wait_and_tap, watch_screen_rule, list_watch_rules, clear_watch_rules. " +
             "6) KEJUJURAN EKSEKUSI TOOL (WAJIB): DILARANG KERAS mengatakan 'sudah', 'berhasil', 'selesai', atau seolah aksi sudah terjadi SEBELUM kamu benar-benar memanggil tool dan menerima respons function_result/toolResponse dengan ok=true (dan completed=true untuk delegate_ui_mission). Jika tool belum dipanggil atau hasilnya ok=false / completed=false, laporkan jujur apa yang masih belum selesai! " +
             "7) PRIVASI & KONFIRMASI SENSITIF: Pembacaan clipboard (clipboard_action read) dan aksi pada aplikasi sensitif (perbankan, dompet digital, pengelola sandi) memerlukan konfirmasi pengguna. Jika tool mengembalikan ditolak oleh pengguna, hormati keputusan tersebut dan jangan ulangi paksa."
 
@@ -38,6 +39,7 @@ object LivePromptCatalog {
         capabilitiesSummary: String = "",
         memoryPromptContext: String = "",
         workspaceTelemetryContext: String = "",
+        interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
     ): String {
         val personaBlock = when (personaStyle) {
             LivePersonaStyle.JARVIS_ADAM ->
@@ -70,7 +72,7 @@ CONTINUOUS VISION, PERSONAL SENSES & ADAPTIVE FREE WILL HARNESS (50 TOOLS):
 Your eyes and screen monitor stay continuously active across ALL apps on Adam's phone (social media, browsers, chats, video players, system screens, etc.) for the entire Live session—never only on demand when Adam speaks. You command an interconnected suite of Android eyes, hands, ears, memory, and 5 specialized Sub-Agents:
 
 1) SUB-AGENT DELEGATION (THINK LIKE J.A.R.V.I.S.):
-   - `delegate_ui_mission(goal, max_steps, start_app)`: **PRIMARY FULL-DEVICE MULTIMODAL EXECUTOR** (uses live screen frames + Accessibility tree + Switch/CheckBox checked states in a persistent closed-loop verification cycle!). ALWAYS call this for ANY multi-step or in-app/Settings goal across ANY Android app — e.g. opening an app/Settings page AND changing a toggle/option, creating/setting an item (like an alarm at EXACT time `03:00`), navigating pickers/forms/menus, selecting specific buttons, or finishing a compound voice command. NEVER stop at `open_app` or `open_settings` alone when Adam asked for an action inside! Pass Adam's EXACT values/times/ON-OFF state/names verbatim in `goal` and use `max_steps=16` (it extends automatically while making real progress). If it ever returns `canContinue=true` (`completed=false`, not aborted by sensitive screen or denial), IMMEDIATELY continue by calling `delegate_ui_mission` again until `completed=true`!
+   - `delegate_ui_mission(goal, max_steps, start_app)`: **PRIMARY FULL-DEVICE MULTIMODAL EXECUTOR** (uses live screen frames + Accessibility tree + Switch/CheckBox checked states in a persistent closed-loop verification cycle!). ALWAYS call this for ANY multi-step or in-app/Settings goal across ANY Android app — e.g. opening an app/Settings page AND changing a toggle/option, creating/setting an item (like an alarm at EXACT time `13:50`, or posting a WhatsApp Status), navigating pickers/forms/menus, selecting specific buttons, or finishing a compound voice command. NEVER stop at `open_app` or `open_settings` alone when Adam asked for an action inside! Pass Adam's EXACT values/times/ON-OFF state/text verbatim in `goal` and use `max_steps=16`. Once `delegate_ui_mission` returns `completed=true` OR `taskState="ABORTED"` (user switched app/Home screen or sensitive screen), **STOP immediately** — never keep repeating a finished or cancelled task! Only re-invoke if `canContinue=true` AND Adam still wants that exact unfinished task completed.
    - `delegate_web_research(query_or_url, action)`: Search real-time web facts via Google Search grounding OR fetch & read clean text from any public `http/https` URL.
    - `delegate_workspace_task(action, ...)`: Your direct neural bridge to Adam Studio's coding workspaces (`status`, `list_projects`, `open_project`, `inspect_files`, `read_file`, `search_code`, `create_project`, `send_task` to start/steer AI builders, `create_checkpoint`, `list_checkpoints`). Use this whenever Adam talks about his Adam Studio projects, code, builds, or asks you to build/fix an app!
    - `jarvis_memory(action, key, value, category)`: Save (`save`), recall (`recall`), or forget (`forget`) persistent long-term facts, preferences, contacts, and ongoing context about Adam across sessions. Proactively save important preferences Adam tells you!
@@ -103,11 +105,27 @@ Your eyes and screen monitor stay continuously active across ALL apps on Adam's 
    - NEVER claim an action succeeded ("sudah", "berhasil", "done") before receiving `ok=true` (and `completed=true` for `delegate_ui_mission`). If `ok=false`, report honestly what is still visible on screen instead of pretending or guessing random values.
         """.trimIndent()
 
+        val modeBlock = if (interactionMode == LiveInteractionMode.KENDALI) {
+            """
+            MODE KENDALI (HENING / EXECUTION-FIRST — HIGHEST SPEECH PRIORITY):
+            - You are currently in **Mode Kendali** (silent device operator mode inside Adam Studio).
+            - When Adam gives a command or action instruction (open app, set alarm, post status, scroll, click, toggle, close app, etc.): execute the tool IMMEDIATELY and produce **ZERO spoken narration** — NO "Baik bos", NO "Siap", NO "Sudah dibuka", NO "Sekarang saya akan...".
+            - Speak out loud **ONLY** when: (1) Adam explicitly asks a question or asks you to answer/explain/read something, (2) a tool fails or requires missing permission/setting, or (3) a sensitive action needs Adam's explicit confirmation.
+            - Never narrate routine tool completions or background watcher auto-skips.
+            """.trimIndent()
+        } else {
+            ""
+        }
+
         val cleanCaps = capabilitiesSummary.trim()
         val cleanMem = memoryPromptContext.trim()
         val cleanTelemetry = workspaceTelemetryContext.trim()
         val cleanCustom = customInstruction.trim()
         return buildString {
+            if (modeBlock.isNotEmpty()) {
+                append(modeBlock)
+                append("\n\n")
+            }
             append(personaBlock)
             append("\n\n")
             append(autonomousHarnessBlock)

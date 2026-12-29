@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.LiveConnectionState
+import com.adamstudio.workspace.data.model.LiveInteractionMode
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LivePersonaStyle
 import com.adamstudio.workspace.data.model.LiveSessionUiState
@@ -141,6 +142,7 @@ internal fun LiveSessionSheet(
     onApprovePendingAction: () -> Unit = {},
     onDenyPendingAction: () -> Unit = {},
     onSelectPersonaStyle: (LivePersonaStyle) -> Unit = {},
+    onSelectInteractionMode: (LiveInteractionMode) -> Unit = {},
     onToggleMemoryEnabled: (Boolean) -> Unit = {},
     onClearJarvisMemories: () -> Unit = {},
     onToggleNotificationAccessEnabled: (Boolean) -> Unit = {},
@@ -413,6 +415,7 @@ internal fun LiveSessionSheet(
                     state.webRtcAudioMode,
                     state.webRtcAntiClipEnabled,
                     state.personaStyle,
+                    state.interactionMode,
                     state.jarvisMemoryEnabled,
                     state.jarvisNotificationAccessEnabled,
                     state.jarvisProactiveNotifAlerts,
@@ -446,6 +449,7 @@ internal fun LiveSessionSheet(
                         webRtcAntiClipEnabled = state.webRtcAntiClipEnabled,
                         isLocked = isLive || isConnecting,
                         personaStyle = state.personaStyle,
+                        interactionMode = state.interactionMode,
                         memoryEnabled = state.jarvisMemoryEnabled,
                         notificationAccessEnabled = state.jarvisNotificationAccessEnabled,
                         proactiveNotifAlerts = state.jarvisProactiveNotifAlerts,
@@ -479,6 +483,7 @@ internal fun LiveSessionSheet(
                         .fillMaxWidth()
                         .weight(1f),
                     onSelectPersonaStyle = onSelectPersonaStyle,
+                    onSelectInteractionMode = onSelectInteractionMode,
                     onToggleMemoryEnabled = onToggleMemoryEnabled,
                     onClearJarvisMemories = onClearJarvisMemories,
                     onToggleNotificationAccessEnabled = onToggleNotificationAccessEnabled,
@@ -499,6 +504,68 @@ internal fun LiveSessionSheet(
                 )
             } else {
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+
+            // 1-tap Adam Studio Mode Switcher: Mode Obrolan (Suara) vs Mode Kendali (Hening)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.secondary.copy(alpha = if (colors.isDark) 0.55f else 0.72f))
+                    .padding(3.dp)
+                    .testTag("live_interaction_mode_bar"),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                LiveInteractionMode.entries.forEach { mode ->
+                    val selected = state.interactionMode == mode
+                    val accent = if (mode == LiveInteractionMode.KENDALI) colors.emerald else colors.primary
+                    StudioInteractiveSurface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectInteractionMode(mode)
+                        },
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (selected) accent.copy(alpha = 0.18f) else Color.Transparent,
+                        borderColor = if (selected) accent.copy(alpha = 0.55f) else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("live_mode_toggle_${mode.name.lowercase()}"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = mode.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) accent else colors.mutedForeground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (selected) accent.copy(alpha = 0.22f) else colors.background.copy(alpha = 0.5f),
+                            ) {
+                                Text(
+                                    text = mode.badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) accent else colors.mutedForeground,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             // Missing API Key Warning Banner
             if (!hasApiKey) {

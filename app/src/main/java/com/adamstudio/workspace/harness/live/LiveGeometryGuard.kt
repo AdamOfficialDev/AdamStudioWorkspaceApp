@@ -251,6 +251,141 @@ object LiveGeometryGuard {
         val totalDurationMs: Long get() = moveDurationMs + endHoldMs
     }
 
+    enum class ScrollContainerKind {
+        LIST,
+        WHEEL_PICKER,
+        CAROUSEL,
+    }
+
+    data class AdaptiveScrollProfile(
+        val containerKind: ScrollContainerKind,
+        val timing: ScrollGestureTiming,
+        val travelFraction: Float,
+        val useSingleStroke: Boolean,
+    )
+
+    fun isWheelPickerContainer(
+        className: String,
+        viewId: String = "",
+        rect: Rect? = null,
+        screenW: Int = 0,
+        screenH: Int = 0,
+    ): Boolean {
+        val lowerClass = className.trim().lowercase()
+        val lowerId = viewId.trim().lowercase()
+        val semanticWheel = lowerClass.contains("numberpicker") ||
+            lowerClass.contains("wheel") ||
+            lowerClass.contains("timepicker") ||
+            lowerClass.contains("datepicker") ||
+            lowerClass.contains("picker") ||
+            lowerId.contains("numberpicker") ||
+            lowerId.contains("wheel") ||
+            lowerId.contains("hour_picker") ||
+            lowerId.contains("minute_picker") ||
+            lowerId.contains("ampm") ||
+            lowerId.contains("time_picker") ||
+            lowerId.contains("date_picker")
+        if (semanticWheel) return true
+
+        // Narrow tall column inside a dialog/clock screen behaves like a vertical wheel roller.
+        if (rect != null && screenW > 0 && screenH > 0) {
+            val wFrac = rect.width().toFloat() / screenW.toFloat()
+            val hFrac = rect.height().toFloat() / screenH.toFloat()
+            if (wFrac in 0.08f..0.34f && hFrac in 0.10f..0.46f && rect.height() >= rect.width() * 1.15f) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Human-adaptive scroll profile tuned per container physics:
+     * - `WHEEL_PICKER`: zero end-hold (`endHoldMs = 0L`) so snap-to-item rollers keep real
+     *   velocity past the row detent instead of bouncing back; single continuous stroke with
+     *   stronger travel fraction and auto-escalation on stagnation.
+     * - `CAROUSEL`: crisp horizontal flick with zero end-hold.
+     * - `LIST`: gentle precision on attempt 0; escalates to smoother momentum on stagnant retries.
+     */
+    fun computeAdaptiveScrollProfile(
+        amount: String,
+        containerKind: ScrollContainerKind,
+        escalationLevel: Int = 0,
+    ): AdaptiveScrollProfile {
+        val cleanAmt = amount.trim().lowercase()
+        val esc = escalationLevel.coerceIn(0, 3)
+        return when (containerKind) {
+            ScrollContainerKind.WHEEL_PICKER -> {
+                val baseFrac = when (cleanAmt) {
+                    "small" -> 0.44f
+                    "large" -> 0.78f
+                    else -> 0.62f
+                }
+                val travel = (baseFrac + esc * 0.10f).coerceIn(0.40f, 0.88f)
+                val duration = when (cleanAmt) {
+                    "small" -> (260L - esc * 25L).coerceAtLeast(180L)
+                    "large" -> (310L - esc * 25L).coerceAtLeast(210L)
+                    else -> (280L - esc * 25L).coerceAtLeast(190L)
+                }
+                AdaptiveScrollProfile(
+                    containerKind = ScrollContainerKind.WHEEL_PICKER,
+                    timing = ScrollGestureTiming(moveDurationMs = duration, endHoldMs = 0L),
+                    travelFraction = travel,
+                    useSingleStroke = true,
+                )
+            }
+            ScrollContainerKind.CAROUSEL -> {
+                val baseFrac = when (cleanAmt) {
+                    "small" -> 0.48f
+                    "large" -> 0.80f
+                    else -> 0.64f
+                }
+                val travel = (baseFrac + esc * 0.08f).coerceIn(0.42f, 0.88f)
+                val duration = when (cleanAmt) {
+                    "small" -> (250L - esc * 20L).coerceAtLeast(175L)
+                    "large" -> (320L - esc * 25L).coerceAtLeast(210L)
+                    else -> (280L - esc * 20L).coerceAtLeast(190L)
+                }
+                AdaptiveScrollProfile(
+                    containerKind = ScrollContainerKind.CAROUSEL,
+                    timing = ScrollGestureTiming(moveDurationMs = duration, endHoldMs = 0L),
+                    travelFraction = travel,
+                    useSingleStroke = true,
+                )
+            }
+            ScrollContainerKind.LIST -> {
+                if (esc == 0) {
+                    val timing = computeScrollGestureTiming(cleanAmt)
+                    val frac = when (cleanAmt) {
+                        "small" -> 0.28f
+                        "large" -> 0.64f
+                        else -> 0.44f
+                    }
+                    AdaptiveScrollProfile(
+                        containerKind = ScrollContainerKind.LIST,
+                        timing = timing,
+                        travelFraction = frac,
+                        useSingleStroke = false,
+                    )
+                } else {
+                    // Escalated retry drops the velocity-killing hold so stubborn/snap lists actually move.
+                    val baseFrac = when (cleanAmt) {
+                        "small" -> 0.42f
+                        "large" -> 0.78f
+                        else -> 0.58f
+                    }
+                    val travel = (baseFrac + (esc - 1) * 0.14f).coerceIn(0.38f, 0.86f)
+                    val duration = (340L - (esc - 1) * 45L).coerceAtLeast(210L)
+                    AdaptiveScrollProfile(
+                        containerKind = ScrollContainerKind.LIST,
+                        timing = ScrollGestureTiming(moveDurationMs = duration, endHoldMs = 0L),
+                        travelFraction = travel,
+                        useSingleStroke = true,
+                    )
+                }
+            }
+        }
+    }
+
     /**
      * Human-paced steady drag + brief end-hold before finger release so Android's
      * `VelocityTracker` drops near `0 px/s` on `ACTION_UP`, eliminating RecyclerView
@@ -283,8 +418,8 @@ object LiveGeometryGuard {
 
     /**
      * Computes human-measured swipe coordinates anchored safely inside [containerRect]
-     * (with header/footer inset padding) so bottom sheets, side panels, and dialogs
-     * scroll smoothly without overshooting or accidentally dragging sheet handles/toolbars.
+     * (with header/footer inset padding) so bottom sheets, side panels, dialogs, and compact
+     * wheel pickers scroll smoothly without overshooting or failing touch-slop snap thresholds.
      */
     fun computeSwipeCoordsInBounds(
         direction: String,
@@ -292,6 +427,8 @@ object LiveGeometryGuard {
         containerRect: Rect,
         screenW: Int,
         screenH: Int,
+        compactWheelMode: Boolean = false,
+        fractionOverride: Float? = null,
     ): FloatArray? {
         val w = screenW.coerceAtLeast(1)
         val h = screenH.coerceAtLeast(1)
@@ -304,9 +441,17 @@ object LiveGeometryGuard {
         val cw = (rawRight - rawLeft).coerceAtLeast(1)
         val ch = (rawBottom - rawTop).coerceAtLeast(1)
 
-        // Pad away from status/navigation bars & sticky headers/footers without exceeding compact strip bounds.
-        val edgePadX = minOf(maxOf((w * 0.04f).toInt(), (cw * 0.08f).toInt()), (cw * 0.20f).toInt().coerceAtLeast(2))
-        val edgePadY = minOf(maxOf((h * 0.05f).toInt(), (ch * 0.10f).toInt()), (ch * 0.20f).toInt().coerceAtLeast(2))
+        // Compact wheel pickers need minimal edge padding so a vertical flick actually crosses item detents.
+        val edgePadX = if (compactWheelMode) {
+            (cw * 0.06f).toInt().coerceIn(2, 16)
+        } else {
+            minOf(maxOf((w * 0.04f).toInt(), (cw * 0.08f).toInt()), (cw * 0.20f).toInt().coerceAtLeast(2))
+        }
+        val edgePadY = if (compactWheelMode) {
+            (ch * 0.05f).toInt().coerceIn(2, 18)
+        } else {
+            minOf(maxOf((h * 0.05f).toInt(), (ch * 0.10f).toInt()), (ch * 0.20f).toInt().coerceAtLeast(2))
+        }
         val safeLeft = (rawLeft + edgePadX).coerceIn(1, w - 2)
         val safeRight = (rawRight - edgePadX).coerceIn(safeLeft + 1, w - 1)
         val safeTop = (rawTop + edgePadY).coerceIn(1, h - 2)
@@ -319,19 +464,37 @@ object LiveGeometryGuard {
         val safeW = rawSafeW.coerceAtLeast(40f)
         val safeH = rawSafeH.coerceAtLeast(80f)
 
-        // Gentle human scroll fractions guaranteeing strong viewport overlap (>50%-82%).
-        val vFraction = when (cleanAmt) {
-            "small" -> 0.22f
-            "large" -> 0.60f
-            else -> 0.38f
+        val defaultVFraction = if (compactWheelMode) {
+            when (cleanAmt) {
+                "small" -> 0.44f
+                "large" -> 0.78f
+                else -> 0.62f
+            }
+        } else {
+            when (cleanAmt) {
+                "small" -> 0.22f
+                "large" -> 0.60f
+                else -> 0.38f
+            }
         }
-        val hFraction = when (cleanAmt) {
-            "small" -> 0.28f
-            "large" -> 0.70f
-            else -> 0.50f
+        val defaultHFraction = if (compactWheelMode) {
+            when (cleanAmt) {
+                "small" -> 0.46f
+                "large" -> 0.78f
+                else -> 0.62f
+            }
+        } else {
+            when (cleanAmt) {
+                "small" -> 0.28f
+                "large" -> 0.70f
+                else -> 0.50f
+            }
         }
-        val vHalf = (safeH * vFraction * 0.5f).coerceAtLeast(24f)
-        val hHalf = (safeW * hFraction * 0.5f).coerceAtLeast(24f)
+        val vFraction = (fractionOverride ?: defaultVFraction).coerceIn(0.18f, 0.90f)
+        val hFraction = (fractionOverride ?: defaultHFraction).coerceIn(0.20f, 0.90f)
+        val minHalfPx = if (compactWheelMode) 48f else 24f
+        val vHalf = (safeH * vFraction * 0.5f).coerceAtLeast(minHalfPx)
+        val hHalf = (safeW * hFraction * 0.5f).coerceAtLeast(minHalfPx)
 
         val yLow = (midY + vHalf).coerceIn(safeTop.toFloat(), safeBottom.toFloat())
         val yHigh = (midY - vHalf).coerceIn(safeTop.toFloat(), safeBottom.toFloat())

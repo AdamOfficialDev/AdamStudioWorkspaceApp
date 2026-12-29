@@ -109,9 +109,12 @@ internal object LiveSubAgentEngine {
         var finalSummary = ""
         var finalVerification = ""
         var abortedBySensitive = false
+        var abortedByUserAppSwitch = false
         var stepsExecuted = 0
         var consecutiveFailures = 0
         var consecutiveInvalidTools = 0
+        var lastPlannedTool = if (cleanStartApp.isNotEmpty()) "open_app" else ""
+        var lastFrameTimestampSeen = 0L
 
         var step = 1
         while (step <= effectiveMaxSteps) {
@@ -119,14 +122,14 @@ internal object LiveSubAgentEngine {
             runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · Membaca layar…")
 
             val dump = try {
-                svc.dumpScreenElements(60)
+                svc.dumpScreenElements(90)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 JSONObject().put("ok", false).put("error", e.message ?: "dump gagal")
             }
             val digest = try {
-                svc.extractScreenDigest(24)
+                svc.extractScreenDigest(32)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -135,17 +138,46 @@ internal object LiveSubAgentEngine {
             val fgPkg = dump.optString("package")
                 .ifBlank { runtime.foregroundPackageProvider?.invoke().orEmpty() }
 
-            if (fgPkg != lastPkg) {
-                failedActionsInPkg.clear()
-                lastPkg = fgPkg
-                prevScreenFingerprint = ""
-                unchangedScreenStreak = 0
-            }
-
             if (LivePrivacyGuard.isSensitivePackage(fgPkg)) {
                 abortedBySensitive = true
                 finalSummary = "Misi UI dihentikan otomatis karena memasuki aplikasi sensitif ($fgPkg)."
                 break
+            }
+
+            // Stop immediately if the user manually jumped to Home/launcher or switched apps outside the agent's action.
+            if (stepsExecuted > 0 &&
+                lastPkg.isNotBlank() &&
+                fgPkg.isNotBlank() &&
+                !fgPkg.equals(lastPkg, ignoreCase = true)
+            ) {
+                val lowerFg = fgPkg.lowercase()
+                val isLauncherSwitch = lowerFg.contains("launcher") ||
+                    lowerFg.contains("trebuchet") ||
+                    lowerFg.contains("miui.home") ||
+                    lowerFg.contains("quickstep")
+                val agentTriggeredNavigation = lastPlannedTool in setOf("open_app", "global_action", "search_in_app")
+                val isSystemDialog = lowerFg.contains("permissioncontroller") ||
+                    lowerFg.contains("packageinstaller") ||
+                    lowerFg.contains("resolver") ||
+                    lowerFg == "android"
+                if (isLauncherSwitch && !agentTriggeredNavigation) {
+                    abortedByUserAppSwitch = true
+                    lastPkg = fgPkg
+                    finalSummary = "Misi UI dihentikan karena layar berpindah ke beranda ($fgPkg)."
+                    break
+                }
+                if (!agentTriggeredNavigation && !isSystemDialog && lastPlannedTool in setOf("observe_screen", "wait_ms", "extract_screen_digest")) {
+                    abortedByUserAppSwitch = true
+                    lastPkg = fgPkg
+                    finalSummary = "Misi UI dihentikan karena pengguna berpindah aplikasi ke $fgPkg."
+                    break
+                }
+                failedActionsInPkg.clear()
+                lastPkg = fgPkg
+                prevScreenFingerprint = ""
+                unchangedScreenStreak = 0
+            } else if (lastPkg.isBlank() && fgPkg.isNotBlank()) {
+                lastPkg = fgPkg
             }
 
             val frameJpeg = try {
@@ -215,7 +247,7 @@ internal object LiveSubAgentEngine {
                         .put("ok", false)
                         .put("completed", false)
                         .put("missionIncomplete", true)
-                        .put("canContinue", true)
+                        .put("canContinue", false)
                         .put("goal", goal)
                         .put("stepsExecuted", stepsExecuted)
                         .put("effectiveMaxSteps", effectiveMaxSteps)
@@ -265,6 +297,8 @@ internal object LiveSubAgentEngine {
                 break
             }
 
+            val preActionFrameHash = frameJpeg?.contentHashCode() ?: 0
+            lastPlannedTool = plannedTool
             runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · ${humanizeSubStep(plannedTool)}")
             val stepRes = try {
                 executeStepFn(plannedTool, plannedArgs.toString())
@@ -302,15 +336,27 @@ internal object LiveSubAgentEngine {
             val postDelayMs = when (plannedTool) {
                 "open_app" -> 650L
                 "global_action" -> 450L
-                "swipe_scroll", "scroll_until_found", "drag_swipe" -> 340L
-                else -> 300L
+                "swipe_scroll", "scroll_until_found", "drag_swipe" -> 380L
+                else -> 320L
             }
             runtime.settleDelayFn(postDelayMs)
             runtime.requestImmediateFrame()
-            runtime.settleDelayFn(90L)
+            // Wait briefly for a genuinely fresh post-action frame before planning the next tap/drag.
+            var waitedMs = 0L
+            while (waitedMs < 400L) {
+                runtime.settleDelayFn(80L)
+                waitedMs += 80L
+                val probe = runCatching { runtime.latestFrameJpegProvider?.invoke() }.getOrNull()
+                if (probe != null && probe.isNotEmpty() && probe.contentHashCode() != preActionFrameHash) {
+                    lastFrameTimestampSeen = System.currentTimeMillis()
+                    break
+                }
+            }
+            if (lastFrameTimestampSeen < 0L) lastFrameTimestampSeen = 0L
 
             if (step >= effectiveMaxSteps &&
                 !abortedBySensitive &&
+                !abortedByUserAppSwitch &&
                 stepsExecuted > 0 &&
                 unchangedScreenStreak < 2 &&
                 consecutiveFailures < 2 &&
@@ -324,30 +370,42 @@ internal object LiveSubAgentEngine {
 
         currentCoroutineContext().ensureActive()
         val finalSnap = try {
-            svc.dumpScreenElements(45)
+            svc.dumpScreenElements(60)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
             null
         }
         // Never report fake success: ok is true ONLY when the planner explicitly verified goal completion.
-        val ok = completed && !abortedBySensitive
-        val canContinue = !ok && !abortedBySensitive && consecutiveFailures < 3 && unchangedScreenStreak < 4
+        val ok = completed && !abortedBySensitive && !abortedByUserAppSwitch
+        val canContinue = !ok &&
+            !abortedBySensitive &&
+            !abortedByUserAppSwitch &&
+            stepsExecuted > 0 &&
+            consecutiveFailures < 2 &&
+            unchangedScreenStreak < 3
         val summary = finalSummary.ifBlank {
             when {
                 abortedBySensitive -> "Misi UI dihentikan demi privasi ($lastPkg)."
+                abortedByUserAppSwitch -> "Misi UI dihentikan karena layar berpindah ke $lastPkg."
                 completed -> "Misi UI terverifikasi selesai dalam $stepsExecuted langkah."
                 else -> "Misi UI belum selesai setelah $stepsExecuted/$effectiveMaxSteps langkah."
             }
         }
         return LiveActionExecutionResult(
-            summaryLabel = if (ok) "UI Mission selesai" else "UI Mission belum selesai ($stepsExecuted/$effectiveMaxSteps)",
+            summaryLabel = if (ok) "UI Mission selesai" else if (abortedByUserAppSwitch) "Misi dihentikan (pindah layar)" else "UI Mission belum selesai ($stepsExecuted/$effectiveMaxSteps)",
             responseJson = JSONObject()
                 .put("ok", ok)
                 .put("completed", completed)
-                .put("missionIncomplete", !ok && !abortedBySensitive)
+                .put("taskState", when {
+                    ok -> "COMPLETED"
+                    abortedByUserAppSwitch || abortedBySensitive -> "ABORTED"
+                    else -> "INCOMPLETE"
+                })
+                .put("missionIncomplete", !ok && !abortedBySensitive && !abortedByUserAppSwitch)
                 .put("canContinue", canContinue)
                 .put("abortedBySensitiveScreen", abortedBySensitive)
+                .put("abortedByUserAppSwitch", abortedByUserAppSwitch)
                 .put("goal", goal)
                 .put("stepsExecuted", stepsExecuted)
                 .put("effectiveMaxSteps", effectiveMaxSteps)
@@ -362,12 +420,12 @@ internal object LiveSubAgentEngine {
                         if (canContinue) {
                             put(
                                 "continuationHint",
-                                "Misi masih memiliki progres namun belum tuntas. Segera panggil delegate_ui_mission lagi agar tugas selesai 100%.",
+                                "Misi berhenti sementara karena batas langkah. Lanjutkan hanya jika pengguna masih mengharapkan tugas ini diselesaikan.",
                             )
                         }
                     }
                     if (finalSnap != null && finalSnap.optBoolean("ok", false)) {
-                        put("screenAfter", LiveHarnessOrchestrator.compactSnapshot(finalSnap))
+                        put("screenAfter", LiveHarnessOrchestrator.compactSnapshotSafe(finalSnap, 9_000))
                     }
                 },
         )
@@ -379,11 +437,24 @@ internal object LiveSubAgentEngine {
         screenDigest: JSONObject,
         frameJpeg: ByteArray?,
     ): String {
-        val digestHead = screenDigest.optString("digestText").take(320).hashCode()
+        val digestHash = screenDigest.optString("digestText").hashCode()
+        val elements = screenDump.optJSONArray("elements")
+        var elHash = 17
+        if (elements != null) {
+            val count = minOf(elements.length(), 80)
+            for (i in 0 until count) {
+                val el = elements.optJSONObject(i) ?: continue
+                elHash = 31 * elHash + el.optString("text").hashCode()
+                elHash = 31 * elHash + el.optString("desc").hashCode()
+                elHash = 31 * elHash + (if (el.optBoolean("checked", false)) 1 else 0)
+                elHash = 31 * elHash + el.optInt("px", 0)
+                elHash = 31 * elHash + el.optInt("py", 0)
+            }
+        }
         val count = screenDump.optInt("elementCount", 0)
         val frameHash = if (frameJpeg != null && frameJpeg.isNotEmpty()) {
             var h = frameJpeg.size
-            val stride = (frameJpeg.size / 16).coerceAtLeast(1)
+            val stride = (frameJpeg.size / 64).coerceAtLeast(1)
             var i = 0
             while (i < frameJpeg.size) {
                 h = h * 31 + frameJpeg[i].toInt()
@@ -393,7 +464,7 @@ internal object LiveSubAgentEngine {
         } else {
             0
         }
-        return "$fgPkg|$count|$digestHead|$frameHash"
+        return "$fgPkg|$count|$digestHash|$elHash|$frameHash"
     }
 
     private fun humanizeSubStep(tool: String): String = when (tool) {
@@ -422,11 +493,18 @@ internal object LiveSubAgentEngine {
         parseWarning: String = "",
     ): Result<String> {
         val compactScreen = if (screenDump.optBoolean("ok", false)) {
-            LiveHarnessOrchestrator.compactSnapshot(screenDump).toString().take(6_000)
+            LiveHarnessOrchestrator.compactSnapshotSafe(screenDump, 10_000).toString()
         } else {
-            screenDump.toString().take(1_000)
+            screenDump.toString().take(1_200)
         }
-        val digestText = screenDigest.optString("digestText").take(1_400)
+        val recentHistory = JSONArray()
+        if (history.length() <= 9) {
+            for (i in 0 until history.length()) recentHistory.put(history.get(i))
+        } else {
+            recentHistory.put(history.get(0))
+            for (i in (history.length() - 8) until history.length()) recentHistory.put(history.get(i))
+        }
+        val digestText = screenDigest.optString("digestText").take(1_600)
         val hasImage = frameJpeg != null && frameJpeg.isNotEmpty()
         val keyboardOpen = screenDump.optBoolean("keyboardOpen", false)
         val screenW = screenDump.optInt("screenWidthPx", screenDump.optInt("screenWidth", 0))
@@ -469,7 +547,7 @@ internal object LiveSubAgentEngine {
                 appendLine("FORMAT FIX: $parseWarning")
             }
             appendLine("TOOLS: tap_node(index), tap_element(text), tap_screen(px,py,coord_space='pixel' | x,y), drag_swipe(start_px,start_py,end_px,end_py,coord_space='pixel',duration_ms | start_x,start_y,end_x,end_y), swipe_scroll(direction,amount), type_text(text,target_index,clear_existing,press_enter), long_press, double_tap, press_key(key), global_action(action), scroll_until_found(query,direction,amount,max_scrolls,tap_if_found), wait_and_tap(query,timeout_ms), search_in_app(app_name,query), open_app(app_name), wait_ms(ms).")
-            appendLine("HISTORY: $history")
+            appendLine("HISTORY: $recentHistory")
             if (failedSignatures.isNotEmpty()) {
                 appendLine("AVOID FAILED: ${failedSignatures.joinToString("; ")}")
             }
@@ -507,7 +585,7 @@ internal object LiveSubAgentEngine {
             prompt = prompt,
             preferredModel = plannerModel,
             rawApiKeys = settings.apiKey,
-            maxTokens = 700,
+            maxTokens = 1_024,
             geminiBaseUrl = settings.geminiBaseUrl,
             inlineImageJpeg = frameJpeg,
             inlineImageMimeType = "image/jpeg",

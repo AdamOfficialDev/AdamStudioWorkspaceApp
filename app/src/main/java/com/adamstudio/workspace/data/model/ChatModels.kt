@@ -498,6 +498,7 @@ data class AppSettings(
     val liveMaxFrameEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
     val liveSystemInstruction: String = "",
     val livePersonaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
+    val liveInteractionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
     val liveWebRtcAudioMode: LiveWebRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
     val liveWebRtcAntiClipEnabled: Boolean = true,
     val liveMemoryEnabled: Boolean = true,
