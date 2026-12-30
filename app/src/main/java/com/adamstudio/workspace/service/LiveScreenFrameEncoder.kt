@@ -329,4 +329,48 @@ object LiveScreenFrameEncoder {
             bitmap?.let { runCatching { it.recycle() } }
         }
     }
+
+    /**
+     * Parses JPEG width and height directly from the SOF header in pure Kotlin (works identically
+     * on Android devices and JVM/Robolectric tests without decoding pixel buffers).
+     */
+    fun readJpegDimensions(jpegBytes: ByteArray?): Pair<Int, Int>? {
+        if (jpegBytes == null || jpegBytes.size < 4) return null
+        if ((jpegBytes[0].toInt() and 0xFF) != 0xFF || (jpegBytes[1].toInt() and 0xFF) != 0xD8) {
+            return null
+        }
+        var offset = 2
+        while (offset + 3 < jpegBytes.size) {
+            if ((jpegBytes[offset].toInt() and 0xFF) != 0xFF) {
+                offset += 1
+                continue
+            }
+            while (offset < jpegBytes.size && (jpegBytes[offset].toInt() and 0xFF) == 0xFF) {
+                offset += 1
+            }
+            if (offset >= jpegBytes.size) return null
+            val marker = jpegBytes[offset].toInt() and 0xFF
+            offset += 1
+            if (marker == 0xD9 || marker == 0xDA) return null
+            if (marker == 0x01 || marker in 0xD0..0xD7) continue
+            if (offset + 1 >= jpegBytes.size) return null
+            val segmentLength = ((jpegBytes[offset].toInt() and 0xFF) shl 8) or
+                (jpegBytes[offset + 1].toInt() and 0xFF)
+            if (segmentLength < 2 || offset + segmentLength > jpegBytes.size) return null
+            val isSofMarker = marker in 0xC0..0xC3 ||
+                marker in 0xC5..0xC7 ||
+                marker in 0xC9..0xCB ||
+                marker in 0xCD..0xCF
+            if (isSofMarker) {
+                if (segmentLength < 7 || offset + 6 >= jpegBytes.size) return null
+                val height = ((jpegBytes[offset + 3].toInt() and 0xFF) shl 8) or
+                    (jpegBytes[offset + 4].toInt() and 0xFF)
+                val width = ((jpegBytes[offset + 5].toInt() and 0xFF) shl 8) or
+                    (jpegBytes[offset + 6].toInt() and 0xFF)
+                return if (width > 0 && height > 0) width to height else null
+            }
+            offset += segmentLength
+        }
+        return null
+    }
 }

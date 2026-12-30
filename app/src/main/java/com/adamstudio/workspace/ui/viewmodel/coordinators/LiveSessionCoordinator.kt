@@ -110,7 +110,18 @@ internal class LiveSessionCoordinator(
     private val jarvisMemoryStore: JarvisMemoryStore = JarvisMemoryStore(host.application),
     private val workspaceTelemetryProvider: (() -> String)? = null,
     private val reconnectDelayProvider: (Int) -> Long = { attempt -> GeminiLiveClient.computeBackoffDelayMs(attempt) },
+    private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
 ) {
+    companion object {
+        internal const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
+        private val PREEMPTABLE_BLOCKING_TOOLS = setOf(
+            "delegate_ui_mission",
+            "wait_and_tap",
+            "scroll_until_found",
+            "swipe_scroll",
+            "drag_swipe",
+        )
+    }
     private val initialAccessibilityStatus = LiveDeviceControlBridge.getAccessibilityStatus(host.application)
     private val initialCapabilitiesStatus = LivePersonalSenseTools.inspectCapabilitiesStatus(host.application)
 
@@ -981,6 +992,9 @@ internal class LiveSessionCoordinator(
     fun clearTranscripts() {
         activeUserTranscriptId = null
         activeAssistantTranscriptId = null
+        lastFinalizedUserTranscript = ""
+        lastCompletedUserUtterance = ""
+        actionExecutor.activeUserUtterance = ""
         usedOutputTranscriptionInTurn = false
         _uiState.update { it.copy(transcripts = emptyList()) }
     }
@@ -1248,7 +1262,7 @@ internal class LiveSessionCoordinator(
 
     private fun cancelActiveUiMissions(reason: String) {
         val keys = activeToolNames.entries
-            .filter { it.value == "delegate_ui_mission" }
+            .filter { it.value in PREEMPTABLE_BLOCKING_TOOLS }
             .map { it.key }
         if (keys.isEmpty()) return
         for (key in keys) {
@@ -1257,7 +1271,7 @@ internal class LiveSessionCoordinator(
             activeToolJobs[key]?.cancel()
         }
         _uiState.update { cur ->
-            if (cur.isExecutingAction) cur.copy(lastDeviceAction = "Membatalkan misi UI…") else cur
+            if (cur.isExecutingAction) cur.copy(lastDeviceAction = "Membatalkan aksi sebelumnya…") else cur
         }
     }
 
@@ -1672,6 +1686,8 @@ internal class LiveSessionCoordinator(
                     finalizeActiveUserTranscript()
                     finalizeActiveAssistantTranscript()
                     lastFinalizedUserTranscript = ""
+                    lastCompletedUserUtterance = ""
+                    actionExecutor.activeUserUtterance = ""
                     synchronized(fastPathLock) {
                         lastFastPathTranscriptId = null
                         lastFastPathActionKey = ""
@@ -2242,13 +2258,17 @@ internal class LiveSessionCoordinator(
 
     private fun handleIncomingToolCalls(calls: List<LiveToolCall>) {
         if (calls.isEmpty()) return
+        // Preempt any stale/stuck UI mission or blocking scroll/wait tool once per incoming batch
+        // so sibling calls within the same batch never cancel each other.
+        val shouldPreemptPrevious = calls.any { call ->
+            val canonical = LiveToolRegistry.resolve(call.name)?.name ?: call.name.trim()
+            LiveInteractionModePolicy.shouldPreemptActiveMissionForTool(canonical)
+        }
+        if (shouldPreemptPrevious) {
+            cancelActiveUiMissions("Digantikan oleh perintah baru pengguna.")
+        }
         for (call in calls) {
             val canonicalIncoming = LiveToolRegistry.resolve(call.name)?.name ?: call.name.trim()
-            // Preempt any stale/stuck UI mission whenever a new command/action tool arrives
-            // so corrections (e.g. open_app, global_action, changing alarm time) never deadlock behind the old run.
-            if (LiveInteractionModePolicy.shouldPreemptActiveMissionForTool(canonicalIncoming)) {
-                cancelActiveUiMissions("Digantikan oleh perintah baru pengguna.")
-            }
             val jobKey = call.id.ifBlank { "${call.name}_${UUID.randomUUID()}" }
             activeToolNames[jobKey] = canonicalIncoming
             val job = host.scope.launch(Dispatchers.IO) {
@@ -2320,7 +2340,7 @@ internal class LiveSessionCoordinator(
                             pendingApprovalDeferred = deferred
                             _uiState.update { it.copy(pendingActionApproval = approval) }
                             val approved = try {
-                                deferred.await()
+                                withTimeoutOrNull(approvalTimeoutMs) { deferred.await() }
                             } finally {
                                 if (pendingApprovalDeferred === deferred) {
                                     pendingApprovalDeferred = null
@@ -2330,6 +2350,16 @@ internal class LiveSessionCoordinator(
                                 }
                             }
                             if (call.id.isNotBlank() && cancelledToolIds.remove(call.id)) {
+                                return@withLock
+                            }
+                            if (approved == null) {
+                                val timedOut = JSONObject()
+                                    .put("ok", false)
+                                    .put("timedOut", true)
+                                    .put("approvalTimedOut", true)
+                                    .put("error", "Konfirmasi pengguna untuk '${approval.summary}' habis waktu; aksi dibatalkan.")
+                                appendNewTranscript(role = "action", text = "Waktu konfirmasi habis: ${approval.summary}", isFinal = true)
+                                activeTransport.sendToolResponse(call.id, call.name, timedOut)
                                 return@withLock
                             }
                             if (!approved) {

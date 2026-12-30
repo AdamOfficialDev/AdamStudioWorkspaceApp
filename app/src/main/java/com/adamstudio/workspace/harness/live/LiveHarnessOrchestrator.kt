@@ -529,6 +529,7 @@ internal class LiveHarnessOrchestrator(
                 val endPx = if (args.has("end_px") && !args.isNull("end_px")) args.optDouble("end_px", Double.NaN).takeIf { !it.isNaN() } else null
                 val endPy = if (args.has("end_py") && !args.isNull("end_py")) args.optDouble("end_py", Double.NaN).takeIf { !it.isNaN() } else null
                 val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
+                val target = args.optString("target").trim().takeIf { it.isNotEmpty() }
                 val label = args.optString("label")
                 val color = args.optString("color", "sky")
                 val durationMs = args.optLong("duration_ms", 3_200L)
@@ -548,6 +549,7 @@ internal class LiveHarnessOrchestrator(
                         label = label,
                         colorKey = color,
                         durationMs = durationMs,
+                        target = target,
                     )
                 }
             }
@@ -1729,6 +1731,14 @@ internal class LiveHarnessOrchestrator(
                 if (fw > 0 && fh > 0) {
                     put("frameWidthPx", fw)
                     put("frameHeightPx", fh)
+                }
+                if (full.has("cursorPx") && full.has("cursorPy")) {
+                    put("cursorPx", full.optInt("cursorPx", 0))
+                    put("cursorPy", full.optInt("cursorPy", 0))
+                }
+                if (full.has("cursorX") && full.has("cursorY")) {
+                    put("cursorX", full.optInt("cursorX", 0))
+                    put("cursorY", full.optInt("cursorY", 0))
                 }
                 put("elementCount", full.optInt("elementCount", 0))
                 full.optJSONArray("titles")?.let { put("titles", it) }

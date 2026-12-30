@@ -12,6 +12,7 @@ import com.adamstudio.workspace.harness.web.GeminiWebResearchTools
 import com.adamstudio.workspace.service.LiveActionExecutionResult
 import com.adamstudio.workspace.service.LiveDeviceControlBridge
 import com.adamstudio.workspace.service.LiveDeviceControlService
+import com.adamstudio.workspace.service.LiveScreenFrameEncoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -303,6 +304,11 @@ internal object LiveSubAgentEngine {
             }
 
             val frameJpeg = if (LivePrivacyGuard.isSensitivePackage(fgPkg)) null else capturedFrame
+            val attachedFrameDims = LiveScreenFrameEncoder.readJpegDimensions(frameJpeg)
+            if (attachedFrameDims != null) {
+                dump.put("frameWidthPx", attachedFrameDims.first)
+                    .put("frameHeightPx", attachedFrameDims.second)
+            }
             if (frameJpeg != null) {
                 visionFramesSent += 1
             }
@@ -447,6 +453,11 @@ internal object LiveSubAgentEngine {
             runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · ${humanizeSubStep(plannedTool)}")
             val stepRes = try {
                 LiveDeviceControlBridge.markAiGestureDispatch(1_500L)
+                if (attachedFrameDims != null) {
+                    svc.setMissionFrameDimensionsOverride(attachedFrameDims.first, attachedFrameDims.second)
+                } else {
+                    svc.clearMissionFrameDimensionsOverride()
+                }
                 executeStepFn(plannedTool, plannedArgs.toString())
             } catch (e: CancellationException) {
                 throw e
@@ -456,6 +467,7 @@ internal object LiveSubAgentEngine {
                     responseJson = JSONObject().put("ok", false).put("error", e.message ?: "error"),
                 )
             } finally {
+                svc.clearMissionFrameDimensionsOverride()
                 LiveDeviceControlBridge.markAiGestureDispatch(650L)
             }
 
@@ -548,6 +560,7 @@ internal object LiveSubAgentEngine {
             step += 1
             }
         } finally {
+            svc.clearMissionFrameDimensionsOverride()
             LiveDeviceControlBridge.setUiMissionActive(false)
         }
 

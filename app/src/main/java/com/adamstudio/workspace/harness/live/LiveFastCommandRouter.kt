@@ -747,7 +747,11 @@ object LiveFastCommandRouter {
                     areAppAliasesEquivalent(entry.targetKey, incomingKey)
             }
             if (canonicalTool == LiveDeviceActionExecutor.TOOL_TAP_ELEMENT) {
-                return entry.targetKey.contains(incomingKey) || incomingKey.contains(entry.targetKey)
+                val shorter = minOf(entry.targetKey.length, incomingKey.length)
+                return shorter >= 4 && (
+                    LiveElementMatcher.containsWholePhrase(entry.targetKey, incomingKey) ||
+                        LiveElementMatcher.containsWholePhrase(incomingKey, entry.targetKey)
+                    )
             }
             return false
         }

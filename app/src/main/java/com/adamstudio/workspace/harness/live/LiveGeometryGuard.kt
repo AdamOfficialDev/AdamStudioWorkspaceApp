@@ -331,7 +331,23 @@ object LiveGeometryGuard {
         val w = screenW.coerceAtLeast(1)
         val h = screenH.coerceAtLeast(1)
 
+        val explicitSpace = parseCoordSpace(coordSpaceRaw)
+
         if (px != null && !px.isNaN() && py != null && !py.isNaN()) {
+            if (explicitSpace == CoordSpace.FRAME_PIXEL && frameW > 0 && frameH > 0) {
+                val orientationMismatch = isFrameOrientationMismatched(frameW, frameH, w, h)
+                val scaledX = ((px / frameW.toDouble()) * w.toDouble()).roundToInt().coerceIn(0, w - 1)
+                val scaledY = ((py / frameH.toDouble()) * h.toDouble()).roundToInt().coerceIn(0, h - 1)
+                val (nx, ny) = pixelToNormalizedRounded(scaledX, scaledY, w, h)
+                return ResolvedPixelPoint(
+                    px = scaledX,
+                    py = scaledY,
+                    xNorm = nx,
+                    yNorm = ny,
+                    coordSpace = CoordSpace.FRAME_PIXEL,
+                    frameOrientationMismatch = orientationMismatch,
+                )
+            }
             val safePx = px.roundToInt().coerceIn(0, w - 1)
             val safePy = py.roundToInt().coerceIn(0, h - 1)
             val (nx, ny) = pixelToNormalizedRounded(safePx, safePy, w, h)
@@ -339,8 +355,6 @@ object LiveGeometryGuard {
         }
 
         if (x == null || x.isNaN() || y == null || y.isNaN()) return null
-
-        val explicitSpace = parseCoordSpace(coordSpaceRaw)
         val effectiveSpace = explicitSpace ?: if (x > 1000.0 || y > 1000.0) {
             CoordSpace.PIXEL
         } else {
@@ -523,7 +537,9 @@ object LiveGeometryGuard {
         val isHorizontalClass = lowerClass.contains("horizontalscrollview") ||
             lowerClass.contains("viewpager") ||
             lowerClass.contains("tablayout") ||
-            lowerClass.contains("carousel")
+            lowerClass.contains("carousel") ||
+            lowerClass.contains("workspace") ||
+            lowerClass.contains("pagedview")
         val isVerticalClass = lowerClass.contains("nestedscrollview") ||
             lowerClass.contains("listview") ||
             lowerClass.contains("numberpicker") ||
@@ -542,6 +558,25 @@ object LiveGeometryGuard {
         return SCROLL_AXIS_VERTICAL
     }
 
+    /**
+     * Prevents thin bottom dock / hotseat / nav strips (e.g. Android home-screen app dock)
+     * from hijacking generic horizontal page swipes (`left` / `right`) and pulling the cursor
+     * down to the bottom edge before dragging.
+     */
+    fun isThinBottomEdgeStrip(
+        rect: Rect,
+        screenW: Int,
+        screenH: Int,
+    ): Boolean {
+        if (screenW <= 0 || screenH <= 0) return false
+        val h = rect.height().coerceAtLeast(0)
+        val w = rect.width().coerceAtLeast(0)
+        if (h <= 0 || w <= 0) return false
+        val isShortStrip = h < (screenH * 0.22f)
+        val anchoredNearBottom = rect.top >= (screenH * 0.72f) || rect.bottom >= (screenH * 0.90f)
+        return isShortStrip && anchoredNearBottom
+    }
+
     fun axisMatchesDirection(axis: String?, direction: String): Boolean {
         val cleanDir = direction.trim().lowercase()
         val horizontal = cleanDir == "left" || cleanDir == "right"
@@ -553,6 +588,38 @@ object LiveGeometryGuard {
             SCROLL_AXIS_VERTICAL -> vertical
             else -> true
         }
+    }
+
+    /**
+     * Scores a scrollable container candidate for [direction] while filtering out thin bottom-edge
+     * strips (e.g., Home Screen app dock / hotseat) during horizontal page swipes so `left`/`right`
+     * never jumps down into the dock. Returns `null` when the candidate should be skipped.
+     */
+    fun scoreScrollableCandidateForDirection(
+        direction: String,
+        axis: String?,
+        rect: Rect,
+        screenW: Int,
+        screenH: Int,
+    ): Long? {
+        val cleanDir = direction.trim().lowercase()
+        val horizontal = cleanDir == "left" || cleanDir == "right"
+        if (horizontal && isThinBottomEdgeStrip(rect, screenW, screenH)) {
+            return null
+        }
+        val area = rect.width().coerceAtLeast(0).toLong() * rect.height().coerceAtLeast(0).toLong()
+        val axisMatches = axisMatchesDirection(axis, cleanDir)
+        val aspectFit = if (horizontal) {
+            rect.width() >= rect.height() * 0.75f
+        } else {
+            rect.height() >= rect.width() * 0.55f
+        }
+        val fullScreenWeight = screenW.coerceAtLeast(1).toLong() * screenH.coerceAtLeast(1).toLong()
+        val largeViewportBoost = if (area >= (fullScreenWeight * 45L) / 100L) fullScreenWeight * 2L else 0L
+        return area +
+            (if (axisMatches) fullScreenWeight * 4L else 0L) +
+            (if (aspectFit) fullScreenWeight else 0L) +
+            largeViewportBoost
     }
 
     fun isSnapshotStale(

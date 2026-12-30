@@ -686,21 +686,11 @@ class LiveScreenShareService : Service() {
         val cachedJpeg = lastEncodedJpeg
         if (cachedJpeg != null && cachedJpeg.isNotEmpty()) return cachedJpeg
         val cachedArgb = lastArgbFrame ?: return null
-        val targetMaxEdge = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX
-        val scaled = LiveScreenFrameEncoder.calculateScaledSize(cachedArgb.width, cachedArgb.height, targetMaxEdge)
-        val realMetrics = LiveDisplayGeometry.resolveRealDisplayMetrics(this)
-        LiveScreenShareBridge.updateCaptureGeometry(
-            displayWidthPx = activeRawWidth.takeIf { it > 0 } ?: realMetrics.widthPx,
-            displayHeightPx = activeRawHeight.takeIf { it > 0 } ?: realMetrics.heightPx,
-            frameWidthPx = scaled.width,
-            frameHeightPx = scaled.height,
-            rotationDegrees = realMetrics.rotationDegrees,
-            orientation = realMetrics.orientation,
-        )
+        val streamMaxEdge = maxOf(cachedArgb.width, cachedArgb.height)
         return LiveScreenFrameEncoder.encodeArgbFrameToJpeg(
             frame = cachedArgb,
             jpegQuality = jpegQuality.coerceIn(60, 75),
-            maxEdgePx = targetMaxEdge,
+            maxEdgePx = streamMaxEdge,
         )
     }
 
