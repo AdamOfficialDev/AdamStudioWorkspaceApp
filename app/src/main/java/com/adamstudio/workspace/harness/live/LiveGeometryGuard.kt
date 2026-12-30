@@ -22,6 +22,221 @@ object LiveGeometryGuard {
     const val SCROLL_AXIS_HORIZONTAL = "horizontal"
     const val SCROLL_AXIS_BOTH = "both"
 
+    const val ZONE_OMNIBOX = "omnibox"
+    const val ZONE_BROWSER_CHROME = "browser_chrome"
+    const val ZONE_WEBVIEW_CONTENT = "webview_content"
+    const val ZONE_MENU_POPUP = "menu_popup"
+    const val ZONE_DIALOG = "dialog"
+    const val ZONE_TOP_BAR = "top_bar"
+    const val ZONE_BOTTOM_BAR = "bottom_bar"
+    const val ZONE_CONTENT = "content"
+
+    const val DEFAULT_SNAP_RADIUS_DP = 12f
+    const val DEFAULT_TIE_GAP_DP = 2f
+    const val DEFAULT_DENSE_NEIGHBOR_GAP_DP = 11f
+
+    fun dpToPx(dp: Float, densityDpi: Int): Int {
+        val safeDpi = densityDpi.coerceAtLeast(120)
+        return (dp * (safeDpi / 160f)).roundToInt().coerceAtLeast(1)
+    }
+
+    fun isSystemStatusBarPackage(packageName: String): Boolean {
+        val lower = packageName.trim().lowercase()
+        return lower == "com.android.systemui" || lower.endsWith(".systemui")
+    }
+
+    fun isInsideStatusBarStrip(rect: Rect, statusBarHeightPx: Int): Boolean {
+        if (statusBarHeightPx <= 0) return false
+        return rect.bottom <= statusBarHeightPx + 4
+    }
+
+    fun isModalOrDrawerContainer(
+        className: String,
+        viewId: String = "",
+        roleHint: String = "",
+        paneTitle: String = "",
+        hasHeadingOrMenuSignals: Boolean = false,
+    ): Boolean {
+        val c = className.trim().lowercase()
+        val v = viewId.trim().lowercase()
+        val r = roleHint.trim().lowercase()
+        val p = paneTitle.trim().lowercase()
+        if (r.contains("dialog") || r.contains("alertdialog") || r == "menu" || r.contains("navigation")) return true
+        if (c.contains("dialog") || c.contains("popupwindow") || c.contains("drawerlayout") || c.contains("bottomsheet")) return true
+        val tokenMatch = listOf("drawer", "modal", "dialog", "popover", "dropdown", "overlay_panel", "side_panel", "bottom_sheet", "action_sheet", "context_menu")
+        if (tokenMatch.any { v.contains(it) || p.contains(it) }) return true
+        return hasHeadingOrMenuSignals && (v.contains("menu") || v.contains("nav"))
+    }
+
+    data class ZOrderLayerBox(
+        val rect: Rect,
+        val domOrder: Int,
+        val inDialogOrDrawer: Boolean,
+        val blocksClicks: Boolean,
+        val windowPriority: Int = 0,
+    )
+
+    /**
+     * Checks whether `(px, py)` on a node is physically covered by a higher-layer overlay/drawer/dialog
+     * or higher-priority window. Prevents clicking hidden background tabs/buttons underneath an open
+     * modal or WebView drawer (e.g., clicking a hidden tab behind a slide-over menu).
+     */
+    fun isPointOccludedByHigherLayer(
+        px: Int,
+        py: Int,
+        candidateDomOrder: Int,
+        candidateInDialog: Boolean,
+        candidateWindowPriority: Int,
+        layers: List<ZOrderLayerBox>,
+    ): Boolean {
+        if (layers.isEmpty()) return false
+        for (layer in layers) {
+            if (!layer.blocksClicks) continue
+            if (!layer.rect.contains(px, py)) continue
+            if (layer.windowPriority > candidateWindowPriority) return true
+            if (layer.windowPriority == candidateWindowPriority) {
+                if (layer.inDialogOrDrawer && !candidateInDialog) return true
+                if (layer.inDialogOrDrawer == candidateInDialog && layer.domOrder > candidateDomOrder) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Picks the safest unoccluded point inside [rect]: tries exact center first, then an interior
+     * 3x3 grid (`25% / 50% / 75%`) so taps avoid overlapping sticky bars, snackbars, or cutouts.
+     * Returns `null` if every candidate point inside [rect] is covered by an occluder.
+     */
+    fun pickSafeVisiblePointInRect(
+        rect: Rect,
+        screenW: Int,
+        screenH: Int,
+        occluders: List<Rect>,
+        minTopY: Int = 0,
+    ): Pair<Int, Int>? {
+        val w = screenW.coerceAtLeast(1)
+        val h = screenH.coerceAtLeast(1)
+        val left = rect.left.coerceIn(0, w - 1)
+        val right = rect.right.coerceIn(left + 1, w)
+        val top = rect.top.coerceIn(0, h - 1)
+        val bottom = rect.bottom.coerceIn(top + 1, h)
+        val rw = (right - left).coerceAtLeast(1)
+        val rh = (bottom - top).coerceAtLeast(1)
+
+        fun isClear(px: Int, py: Int): Boolean {
+            if (py < minTopY) return false
+            return occluders.none { it.contains(px, py) }
+        }
+
+        val cx = ((left + right) / 2).coerceIn(0, w - 1)
+        val cy = ((top + bottom) / 2).coerceIn(0, h - 1)
+        if (isClear(cx, cy)) return cx to cy
+
+        val fracs = floatArrayOf(0.5f, 0.28f, 0.72f)
+        for (fy in fracs) {
+            for (fx in fracs) {
+                val px = (left + rw * fx).roundToInt().coerceIn(0, w - 1)
+                val py = (top + rh * fy).roundToInt().coerceIn(0, h - 1)
+                if (isClear(px, py)) return px to py
+            }
+        }
+        return null
+    }
+
+    private val OMNIBOX_ID_TOKENS = listOf(
+        "url_bar", "location_bar", "omnibox", "address_bar", "toolbar_url",
+        "url_field", "uri_bar", "mozac_browser_toolbar_url", "search_box_text",
+        "browser_address", "url_edit", "omnibox_text",
+    )
+    private val OMNIBOX_HINT_PHRASES = listOf(
+        "search or type url", "search or type web", "telusuri atau ketik alamat",
+        "cari atau ketik alamat", "search or enter address", "type a url",
+        "enter url", "enter web address", "search or enter web",
+        "masukkan url", "ketik alamat web",
+    )
+    private val BROWSER_CHROME_ID_TOKENS = listOf(
+        "tab_switcher", "toolbar_buttons", "menu_button", "home_button",
+        "location_bar_status", "url_action_container", "browser_toolbar",
+        "omnibox_results", "toolbar_container", "toolbar_shadow",
+        "mozac_browser_toolbar", "tab_count", "new_tab_button",
+    )
+    private val DOMAIN_LIKE_REGEX = Regex("""^(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s]*)?$""", RegexOption.IGNORE_CASE)
+
+    fun isWebViewContainerClass(className: String): Boolean {
+        val lower = className.trim().lowercase()
+        return lower.contains("webview") ||
+            lower.contains("geckoview") ||
+            lower.contains("chromium") ||
+            lower.contains("webkit") ||
+            lower.contains("xwalk") ||
+            lower.contains("blink") ||
+            lower.contains("contentview")
+    }
+
+    fun isBrowserOmniboxNode(
+        viewId: String,
+        hint: String,
+        text: String,
+        desc: String,
+        rect: Rect?,
+        screenH: Int,
+        isUriInput: Boolean = false,
+    ): Boolean {
+        val lowerId = viewId.lowercase()
+        if (OMNIBOX_ID_TOKENS.any { lowerId.contains(it) }) {
+            // Ensure search_box_text on a regular search app isn't misclassified unless in top/bottom toolbar strip.
+            if (lowerId.contains("search_box_text") && rect != null && screenH > 0) {
+                val inToolbarStrip = rect.bottom <= (screenH * 0.22f) || rect.top >= (screenH * 0.80f)
+                if (!inToolbarStrip) return false
+            }
+            return true
+        }
+        val lowerHint = hint.lowercase()
+        val lowerText = text.lowercase()
+        val lowerDesc = desc.lowercase()
+        if (OMNIBOX_HINT_PHRASES.any { lowerHint.contains(it) || lowerText.contains(it) || lowerDesc.contains(it) }) {
+            return true
+        }
+        if (isUriInput && rect != null && screenH > 0) {
+            val inToolbarStrip = rect.bottom <= (screenH * 0.22f) || rect.top >= (screenH * 0.80f)
+            if (inToolbarStrip) return true
+        }
+        return false
+    }
+
+    fun isBrowserChromeNode(
+        viewId: String,
+        rect: Rect?,
+        screenH: Int,
+        hasOmniboxInWindow: Boolean,
+        inWebView: Boolean,
+    ): Boolean {
+        if (inWebView) return false
+        val lowerId = viewId.lowercase()
+        if (BROWSER_CHROME_ID_TOKENS.any { lowerId.contains(it) }) return true
+        if (hasOmniboxInWindow && rect != null && screenH > 0) {
+            val inTopToolbar = rect.bottom <= (screenH * 0.14f)
+            val inBottomToolbar = rect.top >= (screenH * 0.88f)
+            if (inTopToolbar || inBottomToolbar) return true
+        }
+        return false
+    }
+
+    fun extractHostFromOmniboxText(rawText: String): String {
+        val clean = rawText.trim()
+        if (clean.isEmpty() || clean.contains(' ')) return ""
+        val lower = clean.lowercase()
+        if (OMNIBOX_HINT_PHRASES.any { lower.contains(it) }) return ""
+        if (!DOMAIN_LIKE_REGEX.matches(clean)) return ""
+        return clean
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .lowercase()
+    }
+
     enum class CoordSpace(val wireName: String) {
         NORMALIZED("normalized"),
         PIXEL("pixel"),
@@ -182,6 +397,7 @@ object LiveGeometryGuard {
         screenW: Int,
         screenH: Int,
         maxSnapRadiusPx: Int = 32,
+        densityDpi: Int = 0,
     ): SnapResult {
         val w = screenW.coerceAtLeast(1)
         val h = screenH.coerceAtLeast(1)
@@ -189,7 +405,10 @@ object LiveGeometryGuard {
         val safePy = py.coerceIn(0, h - 1)
         val totalArea = w.toLong() * h.toLong()
         val maxCompactArea = (totalArea * 40L) / 100L
-        val maxRadius = maxSnapRadiusPx.coerceAtLeast(0).toDouble()
+        val effectiveMaxSnap = if (densityDpi > 0) dpToPx(DEFAULT_SNAP_RADIUS_DP, densityDpi) else maxSnapRadiusPx
+        val tieGapPx = if (densityDpi > 0) dpToPx(DEFAULT_TIE_GAP_DP, densityDpi).toDouble() else 4.0
+        val denseGapPx = if (densityDpi > 0) dpToPx(DEFAULT_DENSE_NEIGHBOR_GAP_DP, densityDpi).toDouble() else 28.0
+        val maxRadius = effectiveMaxSnap.coerceAtLeast(0).toDouble()
 
         val compact = candidates.filter { cand ->
             val r = cand.rect
@@ -243,9 +462,25 @@ object LiveGeometryGuard {
         }
         val (best, bestDist) = scored[0]
         // Ambiguous tie guard: never guess when two distinct compact buttons are nearly equidistant.
-        if (scored.size >= 2) {
-            val secondDist = scored[1].second
-            if (secondDist - bestDist <= 4.0) {
+        if (scored.size >= 2 && scored[1].second - bestDist <= tieGapPx) {
+            return SnapResult(safePx, safePy, snapped = false, dx = 0, dy = 0)
+        }
+        // Dense-list/popup guard: measure proximity to ALL neighboring compact elements (even ones outside maxRadius
+        // of the tap point) so tapping slightly outside a packed menu row never gets yanked into the row.
+        val r1 = best.rect
+        val nearestNeighborGap = compact
+            .asSequence()
+            .filter { it !== best && it.rect != r1 }
+            .map { other ->
+                val r2 = other.rect
+                val vGap = maxOf(0, maxOf(r1.top - r2.bottom, r2.top - r1.bottom))
+                val hGap = maxOf(0, maxOf(r1.left - r2.right, r2.left - r1.right))
+                kotlin.math.hypot(hGap.toDouble(), vGap.toDouble())
+            }
+            .minOrNull()
+        if (nearestNeighborGap != null && nearestNeighborGap <= denseGapPx) {
+            val denseNeighborCap = (nearestNeighborGap * 0.45).coerceAtLeast(4.0)
+            if (bestDist > denseNeighborCap) {
                 return SnapResult(safePx, safePy, snapped = false, dx = 0, dy = 0)
             }
         }
@@ -384,6 +619,7 @@ object LiveGeometryGuard {
         LIST,
         WHEEL_PICKER,
         CAROUSEL,
+        VERTICAL_PAGER,
     }
 
     data class AdaptiveScrollProfile(
@@ -428,7 +664,53 @@ object LiveGeometryGuard {
     }
 
     /**
+     * Universal structural detector for full-screen vertical pager / snap feeds across ANY app
+     * (short-video feeds, full-page story decks, vertical card pagers, etc.) with ZERO hardcoded
+     * package names. Relies solely on scroll axis, viewport coverage, and single-dominant-item
+     * or pager semantics.
+     */
+    fun isVerticalPagerContainer(
+        className: String,
+        viewId: String = "",
+        rect: Rect?,
+        screenW: Int,
+        screenH: Int,
+        scrollAxis: String = "",
+        hasDominantChild: Boolean = false,
+        collectionRowCount: Int = -1,
+    ): Boolean {
+        if (scrollAxis == SCROLL_AXIS_HORIZONTAL) return false
+        if (rect == null || screenW <= 0 || screenH <= 0) return false
+        val wFrac = rect.width().toFloat() / screenW.toFloat()
+        val hFrac = rect.height().toFloat() / screenH.toFloat()
+        val spansViewport = wFrac >= 0.72f && hFrac >= 0.62f
+        if (!spansViewport) return false
+
+        val lowerClass = className.trim().lowercase()
+        val lowerId = viewId.trim().lowercase()
+        val semanticPager = lowerClass.contains("viewpager") ||
+            lowerClass.contains("verticalpager") ||
+            lowerClass.contains("pager2") ||
+            lowerId.contains("viewpager") ||
+            lowerId.contains("vertical_pager") ||
+            lowerId.contains("reel_pager") ||
+            lowerId.contains("short_pager") ||
+            lowerId.contains("video_pager") ||
+            lowerId.contains("story_pager") ||
+            lowerId.contains("feed_pager")
+        if (semanticPager) return true
+
+        // Pure structural check: full-viewport vertical scroller holding a single dominant page/card.
+        if (hasDominantChild) return true
+        if (collectionRowCount in 1..2 && hFrac >= 0.70f) return true
+        return false
+    }
+
+    /**
      * Human-adaptive scroll profile tuned per container physics:
+     * - `VERTICAL_PAGER`: crisp full-screen flick with zero end-hold (`endHoldMs = 0L`) and generous
+     *   vertical travel (`0.56f..0.88f`) so snap-based vertical feeds advance cleanly to the next
+     *   item across ANY app without bouncing back.
      * - `WHEEL_PICKER`: zero end-hold (`endHoldMs = 0L`) so snap-to-item rollers keep real
      *   velocity past the row detent instead of bouncing back; single continuous stroke with
      *   stronger travel fraction and auto-escalation on stagnation.
@@ -443,6 +725,25 @@ object LiveGeometryGuard {
         val cleanAmt = amount.trim().lowercase()
         val esc = escalationLevel.coerceIn(0, 3)
         return when (containerKind) {
+            ScrollContainerKind.VERTICAL_PAGER -> {
+                val baseFrac = when (cleanAmt) {
+                    "small" -> 0.56f
+                    "large" -> 0.78f
+                    else -> 0.68f
+                }
+                val travel = (baseFrac + esc * 0.08f).coerceIn(0.52f, 0.88f)
+                val duration = when (cleanAmt) {
+                    "small" -> (210L - esc * 20L).coerceAtLeast(135L)
+                    "large" -> (150L - esc * 15L).coerceAtLeast(125L)
+                    else -> (175L - esc * 20L).coerceAtLeast(130L)
+                }
+                AdaptiveScrollProfile(
+                    containerKind = ScrollContainerKind.VERTICAL_PAGER,
+                    timing = ScrollGestureTiming(moveDurationMs = duration, endHoldMs = 0L),
+                    travelFraction = travel,
+                    useSingleStroke = true,
+                )
+            }
             ScrollContainerKind.WHEEL_PICKER -> {
                 val baseFrac = when (cleanAmt) {
                     "small" -> 0.44f

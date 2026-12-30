@@ -43,7 +43,7 @@ object LiveToolRegistry {
             name = "tap_screen",
             kind = LiveToolKind.UI_MUTATION,
             settleDelayMs = 180L,
-            description = "PILIHAN TERAKHIR: mengetuk koordinat layar penuh terkalibrasi portrait & landscape — mendukung koordinat per-piksel asli (px/py atau coord_space='pixel'/'frame_pixel') maupun 0–1000 (x/y). Jangan dipakai jika elemen ada di observe_screen (pakai tap_node / tap_element).",
+            description = "DILARANG dipakai untuk tombol/menu/baris yang ada di observe_screen atau screenAfter (selalu gunakan tap_node(index) atau tap_element(text) agar titik tengah piksel 100% tepat!). Gunakan tap_screen HANYA sebagai pilihan terakhir untuk area kanvas/visual murni tanpa node Aksesibilitas — mendukung koordinat per-piksel asli (px/py atau coord_space='pixel'/'frame_pixel') maupun 0–1000 (x/y).",
             params = listOf(
                 LiveToolParamSpec("x", "NUMBER", "Koordinat X kiri-ke-kanan (0–1000 bila normalized, atau piksel jika coord_space='pixel'/'frame_pixel')."),
                 LiveToolParamSpec("y", "NUMBER", "Koordinat Y atas-ke-bawah (0–1000 bila normalized, atau piksel jika coord_space='pixel'/'frame_pixel')."),
@@ -85,10 +85,10 @@ object LiveToolRegistry {
             name = "swipe_scroll",
             kind = LiveToolKind.UI_MUTATION,
             settleDelayMs = 240L,
-            description = "Menggulir atau menggeser layar secara halus dan terkendali seperti jari manusia (berhenti diam sebelum jari diangkat agar tidak overshoot/fling). Selalu sesuaikan direction dengan scrollAxis container ('horizontal' -> left/right untuk tab/carousel/Recents; 'vertical' -> up/down untuk daftar/Settings/wheel). Utamakan amount='small' saat mendekati target.",
+            description = "Menggulir atau menggeser layar secara adaptif sesuai struktur container aktif: daftar biasa digeser halus dengan jeda tahan agar tidak overshoot; feed/pager vertikal layar penuh otomatis memakai swipe cepat tanpa tahan (zero end-hold) dan jarak cukup agar benar-benar berpindah ke item/video berikutnya. Sesuaikan direction dengan scrollAxis ('horizontal' -> left/right; 'vertical' -> up/down).",
             params = listOf(
                 LiveToolParamSpec("direction", "STRING", "Salah satu: down, up, left, right.", required = true),
-                LiveToolParamSpec("amount", "STRING", "Jarak scroll halus: small (disarankan untuk daftar/opsi), medium (default), atau large."),
+                LiveToolParamSpec("amount", "STRING", "Jarak scroll: small (presisi/opsi dekat), medium (default adaptif), atau large (geser lebih jauh/pindah item pager)."),
             ),
         ),
         LiveToolDescriptor(
@@ -169,9 +169,10 @@ object LiveToolRegistry {
             name = "open_url",
             kind = LiveToolKind.APP_SWITCH,
             settleDelayMs = 450L,
-            description = "Membuka tautan http/https di browser atau aplikasi terkait.",
+            description = "Membuka tautan http/https di browser atau aplikasi terkait. Opsional: isi browser='current' agar terbuka di browser aktif, atau nama browser tertentu.",
             params = listOf(
                 LiveToolParamSpec("url", "STRING", "URL lengkap dengan http:// atau https://.", required = true),
+                LiveToolParamSpec("browser", "STRING", "Opsional: nama browser target atau 'current' untuk memakai browser yang sedang terbuka."),
             ),
         ),
         LiveToolDescriptor(
@@ -355,12 +356,13 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "search_in_app",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 240L,
-            description = "Alur otomatis satu langkah untuk membuka/memakai aplikasi, menemukan kotak pencarian (Search), mengetik kata kunci bersih, dan menekan Cari/Enter.",
+            settleDelayMs = 220L,
+            description = "Alur otomatis satu langkah untuk menemukan kotak pencarian (Search), mengetik kata kunci bersih, dan menekan Cari/Enter. Di dalam browser yang sedang menampilkan halaman web (hasWebContent=true / activePageHost terisi), mode 'auto' & 'in_page' otomatis menarget kolom pencarian DI DALAM WEBSITE (bukan URL bar/omnibox). Gunakan scope='browser_url' hanya jika pengguna meminta membuka URL/mencari dari address bar browser.",
             params = listOf(
-                LiveToolParamSpec("app_name", "STRING", "Opsional: nama aplikasi yang dibuka dulu sebelum mencari (misal YouTube, TikTok, Spotify)."),
+                LiveToolParamSpec("app_name", "STRING", "Opsional: nama aplikasi yang dibuka dulu sebelum mencari (kosong = cari di layar aktif)."),
                 LiveToolParamSpec("query", "STRING", "Kata kunci yang ingin dicari.", required = true),
                 LiveToolParamSpec("submit", "BOOLEAN", "Tekan Enter/Search otomatis setelah mengetik (default true)."),
+                LiveToolParamSpec("scope", "STRING", "Opsional: 'auto' (default, otomatis in-page saat di halaman web), 'in_page' (wajib kolom cari dalam halaman web), atau 'browser_url' (address bar/omnibox browser)."),
             ),
         ),
         // --- 9 Personal Senses (Notifications, Contacts, Calendar, Location/Maps, Camera) ---

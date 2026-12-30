@@ -60,6 +60,9 @@ internal open class LiveDeviceActionExecutor(
     @Volatile
     var onUiMissionProgressListener: ((String) -> Unit)? = null
 
+    @Volatile
+    var activeUserUtterance: String = ""
+
     init {
         context?.let { ctx ->
             LiveDeviceControlBridge.fallbackAppContext =
@@ -102,10 +105,12 @@ internal open class LiveDeviceActionExecutor(
             },
             onUiMissionProgress = { label -> onUiMissionProgressListener?.invoke(label) },
             webResearchExecutor = webResearchExecutor,
+            activeUserUtteranceProvider = { activeUserUtterance },
         ),
         openAppHandler = ::handleOpenApp,
         listAppsHandler = ::handleListApps,
-        openUrlHandler = ::handleOpenUrl,
+        openUrlHandler = { url -> handleOpenUrl(url, "") },
+        openUrlWithBrowserHandler = ::handleOpenUrlWithBrowser,
     )
 
     open suspend fun execute(name: String, argsJson: String): LiveActionExecutionResult {
@@ -146,52 +151,100 @@ internal open class LiveDeviceActionExecutor(
 
         val svc = LiveDeviceControlBridge.activeService
         val beforePkg = svc?.getCurrentForegroundPackage().orEmpty()
+        val ownPkg = ctx.packageName.orEmpty()
+
+        // Already open in foreground: short-circuit immediately so we never re-launch or falsely report failure.
+        if (svc != null && beforePkg.equals(match.packageName, ignoreCase = true)) {
+            return LiveActionExecutionResult(
+                summaryLabel = "${match.label} sudah terbuka",
+                responseJson = JSONObject()
+                    .put("ok", true)
+                    .put("appName", match.label)
+                    .put("packageName", match.packageName)
+                    .put("verified", true)
+                    .put("alreadyOpen", true)
+                    .put("foregroundPackage", beforePkg)
+                    .put("taskState", "COMPLETED"),
+            )
+        }
+
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, launchIntent, match.label)
 
         var afterPkg = ""
         var verified = false
         var verificationUnavailable = false
         var stuckOnPreviousPkg = false
+        var leftPreviousApp = false
 
         if (launchResult.ok) {
             if (svc == null) {
                 verificationUnavailable = true
             } else {
-                val ownPkg = ctx.packageName.orEmpty()
-                var matchedEarly = false
-                for (attempt in 0 until 5) {
+                val launcherPkgs = queryLauncherPackages(ctx)
+                val maxAttempts = 18 // up to ~1.8s adaptive polling; exits immediately once app opens
+                var trampolineGraceLeft = 3
+                for (attempt in 0 until maxAttempts) {
                     afterPkg = svc.getCurrentForegroundPackage().orEmpty()
                     val reachedTarget = afterPkg.equals(match.packageName, ignoreCase = true)
-                    val leftOldNonTarget = beforePkg.isNotBlank() &&
+                    if (reachedTarget) {
+                        verified = true
+                        leftPreviousApp = true
+                        break
+                    }
+                    val isDifferentNonOwnApp = beforePkg.isNotBlank() &&
                         afterPkg.isNotBlank() &&
                         !afterPkg.equals(beforePkg, ignoreCase = true) &&
                         !afterPkg.equals(ownPkg, ignoreCase = true)
-                    if (reachedTarget || leftOldNonTarget) {
-                        verified = reachedTarget
-                        matchedEarly = true
-                        break
+                    if (isDifferentNonOwnApp) {
+                        val lowerAfter = afterPkg.lowercase()
+                        val isLauncher = launcherPkgs.any { it.equals(afterPkg, ignoreCase = true) } ||
+                            (launcherPkgs.isEmpty() && lowerAfter.contains("launcher"))
+                        val isSystemTransient = lowerAfter.contains("permissioncontroller") ||
+                            lowerAfter.contains("packageinstaller") ||
+                            lowerAfter.contains("resolver") ||
+                            lowerAfter.startsWith("com.android.systemui") ||
+                            lowerAfter == "android"
+                        if (!isLauncher) {
+                            leftPreviousApp = true
+                        }
+                        if (!isSystemTransient && !isLauncher) {
+                            // Allow brief grace for splash/trampoline/alias activities to settle onto target package.
+                            val sameAppFamily = sharesPackageRoot(afterPkg, match.packageName)
+                            if (!sameAppFamily && trampolineGraceLeft <= 0) {
+                                break
+                            }
+                            if (trampolineGraceLeft <= 0) {
+                                break
+                            }
+                            trampolineGraceLeft -= 1
+                        }
                     }
-                    if (attempt < 4) {
-                        settleDelayFn(150L)
+                    if (attempt < maxAttempts - 1) {
+                        settleDelayFn(100L)
                     }
                 }
-                if (!matchedEarly && afterPkg.isBlank()) {
+                if (afterPkg.isBlank()) {
                     afterPkg = svc.getCurrentForegroundPackage().orEmpty()
                 }
                 verified = afterPkg.equals(match.packageName, ignoreCase = true)
-                stuckOnPreviousPkg = !verified &&
+                val sameFamily = sharesPackageRoot(afterPkg, match.packageName)
+                val stillSameOldPkg = !verified &&
+                    !sameFamily &&
                     beforePkg.isNotBlank() &&
                     afterPkg.isNotBlank() &&
                     beforePkg.equals(afterPkg, ignoreCase = true) &&
                     !beforePkg.equals(match.packageName, ignoreCase = true)
+                stuckOnPreviousPkg = stillSameOldPkg && !leftPreviousApp
             }
         }
 
         val finalOk = launchResult.ok && !stuckOnPreviousPkg
+        val landedOnDifferentActivity = launchResult.ok && !verified && leftPreviousApp && afterPkg.isNotBlank()
         return LiveActionExecutionResult(
             summaryLabel = when {
                 !launchResult.ok -> "Gagal membuka ${match.label}"
                 stuckOnPreviousPkg -> "${match.label} belum terbuka"
+                landedOnDifferentActivity -> "Membuka ${match.label}"
                 else -> "Membuka ${match.label}"
             },
             responseJson = JSONObject()
@@ -206,19 +259,31 @@ internal open class LiveDeviceActionExecutor(
                 })
                 .apply {
                     if (afterPkg.isNotBlank()) put("foregroundPackage", afterPkg)
+                    if (leftPreviousApp && !verified) put("transitionedToForeground", true)
                     if (verificationUnavailable) put("verificationUnavailable", true)
                     if (launchResult.viaAccessibility) put("viaAccessibility", true)
                     if (launchResult.blockedByBal) put("blockedByBal", true)
-                    if (!launchResult.ok) {
-                        put("error", launchResult.error.ifBlank { "Sistem menolak membuka ${match.label}." })
-                    } else if (stuckOnPreviousPkg) {
+                    if (landedOnDifferentActivity) {
+                        put(
+                            "note",
+                            "Aplikasi kemungkinan sedang memuat layar awal/izin/alias ($afterPkg) untuk ${match.label}. Periksa screenAfter sebelum mengklaim gagal.",
+                        )
+                    }
+                    if (stuckOnPreviousPkg) {
+                        put("stuckOnPreviousPkg", true)
                         put(
                             "error",
-                            "Intent buka ${match.label} (${match.packageName}) dikirim, tetapi layar masih tetap di $afterPkg (aplikasi belum terbuka).",
+                            "Intent buka ${match.label} (${match.packageName}) dikirim, tetapi layar masih tetap di $afterPkg setelah menunggu ~1.8 detik.",
                         )
+                    } else if (!launchResult.ok) {
+                        put("error", launchResult.error.ifBlank { "Sistem menolak membuka ${match.label}." })
                     }
                 },
         )
+    }
+
+    internal fun handleOpenUrlWithBrowser(rawUrl: String, targetBrowserRaw: String): LiveActionExecutionResult {
+        return handleOpenUrl(rawUrl, targetBrowserRaw)
     }
 
     private fun handleListApps(queryRaw: String): LiveActionExecutionResult {
@@ -246,7 +311,7 @@ internal open class LiveDeviceActionExecutor(
         )
     }
 
-    private fun handleOpenUrl(rawUrl: String): LiveActionExecutionResult {
+    private fun handleOpenUrl(rawUrl: String, targetBrowserRaw: String = ""): LiveActionExecutionResult {
         val clean = rawUrl.trim()
         if (!isSafeHttpUrl(clean)) {
             return LiveActionExecutionResult(
@@ -260,8 +325,33 @@ internal open class LiveDeviceActionExecutor(
             summaryLabel = "Konteks kosong",
             responseJson = JSONObject().put("ok", false).put("error", "Context Android tidak tersedia."),
         )
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+        val uri = Uri.parse(clean)
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val browserQuery = targetBrowserRaw.trim()
+        var targetedPkg = ""
+        if (browserQuery.isNotEmpty()) {
+            val candidatePkg = if (browserQuery.equals("current", ignoreCase = true)) {
+                LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty()
+            } else {
+                findBestAppMatch(browserQuery, queryLaunchableApps(ctx))?.packageName.orEmpty()
+            }
+            if (candidatePkg.isNotBlank()) {
+                val probe = Intent(Intent.ACTION_VIEW, uri).setPackage(candidatePkg)
+                val resolved = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ctx.packageManager.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(0))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        ctx.packageManager.queryIntentActivities(probe, 0)
+                    }
+                }.getOrNull().orEmpty()
+                if (resolved.isNotEmpty()) {
+                    intent.setPackage(candidatePkg)
+                    targetedPkg = candidatePkg
+                }
+            }
         }
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "URL")
 
@@ -271,10 +361,22 @@ internal open class LiveDeviceActionExecutor(
                 .put("ok", launchResult.ok)
                 .put("url", clean)
                 .apply {
+                    if (targetedPkg.isNotBlank()) {
+                        put("targetPackage", targetedPkg)
+                        put("browserPackage", targetedPkg)
+                    }
                     if (launchResult.blockedByBal) put("blockedByBal", true)
                     if (!launchResult.ok) put("error", launchResult.error.ifBlank { "Tidak ada browser yang bisa membuka URL ini." })
                 },
         )
+    }
+
+    private fun sharesPackageRoot(pkgA: String, pkgB: String): Boolean {
+        val partsA = pkgA.lowercase().split('.').filter { it.isNotBlank() }
+        val partsB = pkgB.lowercase().split('.').filter { it.isNotBlank() }
+        if (partsA.size < 2 || partsB.size < 2) return false
+        return partsA[0] == partsB[0] && partsA[1] == partsB[1] &&
+            (partsA.size < 3 || partsB.size < 3 || partsA[2] == partsB[2] || partsA[1].length >= 4)
     }
 
     private fun queryLaunchableApps(ctx: Context): List<LaunchableAppInfo> {

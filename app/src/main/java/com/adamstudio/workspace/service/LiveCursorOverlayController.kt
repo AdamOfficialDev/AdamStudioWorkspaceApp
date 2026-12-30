@@ -28,6 +28,7 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.math.hypot
 import kotlin.math.pow
@@ -203,11 +204,13 @@ open class LiveCursorOverlayController(
     @Volatile
     private var sessionActive: Boolean = false
 
-    @Volatile
-    private var curX: Float = Float.NaN
+    private val curPos = AtomicReference(Float.NaN to Float.NaN)
 
-    @Volatile
-    private var curY: Float = Float.NaN
+    private fun readCurPos(): Pair<Float, Float> = curPos.get()
+
+    private fun writeCurPos(x: Float, y: Float) {
+        curPos.set(x to y)
+    }
 
     @Volatile
     var onOverlayStatusChanged: ((attached: Boolean, mode: String, error: String?) -> Unit)? = null
@@ -299,7 +302,8 @@ open class LiveCursorOverlayController(
     fun isUsingAccessibilityServiceContext(): Boolean = isAccessibilityContext
 
     fun currentPosition(): Pair<Float, Float>? {
-        return if (!curX.isNaN() && !curY.isNaN()) curX to curY else null
+        val (x, y) = readCurPos()
+        return if (!x.isNaN() && !y.isNaN()) x to y else null
     }
 
     fun activeAnnotations(): List<ScreenAnnotation> {
@@ -311,9 +315,10 @@ open class LiveCursorOverlayController(
     internal fun activeAnnotationsForTest(): List<ScreenAnnotation> = activeAnnotations()
 
     internal fun drawOverlayForTest(canvas: Canvas, widthPx: Int, heightPx: Int) {
+        val (x, y) = readCurPos()
         val view = cursorView ?: CursorCanvasView(windowContext).apply {
-            pointerX = if (curX.isNaN()) widthPx * 0.5f else curX
-            pointerY = if (curY.isNaN()) heightPx * 0.5f else curY
+            pointerX = if (x.isNaN()) widthPx * 0.5f else x
+            pointerY = if (y.isNaN()) heightPx * 0.5f else y
             setAnnotationsSnapshot(activeAnnotations())
         }
         view.layout(0, 0, widthPx.coerceAtLeast(320), heightPx.coerceAtLeast(320))
@@ -426,8 +431,7 @@ open class LiveCursorOverlayController(
         if (!cursorEnabled) return
         ensureInitializedCoords()
         val (clampedX, clampedY) = clampToScreen(px, py)
-        val startX = curX
-        val startY = curY
+        val (startX, startY) = readCurPos()
         val durationMs = LiveCursorMotionMath.computeGlideDurationMs(startX, startY, clampedX, clampedY)
         recordMotionEvent(
             CursorMotionEvent(
@@ -442,9 +446,8 @@ open class LiveCursorOverlayController(
 
         val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
         val onMainThread = Looper.myLooper() == Looper.getMainLooper()
-        if (!awaitArrival || !isAttached || durationMs <= 0L || onMainThread || (isRobolectric && !allowBlockingAwaitOnRobolectricForTest)) {
-            curX = clampedX
-            curY = clampedY
+        if (!isAttached || durationMs <= 0L || (isRobolectric && !allowBlockingAwaitOnRobolectricForTest)) {
+            writeCurPos(clampedX, clampedY)
             runOnMain {
                 cursorView?.let { v ->
                     wakeCursorOnMain(actionLabel = actionLabel)
@@ -455,73 +458,103 @@ open class LiveCursorOverlayController(
             return
         }
 
-        withTimeoutOrNull(durationMs + 50L) {
+        // Even when awaitArrival == false (or called on main thread), still glide smoothly via
+        // ValueAnimator instead of teleporting in a single frame.
+        if (!awaitArrival || onMainThread) {
+            runOnMain {
+                startMoveAnimatorOnMain(
+                    clampedX = clampedX,
+                    clampedY = clampedY,
+                    durationMs = durationMs,
+                    actionLabel = actionLabel,
+                    cont = null,
+                )
+            }
+            return
+        }
+
+        withTimeoutOrNull(durationMs + 75L) {
             suspendCancellableCoroutine { cont ->
                 mainHandler.post {
-                    if (!isAttached || cursorView == null || !cursorEnabled) {
-                        curX = clampedX
-                        curY = clampedY
-                        if (cont.isActive) cont.resume(Unit)
-                        return@post
-                    }
-                    activeMoveContinuation?.let { prev ->
-                        activeMoveContinuation = null
-                        if (prev.isActive) prev.resume(Unit)
-                    }
-                    moveAnimator?.cancel()
-                    dragAnimator?.cancel()
-                    wakeCursorOnMain(actionLabel = actionLabel)
-                    cursorView?.isMovingGlow = true
-
-                    val fromX = if (curX.isNaN()) clampedX else curX
-                    val fromY = if (curY.isNaN()) clampedY else curY
-                    activeMoveContinuation = cont
-
-                    val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                        duration = durationMs
-                        interpolator = LinearInterpolator()
-                        addUpdateListener { anim ->
-                            val f = anim.animatedFraction
-                            val (nx, ny) = LiveCursorMotionMath.interpolatePoint(fromX, fromY, clampedX, clampedY, f)
-                            curX = nx
-                            curY = ny
-                            cursorView?.updatePointer(nx, ny, recordTrail = true, isDragTrail = false)
+                    val anim = startMoveAnimatorOnMain(
+                        clampedX = clampedX,
+                        clampedY = clampedY,
+                        durationMs = durationMs,
+                        actionLabel = actionLabel,
+                        cont = cont,
+                    )
+                    if (anim != null) {
+                        cont.invokeOnCancellation {
+                            mainHandler.post { anim.cancel() }
                         }
-                        addListener(object : AnimatorListenerAdapter() {
-                            override fun onAnimationEnd(animation: Animator) {
-                                curX = clampedX
-                                curY = clampedY
-                                cursorView?.let { v ->
-                                    v.isMovingGlow = false
-                                    v.updatePointer(clampedX, clampedY, recordTrail = false, isDragTrail = false)
-                                }
-                                val pending = activeMoveContinuation
-                                if (pending === cont) {
-                                    activeMoveContinuation = null
-                                    if (pending.isActive) pending.resume(Unit)
-                                }
-                            }
-
-                            override fun onAnimationCancel(animation: Animator) {
-                                cursorView?.isMovingGlow = false
-                                val pending = activeMoveContinuation
-                                if (pending === cont) {
-                                    activeMoveContinuation = null
-                                    if (pending.isActive) pending.resume(Unit)
-                                }
-                            }
-                        })
                     }
-                    cont.invokeOnCancellation {
-                        mainHandler.post { animator.cancel() }
-                    }
-                    moveAnimator = animator
-                    animator.start()
                 }
             }
         }
-        curX = clampedX
-        curY = clampedY
+        writeCurPos(clampedX, clampedY)
+    }
+
+    private fun startMoveAnimatorOnMain(
+        clampedX: Float,
+        clampedY: Float,
+        durationMs: Long,
+        actionLabel: String,
+        cont: CancellableContinuation<Unit>?,
+    ): ValueAnimator? {
+        val view = cursorView
+        if (!isAttached || view == null || !cursorEnabled) {
+            writeCurPos(clampedX, clampedY)
+            if (cont?.isActive == true) cont.resume(Unit)
+            return null
+        }
+        activeMoveContinuation?.let { prev ->
+            activeMoveContinuation = null
+            if (prev.isActive) prev.resume(Unit)
+        }
+        moveAnimator?.cancel()
+        dragAnimator?.cancel()
+        wakeCursorOnMain(actionLabel = actionLabel)
+        view.isMovingGlow = true
+
+        val (curXNow, curYNow) = readCurPos()
+        val fromX = if (curXNow.isNaN()) clampedX else curXNow
+        val fromY = if (curYNow.isNaN()) clampedY else curYNow
+        activeMoveContinuation = cont
+
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedFraction
+                val (nx, ny) = LiveCursorMotionMath.interpolatePoint(fromX, fromY, clampedX, clampedY, f)
+                writeCurPos(nx, ny)
+                cursorView?.updatePointer(nx, ny, recordTrail = true, isDragTrail = false)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    writeCurPos(clampedX, clampedY)
+                    cursorView?.let { v ->
+                        v.isMovingGlow = false
+                        v.updatePointer(clampedX, clampedY, recordTrail = false, isDragTrail = false)
+                    }
+                    if (cont != null && activeMoveContinuation === cont) {
+                        activeMoveContinuation = null
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    cursorView?.isMovingGlow = false
+                    if (cont != null && activeMoveContinuation === cont) {
+                        activeMoveContinuation = null
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+            })
+        }
+        moveAnimator = animator
+        animator.start()
+        return animator
     }
 
     fun triggerTapRipple(
@@ -532,8 +565,7 @@ open class LiveCursorOverlayController(
     ) {
         if (!cursorEnabled) return
         val (clampedX, clampedY) = clampToScreen(px, py)
-        curX = clampedX
-        curY = clampedY
+        writeCurPos(clampedX, clampedY)
         recordMotionEvent(
             CursorMotionEvent(
                 kind = if (doubleTap) "DOUBLE_TAP_RIPPLE" else "TAP_RIPPLE",
@@ -564,6 +596,10 @@ open class LiveCursorOverlayController(
                         view.rippleProgress = -1f
                         view.invalidate()
                     }
+                    override fun onAnimationCancel(animation: Animator) {
+                        view.rippleProgress = -1f
+                        view.invalidate()
+                    }
                 })
             }
             rippleAnimator = anim
@@ -575,8 +611,7 @@ open class LiveCursorOverlayController(
         if (!cursorEnabled) return
         val (clampedX, clampedY) = clampToScreen(px, py)
         val safeDuration = durationMs.coerceIn(350L, 2_200L)
-        curX = clampedX
-        curY = clampedY
+        writeCurPos(clampedX, clampedY)
         recordMotionEvent(
             CursorMotionEvent(
                 kind = "LONG_PRESS_HOLD",
@@ -655,8 +690,7 @@ open class LiveCursorOverlayController(
         )
         val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
         if (!isAttached || (isRobolectric && !allowBlockingAwaitOnRobolectricForTest)) {
-            curX = ex
-            curY = ey
+            writeCurPos(ex, ey)
             if (isAttached) {
                 runOnMain {
                     cursorView?.let { v ->
@@ -673,8 +707,7 @@ open class LiveCursorOverlayController(
             wakeCursorOnMain(actionLabel = actionLabel)
             moveAnimator?.cancel()
             dragAnimator?.cancel()
-            curX = sx
-            curY = sy
+            writeCurPos(sx, sy)
             view.isDragPressing = true
             view.isMovingGlow = true
             view.updatePointer(sx, sy, recordTrail = true, isDragTrail = true)
@@ -683,14 +716,12 @@ open class LiveCursorOverlayController(
                 interpolator = LinearInterpolator()
                 addUpdateListener { a ->
                     val (nx, ny) = LiveCursorMotionMath.interpolateLinear(sx, sy, ex, ey, a.animatedFraction)
-                    curX = nx
-                    curY = ny
+                    writeCurPos(nx, ny)
                     view.updatePointer(nx, ny, recordTrail = true, isDragTrail = true)
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
-                        curX = ex
-                        curY = ey
+                        writeCurPos(ex, ey)
                         view.isDragPressing = false
                         view.isMovingGlow = false
                         view.updatePointer(ex, ey, recordTrail = false, isDragTrail = false)
@@ -711,8 +742,7 @@ open class LiveCursorOverlayController(
     fun finishDrag(endPx: Float, endPy: Float) {
         if (!cursorEnabled) return
         val (ex, ey) = clampToScreen(endPx, endPy)
-        curX = ex
-        curY = ey
+        writeCurPos(ex, ey)
         runOnMain {
             dragAnimator?.cancel()
             cursorView?.let { v ->
@@ -870,11 +900,12 @@ open class LiveCursorOverlayController(
     internal fun getLastCanvasOriginForTest(): Pair<Int, Int> = lastOriginX to lastOriginY
 
     internal fun renderOverlayToCanvasForTest(canvas: Canvas, viewWidth: Int = 1080, viewHeight: Int = 2400) {
+        val (curXNow, curYNow) = readCurPos()
         val view = cursorView ?: CursorCanvasView(windowContext).also {
             it.originReader = { readWindowOrigin(it) }
             it.onOriginObserved = ::updateObservedOrigin
-            it.pointerX = if (curX.isNaN()) 540f else curX
-            it.pointerY = if (curY.isNaN()) 1200f else curY
+            it.pointerX = if (curXNow.isNaN()) 540f else curXNow
+            it.pointerY = if (curYNow.isNaN()) 1200f else curYNow
             cursorView = it
         }
         view.measure(
@@ -903,10 +934,13 @@ open class LiveCursorOverlayController(
     }
 
     private fun ensureInitializedCoords() {
-        if (curX.isNaN() || curY.isNaN()) {
+        val (x, y) = readCurPos()
+        if (x.isNaN() || y.isNaN()) {
             val metrics = LiveDisplayGeometry.resolveRealDisplayMetrics(windowContext)
-            curX = metrics.widthPx.coerceAtLeast(320) * 0.5f
-            curY = metrics.heightPx.coerceAtLeast(320) * 0.46f
+            writeCurPos(
+                metrics.widthPx.coerceAtLeast(320) * 0.5f,
+                metrics.heightPx.coerceAtLeast(320) * 0.46f,
+            )
         }
     }
 
@@ -918,10 +952,10 @@ open class LiveCursorOverlayController(
     }
 
     private fun clampPositionToCurrentDisplay() {
-        if (curX.isNaN() || curY.isNaN()) return
-        val (cx, cy) = clampToScreen(curX, curY)
-        curX = cx
-        curY = cy
+        val (x, y) = readCurPos()
+        if (x.isNaN() || y.isNaN()) return
+        val (cx, cy) = clampToScreen(x, y)
+        writeCurPos(cx, cy)
         cursorView?.updatePointer(cx, cy, recordTrail = false, isDragTrail = false)
     }
 
@@ -998,9 +1032,10 @@ open class LiveCursorOverlayController(
             val a11yWm = accessibilityWindowManager ?: resolveWindowManager(windowContext, forAccessibility = true)
                 ?.also { accessibilityWindowManager = it }
             if (a11yWm != null) {
+                val (initX, initY) = readCurPos()
                 val view = CursorCanvasView(windowContext).apply {
-                    pointerX = curX
-                    pointerY = curY
+                    pointerX = initX
+                    pointerY = initY
                     alpha = 1f
                     originReader = { readWindowOrigin(this) }
                     onOriginObserved = ::updateObservedOrigin
@@ -1041,9 +1076,10 @@ open class LiveCursorOverlayController(
             val fbWm = fallbackWindowManager ?: resolveWindowManager(appContext, forAccessibility = false)
                 ?.also { fallbackWindowManager = it }
             if (fbWm != null) {
+                val (fbInitX, fbInitY) = readCurPos()
                 val view = CursorCanvasView(appContext).apply {
-                    pointerX = curX
-                    pointerY = curY
+                    pointerX = fbInitX
+                    pointerY = fbInitY
                     alpha = 1f
                     originReader = { readWindowOrigin(this) }
                     onOriginObserved = ::updateObservedOrigin
@@ -1253,6 +1289,7 @@ open class LiveCursorOverlayController(
         }
 
         private data class TrailSample(val x: Float, val y: Float, val timeMs: Long, val drag: Boolean)
+        private val trailLock = Any()
         private val trail = ArrayDeque<TrailSample>(24)
 
         private val arrowPath = Path()
@@ -1261,16 +1298,18 @@ open class LiveCursorOverlayController(
             style = Paint.Style.FILL
         }
         private val outerOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(8, 12, 22) // Deep obsidian rim for white backgrounds
+            color = Color.rgb(8, 12, 22) // Crisp dark obsidian rim for light backgrounds
             style = Paint.Style.STROKE
-            strokeWidth = 3.8f * density
-            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 2.2f * density
+            strokeJoin = Paint.Join.MITER
+            strokeMiter = 4f
         }
         private val innerWhiteRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE // Crisp inner white border for dark backgrounds
             style = Paint.Style.STROKE
-            strokeWidth = 1.6f * density
-            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 1.1f * density
+            strokeJoin = Paint.Join.MITER
+            strokeMiter = 4f
         }
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(14, 165, 233) // Vibrant SkyDive sky-blue
@@ -1278,6 +1317,15 @@ open class LiveCursorOverlayController(
         }
         private val accentDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(52, 211, 153) // Crisp emerald core dot
+            style = Paint.Style.FILL
+        }
+        private val hotspotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(14, 165, 233)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f * density
+        }
+        private val hotspotCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
             style = Paint.Style.FILL
         }
         private val tipGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1334,12 +1382,14 @@ open class LiveCursorOverlayController(
             pointerY = y
             if (recordTrail) {
                 val now = System.currentTimeMillis()
-                trail.addLast(TrailSample(x, y, now, isDragTrail))
-                while (trail.size > 20) {
-                    trail.removeFirst()
+                synchronized(trailLock) {
+                    trail.addLast(TrailSample(x, y, now, isDragTrail))
+                    while (trail.size > 20) {
+                        trail.removeFirst()
+                    }
                 }
             }
-            invalidate()
+            postInvalidateOnAnimation()
         }
 
         private val debugCrosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1366,8 +1416,11 @@ open class LiveCursorOverlayController(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val now = System.currentTimeMillis()
-            while (trail.isNotEmpty() && now - trail.first().timeMs > 480L) {
-                trail.removeFirst()
+            val trailSnapshot: List<TrailSample> = synchronized(trailLock) {
+                while (trail.isNotEmpty() && now - trail.first().timeMs > 480L) {
+                    trail.removeFirst()
+                }
+                if (trail.isEmpty()) emptyList() else trail.toList()
             }
 
             val (originX, originY) = originReader?.invoke() ?: run {
@@ -1477,13 +1530,12 @@ open class LiveCursorOverlayController(
             }
 
             // 1. Fading luminous ribbon trail
-            if (trail.size >= 2) {
-                val samples = trail.toList()
-                for (i in 1 until samples.size) {
-                    val prev = samples[i - 1]
-                    val cur = samples[i]
+            if (trailSnapshot.size >= 2) {
+                for (i in 1 until trailSnapshot.size) {
+                    val prev = trailSnapshot[i - 1]
+                    val cur = trailSnapshot[i]
                     val ageFrac = 1f - ((now - cur.timeMs) / 480f).coerceIn(0f, 1f)
-                    val idxFrac = i.toFloat() / samples.size.toFloat()
+                    val idxFrac = i.toFloat() / trailSnapshot.size.toFloat()
                     val alpha = ((if (cur.drag) 190 else 120) * ageFrac * idxFrac).toInt().coerceIn(0, 220)
                     if (alpha > 4) {
                         trailPaint.color = if (cur.drag) {
@@ -1535,8 +1587,18 @@ open class LiveCursorOverlayController(
             }
 
             // 6. SkyDive-inspired high-contrast desktop arrow pointer (tip locked strictly at pointerX, pointerY)
+            // Subtle press scale pivots strictly around the exact touch hotspot so visual tip never drifts.
+            val tapScale = when {
+                isDragPressing -> 0.90f
+                rippleProgress in 0f..0.38f -> 1f - 0.12f * kotlin.math.sin((rippleProgress / 0.38f) * kotlin.math.PI).toFloat()
+                else -> 1f
+            }
             val s = 26f * density
-            buildArrowPath(arrowPath, pointerX + 1.8f * density, pointerY + 2.4f * density, s)
+            canvas.save()
+            if (tapScale != 1f) {
+                canvas.scale(tapScale, tapScale, pointerX, pointerY)
+            }
+            buildArrowPath(arrowPath, pointerX + 1.4f * density, pointerY + 1.8f * density, s)
             canvas.drawPath(arrowPath, shadowPaint)
 
             buildArrowPath(arrowPath, pointerX, pointerY, s)
@@ -1546,6 +1608,12 @@ open class LiveCursorOverlayController(
 
             // Crisp emerald collar indicator inside the arrow body
             canvas.drawCircle(pointerX + s * 0.34f, pointerY + s * 0.50f, 2.8f * density, accentDotPaint)
+            canvas.restore()
+
+            // Mathematical hotspot anchor dot centered strictly at (pointerX, pointerY)
+            hotspotRingPaint.color = if (isDragPressing) Color.rgb(16, 185, 129) else Color.rgb(14, 165, 233)
+            canvas.drawCircle(pointerX, pointerY, 1.5f * density, hotspotCorePaint)
+            canvas.drawCircle(pointerX, pointerY, 2.1f * density, hotspotRingPaint)
 
             // 7. Compact floating micro action pill next to cursor while executing
             val label = actionLabel
@@ -1606,7 +1674,7 @@ open class LiveCursorOverlayController(
                 }
             }
 
-            if (trail.isNotEmpty() || hasActiveAnnotations || hasDebugOverlay) {
+            if (trailSnapshot.isNotEmpty() || hasActiveAnnotations || hasDebugOverlay) {
                 postInvalidateOnAnimation()
             }
             } finally {

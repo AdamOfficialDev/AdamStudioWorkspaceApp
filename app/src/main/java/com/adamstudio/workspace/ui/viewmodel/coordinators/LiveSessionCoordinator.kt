@@ -1270,6 +1270,7 @@ internal class LiveSessionCoordinator(
         // Preempt any stale UI mission when the user sends a fresh text instruction.
         cancelActiveUiMissions("Digantikan oleh instruksi teks baru pengguna.")
         lastCompletedUserUtterance = clean
+        actionExecutor.activeUserUtterance = clean
         val allowSpeech = LiveInteractionModePolicy.shouldSpeakForUserUtterance(_uiState.value.interactionMode, clean)
         suppressModelAudioForTurn = !allowSpeech
         activeTransport.setOutputAudioMuted(!allowSpeech)
@@ -1319,6 +1320,7 @@ internal class LiveSessionCoordinator(
         activeUserTranscriptId = null
         lastFinalizedUserTranscript = ""
         lastCompletedUserUtterance = ""
+        actionExecutor.activeUserUtterance = ""
         suppressModelAudioForTurn = false
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
@@ -1548,6 +1550,7 @@ internal class LiveSessionCoordinator(
                             }
                             if (completedText.isNotBlank()) {
                                 lastCompletedUserUtterance = completedText
+                                actionExecutor.activeUserUtterance = completedText
                                 val allowSpeech = LiveInteractionModePolicy.shouldSpeakForUserUtterance(
                                     _uiState.value.interactionMode,
                                     completedText,
@@ -1979,8 +1982,10 @@ internal class LiveSessionCoordinator(
     }
 
     private suspend fun runWatcherPass(svc: com.adamstudio.workspace.service.LiveDeviceControlService) {
+        if (activeToolCount.get() > 0) return
         if (!toolExecutionMutex.tryLock()) return
         try {
+            if (activeToolCount.get() > 0) return
             val cur = _uiState.value
             if (cur.connectionState != LiveConnectionState.LIVE ||
                 !cur.deviceControlEnabled ||
@@ -2192,6 +2197,10 @@ internal class LiveSessionCoordinator(
                             )
                         }
                         syncCursorOverlayState()
+                        val effectiveUtterance = activeUserTranscriptId?.let { tid ->
+                            _uiState.value.transcripts.lastOrNull { it.id == tid }?.text
+                        }?.takeIf { it.isNotBlank() } ?: lastCompletedUserUtterance
+                        actionExecutor.activeUserUtterance = effectiveUtterance
                         val result = actionExecutor.execute(call.name, call.argsJson)
                         val ok = result.responseJson.optBoolean("ok", false)
                         val openedFormOnly = result.responseJson.optBoolean("openedFormOnly", false)

@@ -26,23 +26,70 @@ internal class LiveHarnessOrchestrator(
     private val openAppHandler: suspend (String) -> LiveActionExecutionResult,
     private val listAppsHandler: (String) -> LiveActionExecutionResult,
     private val openUrlHandler: (String) -> LiveActionExecutionResult,
+    private val openUrlWithBrowserHandler: ((String, String) -> LiveActionExecutionResult)? = null,
 ) {
     suspend fun executeStep(name: String, argsJson: String): LiveHarnessStepOutcome {
-        return executeStepInternal(name, argsJson, skipPostObserve = false)
+        return executeStepInternal(name, argsJson, skipPostObserve = false, intentOverride = "")
     }
 
-    internal suspend fun executeSubStep(name: String, argsJson: String): LiveActionExecutionResult {
-        return executeStepInternal(name, argsJson, skipPostObserve = true).result
+    internal suspend fun executeSubStep(
+        name: String,
+        argsJson: String,
+        intentOverride: String = "",
+    ): LiveActionExecutionResult {
+        return executeStepInternal(
+            name = name,
+            argsJson = argsJson,
+            skipPostObserve = true,
+            intentOverride = intentOverride,
+        ).result
+    }
+
+    private fun resolveEffectiveIntent(intentOverride: String): String {
+        val liveUtterance = runtime.activeUserUtteranceProvider?.invoke().orEmpty().trim()
+        return if (liveUtterance.isNotEmpty()) liveUtterance else intentOverride.trim()
+    }
+
+    private fun buildBlockedIntentResult(
+        decision: LiveActionIntentGuard.GuardDecision,
+    ): LiveActionExecutionResult {
+        val label = if (decision.wrongTargetBlocked) {
+            "Salah target dicegah"
+        } else {
+            "Aksi di luar perintah dicegah"
+        }
+        return LiveActionExecutionResult(
+            summaryLabel = label,
+            responseJson = JSONObject()
+                .put("ok", false)
+                .put("blockedByIntentGuard", true)
+                .put("category", decision.category)
+                .put("matchedLabel", decision.matchedLabel)
+                .put("error", decision.reason)
+                .apply {
+                    if (decision.wrongTargetBlocked) {
+                        put("wrongTargetBlocked", true)
+                    }
+                    if (decision.suggestedNodeIndex != null) {
+                        put("suggestedNodeIndex", decision.suggestedNodeIndex)
+                    }
+                    if (decision.suggestedLabel.isNotBlank()) {
+                        put("suggestedLabel", decision.suggestedLabel)
+                    }
+                },
+        )
     }
 
     private suspend fun executeStepInternal(
         name: String,
         argsJson: String,
         skipPostObserve: Boolean,
+        intentOverride: String,
     ): LiveHarnessStepOutcome {
         val args = runCatching {
             if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
         }.getOrDefault(JSONObject())
+        val effectiveIntent = resolveEffectiveIntent(intentOverride)
 
         val descriptor = LiveToolRegistry.resolve(name)
             ?: return LiveHarnessStepOutcome(
@@ -83,7 +130,7 @@ internal class LiveHarnessOrchestrator(
                     )
                 } else {
                     val idx = args.optInt("index", -1)
-                    val attempt = executeTapNodeWithRecovery(idx)
+                    val attempt = executeTapNodeWithRecovery(idx, effectiveIntent)
                     retried = attempt.retried
                     recoveryNote = attempt.recoveryNote
                     attempt.result
@@ -91,7 +138,7 @@ internal class LiveHarnessOrchestrator(
             }
             "tap_element" -> {
                 val query = args.optString("text")
-                val attempt = executeTapElementWithRecovery(query)
+                val attempt = executeTapElementWithRecovery(query, effectiveIntent)
                 retried = attempt.retried
                 recoveryNote = attempt.recoveryNote
                 attempt.result
@@ -110,8 +157,40 @@ internal class LiveHarnessOrchestrator(
                 } else {
                     val labelX = (px ?: x!!).roundToInt()
                     val labelY = (py ?: y!!).roundToInt()
-                    withAccessibility("Tap ($labelX, $labelY)") { svc ->
-                        svc.tapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                    val svc = runtime.accessibilityProvider()
+                    if (svc == null) {
+                        accessibilityMissingResult()
+                    } else {
+                        val guardBlocked = if (effectiveIntent.isNotEmpty()) {
+                            val peek = runCatching {
+                                svc.peekTapTarget(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                            }.getOrNull()
+                            if (peek != null && peek.resolved && !peek.orientationMismatch && peek.hitLabel.isNotBlank()) {
+                                val intentDecision = LiveActionIntentGuard.evaluateTapIntent(
+                                    targetLabel = peek.hitLabel,
+                                    userIntent = effectiveIntent,
+                                )
+                                if (intentDecision.blocked) {
+                                    buildBlockedIntentResult(intentDecision)
+                                } else {
+                                    val nodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList())
+                                    val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                                        hitLabel = peek.hitLabel,
+                                        userIntent = effectiveIntent,
+                                        screenNodes = nodes,
+                                        isCoordinateTap = true,
+                                    )
+                                    if (accuracyDecision.blocked) buildBlockedIntentResult(accuracyDecision) else null
+                                }
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        guardBlocked ?: withAccessibility("Tap ($labelX, $labelY)") { activeSvc ->
+                            activeSvc.tapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                        }
                     }
                 }
             }
@@ -263,7 +342,15 @@ internal class LiveHarnessOrchestrator(
                 res
             }
             "list_apps" -> listAppsHandler(args.optString("query"))
-            "open_url" -> openUrlHandler(args.optString("url"))
+            "open_url" -> {
+                val url = args.optString("url")
+                val browser = args.optString("browser")
+                if (browser.isNotBlank() && openUrlWithBrowserHandler != null) {
+                    openUrlWithBrowserHandler.invoke(url, browser)
+                } else {
+                    openUrlHandler(url)
+                }
+            }
             "open_settings" -> {
                 val page = args.optString("page", "main")
                 val packageName = args.optString("package_name")
@@ -318,31 +405,82 @@ internal class LiveHarnessOrchestrator(
                 val amount = args.optString("amount", "medium")
                 val maxScrolls = args.optInt("max_scrolls", 12)
                 val tapIfFound = args.optBoolean("tap_if_found", false)
-                val res = withAccessibility("Cari \"$query\"") { svc ->
-                    svc.scrollUntilFound(
-                        query = query,
-                        direction = direction,
-                        amount = amount,
-                        maxScrolls = maxScrolls,
-                        tapIfFound = tapIfFound,
-                    )
+                val blockedDecision = if (tapIfFound && effectiveIntent.isNotEmpty()) {
+                    val intentDec = LiveActionIntentGuard.evaluateTapIntent(targetLabel = query, userIntent = effectiveIntent)
+                    if (intentDec.blocked) {
+                        intentDec
+                    } else {
+                        val svcNow = runtime.accessibilityProvider()
+                        if (svcNow != null) {
+                            LiveActionIntentGuard.evaluateTargetAccuracy(
+                                hitLabel = query,
+                                userIntent = effectiveIntent,
+                                screenNodes = runCatching { svcNow.getSnapshotNodes() }.getOrDefault(emptyList()),
+                                isCoordinateTap = false,
+                            )
+                        } else {
+                            LiveActionIntentGuard.GuardDecision.ALLOW
+                        }
+                    }
+                } else {
+                    LiveActionIntentGuard.GuardDecision.ALLOW
                 }
-                if (!res.responseJson.optBoolean("found", false) &&
-                    !res.responseJson.optBoolean("reachedEndOfList", false) &&
-                    !res.responseJson.has("note")
-                ) {
-                    res.responseJson.put(
-                        "note",
-                        "Target belum ditemukan dalam batas scroll saat ini dan daftar belum mencapai ujung. Lanjutkan scroll_until_found atau delegate_ui_mission jika masih dicari.",
-                    )
+                if (blockedDecision.blocked) {
+                    buildBlockedIntentResult(blockedDecision)
+                } else {
+                    val res = withAccessibility("Cari \"$query\"") { svc ->
+                        svc.scrollUntilFound(
+                            query = query,
+                            direction = direction,
+                            amount = amount,
+                            maxScrolls = maxScrolls,
+                            tapIfFound = tapIfFound,
+                        )
+                    }
+                    if (!res.responseJson.optBoolean("found", false) &&
+                        !res.responseJson.optBoolean("reachedEndOfList", false) &&
+                        !res.responseJson.has("note")
+                    ) {
+                        res.responseJson.put(
+                            "note",
+                            "Target belum ditemukan dalam batas scroll saat ini dan daftar belum mencapai ujung. Lanjutkan scroll_until_found atau delegate_ui_mission jika masih dicari.",
+                        )
+                    }
+                    res
                 }
-                res
             }
-            "wait_and_tap" -> handleWaitAndTap(
-                query = args.optString("query"),
-                timeoutMs = args.optLong("timeout_ms", 6_000L),
-                pollMs = args.optLong("poll_interval_ms", 450L),
-            )
+            "wait_and_tap" -> {
+                val waitQuery = args.optString("query")
+                val blockedDecision = if (effectiveIntent.isNotEmpty()) {
+                    val intentDec = LiveActionIntentGuard.evaluateTapIntent(targetLabel = waitQuery, userIntent = effectiveIntent)
+                    if (intentDec.blocked) {
+                        intentDec
+                    } else {
+                        val svcNow = runtime.accessibilityProvider()
+                        if (svcNow != null) {
+                            LiveActionIntentGuard.evaluateTargetAccuracy(
+                                hitLabel = waitQuery,
+                                userIntent = effectiveIntent,
+                                screenNodes = runCatching { svcNow.getSnapshotNodes() }.getOrDefault(emptyList()),
+                                isCoordinateTap = false,
+                            )
+                        } else {
+                            LiveActionIntentGuard.GuardDecision.ALLOW
+                        }
+                    }
+                } else {
+                    LiveActionIntentGuard.GuardDecision.ALLOW
+                }
+                if (blockedDecision.blocked) {
+                    buildBlockedIntentResult(blockedDecision)
+                } else {
+                    handleWaitAndTap(
+                        query = waitQuery,
+                        timeoutMs = args.optLong("timeout_ms", 6_000L),
+                        pollMs = args.optLong("poll_interval_ms", 450L),
+                    )
+                }
+            }
             "watch_screen_rule" -> handleWatchScreenRule(args)
             "list_watch_rules" -> handleListWatchRules()
             "clear_watch_rules" -> handleClearWatchRules(args)
@@ -403,6 +541,7 @@ internal class LiveHarnessOrchestrator(
                 appNameRaw = args.optString("app_name"),
                 queryRaw = args.optString("query"),
                 submit = args.optBoolean("submit", true),
+                scopeRaw = args.optString("scope", "auto"),
             )
             "get_notifications" -> handleGetNotifications(args)
             "reply_notification" -> handleReplyNotification(args)
@@ -442,14 +581,19 @@ internal class LiveHarnessOrchestrator(
                 )
             }
             "capture_camera_look" -> handleCaptureCameraLook(args)
-            "delegate_ui_mission" -> LiveSubAgentEngine.runUiNavigatorMission(
-                goalRaw = args.optString("goal"),
-                maxStepsRaw = args.optInt("max_steps", LiveSubAgentEngine.DEFAULT_UI_MAX_STEPS),
-                startAppRaw = args.optString("start_app"),
-                runtime = runtime,
-                openAppHandler = openAppHandler,
-                executeStepFn = { subTool, subArgs -> executeSubStep(subTool, subArgs) },
-            )
+            "delegate_ui_mission" -> {
+                val missionGoal = args.optString("goal")
+                LiveSubAgentEngine.runUiNavigatorMission(
+                    goalRaw = missionGoal,
+                    maxStepsRaw = args.optInt("max_steps", LiveSubAgentEngine.DEFAULT_UI_MAX_STEPS),
+                    startAppRaw = args.optString("start_app"),
+                    runtime = runtime,
+                    openAppHandler = openAppHandler,
+                    executeStepFn = { subTool, subArgs ->
+                        executeSubStep(subTool, subArgs, intentOverride = missionGoal)
+                    },
+                )
+            }
             "delegate_web_research" -> LiveSubAgentEngine.runResearchIntel(
                 actionRaw = args.optString("action"),
                 queryOrUrlRaw = args.optString("query_or_url"),
@@ -468,6 +612,7 @@ internal class LiveHarnessOrchestrator(
                         openAppHandler = openAppHandler,
                         listAppsHandler = listAppsHandler,
                         openUrlHandler = openUrlHandler,
+                        openUrlWithBrowserHandler = openUrlWithBrowserHandler,
                     )
                     nestedOrchestrator.executeStep(subTool, subArgs).result
                 },
@@ -607,11 +752,36 @@ internal class LiveHarnessOrchestrator(
         return hash to snapshot.optInt("elementCount", elements.length())
     }
 
-    private suspend fun executeTapNodeWithRecovery(index: Int): LiveHarnessStepOutcome {
+    private suspend fun executeTapNodeWithRecovery(
+        index: Int,
+        effectiveIntent: String = "",
+    ): LiveHarnessStepOutcome {
         val svc = runtime.accessibilityProvider()
             ?: return LiveHarnessStepOutcome(accessibilityMissingResult())
 
         val prevSnapshot = svc.getSnapshotNode(index)
+        if (effectiveIntent.isNotEmpty() && prevSnapshot != null) {
+            val targetLabel = prevSnapshot.bestLabel
+            if (targetLabel.isNotBlank()) {
+                val intentDecision = LiveActionIntentGuard.evaluateTapIntent(
+                    targetLabel = targetLabel,
+                    userIntent = effectiveIntent,
+                )
+                if (intentDecision.blocked) {
+                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(intentDecision))
+                }
+                val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                    hitLabel = targetLabel,
+                    userIntent = effectiveIntent,
+                    screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
+                    isCoordinateTap = false,
+                    hitIndex = index,
+                )
+                if (accuracyDecision.blocked) {
+                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(accuracyDecision))
+                }
+            }
+        }
         val firstRes = runCatching { svc.tapNodeByIndex(index) }.getOrElse { err ->
             JSONObject().put("ok", false).put("error", err.message ?: "Gagal mengetuk elemen.")
         }
@@ -632,12 +802,35 @@ internal class LiveHarnessOrchestrator(
                 val samePackage = prevSnapshot?.packageName.isNullOrBlank() ||
                     freshDump.optString("package").equals(prevSnapshot?.packageName, ignoreCase = true)
                 if (samePackage) {
+                    val avoidChrome = prevSnapshot?.inWebView == true ||
+                        prevSnapshot?.zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT
                     val recoveredIdx = LiveElementMatcher.findBestRecoveryNodeIndex(
                         targetQuery = labelToFind,
                         nodes = freshNodes,
                         preferredViewId = prevSnapshot?.viewId.orEmpty(),
+                        avoidBrowserChrome = avoidChrome,
                     )
                     if (recoveredIdx != null) {
+                        val recoveredNode = freshNodes.firstOrNull { it.index == recoveredIdx }
+                        if (effectiveIntent.isNotEmpty() && recoveredNode != null && recoveredNode.bestLabel.isNotBlank()) {
+                            val retryDecision = LiveActionIntentGuard.evaluateTapIntent(
+                                targetLabel = recoveredNode.bestLabel,
+                                userIntent = effectiveIntent,
+                            )
+                            if (retryDecision.blocked) {
+                                return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryDecision))
+                            }
+                            val retryAccDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                                hitLabel = recoveredNode.bestLabel,
+                                userIntent = effectiveIntent,
+                                screenNodes = freshNodes,
+                                isCoordinateTap = false,
+                                hitIndex = recoveredIdx,
+                            )
+                            if (retryAccDecision.blocked) {
+                                return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryAccDecision))
+                            }
+                        }
                         val retryRes = runCatching { svc.tapNodeByIndex(recoveredIdx) }.getOrElse { err ->
                             JSONObject().put("ok", false).put("error", err.message ?: "Retry tap gagal.")
                         }
@@ -661,9 +854,35 @@ internal class LiveHarnessOrchestrator(
         )
     }
 
-    private suspend fun executeTapElementWithRecovery(query: String): LiveHarnessStepOutcome {
+    private suspend fun executeTapElementWithRecovery(
+        query: String,
+        effectiveIntent: String = "",
+    ): LiveHarnessStepOutcome {
         val svc = runtime.accessibilityProvider()
             ?: return LiveHarnessStepOutcome(accessibilityMissingResult())
+
+        if (effectiveIntent.isNotEmpty()) {
+            val previewLabel = runCatching { svc.peekBestMatchingNodeLabel(query) }.getOrDefault("")
+            val labelToCheck = previewLabel.ifBlank { query }
+            if (labelToCheck.isNotBlank()) {
+                val intentDecision = LiveActionIntentGuard.evaluateTapIntent(
+                    targetLabel = labelToCheck,
+                    userIntent = effectiveIntent,
+                )
+                if (intentDecision.blocked) {
+                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(intentDecision))
+                }
+                val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                    hitLabel = labelToCheck,
+                    userIntent = effectiveIntent,
+                    screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
+                    isCoordinateTap = false,
+                )
+                if (accuracyDecision.blocked) {
+                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(accuracyDecision))
+                }
+            }
+        }
 
         val firstRes = runCatching { svc.tapElementByText(query) }.getOrElse { err ->
             JSONObject().put("ok", false).put("error", err.message ?: "Gagal mengetuk elemen.")
@@ -678,6 +897,22 @@ internal class LiveHarnessOrchestrator(
         // Playing videos / animations often momentarily hide or rebuild controls; retry once after brief settle.
         if (query.trim().isNotEmpty()) {
             runtime.settleDelayFn(180L)
+            if (effectiveIntent.isNotEmpty()) {
+                val retryLabel = runCatching { svc.peekBestMatchingNodeLabel(query) }.getOrDefault("").ifBlank { query }
+                val retryIntentDecision = LiveActionIntentGuard.evaluateTapIntent(retryLabel, effectiveIntent)
+                if (retryIntentDecision.blocked) {
+                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryIntentDecision))
+                }
+                val retryAccDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                    hitLabel = retryLabel,
+                    userIntent = effectiveIntent,
+                    screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
+                    isCoordinateTap = false,
+                )
+                if (retryAccDecision.blocked) {
+                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryAccDecision))
+                }
+            }
             val retryRes = runCatching { svc.tapElementByText(query) }.getOrElse { err ->
                 JSONObject().put("ok", false).put("error", err.message ?: "Retry tap elemen gagal.")
             }
@@ -916,6 +1151,7 @@ internal class LiveHarnessOrchestrator(
         appNameRaw: String,
         queryRaw: String,
         submit: Boolean,
+        scopeRaw: String = "auto",
     ): LiveActionExecutionResult {
         val query = queryRaw.trim()
         if (query.isEmpty()) {
@@ -924,6 +1160,7 @@ internal class LiveHarnessOrchestrator(
                 responseJson = JSONObject().put("ok", false).put("error", "Parameter query wajib diisi."),
             )
         }
+        val scope = scopeRaw.trim().lowercase().ifBlank { "auto" }
         val appName = appNameRaw.trim()
         val svc = runtime.accessibilityProvider()
         if (appName.isNotEmpty()) {
@@ -939,7 +1176,7 @@ internal class LiveHarnessOrchestrator(
                 var waitedMs = 0L
                 while (waitedMs < maxLaunchWait) {
                     runCatching { svc.dumpScreenElements(65) }
-                    if (findSearchInputNodeIndex(svc) != null) break
+                    if (findSearchInputNodeIndex(svc, scope = scope, query = query) != null) break
                     val chunk = minOf(60L, maxLaunchWait - waitedMs)
                     runtime.settleDelayFn(chunk)
                     waitedMs += chunk
@@ -951,19 +1188,42 @@ internal class LiveHarnessOrchestrator(
         if (appName.isEmpty()) {
             runCatching { activeSvc.dumpScreenElements(65) }
         }
-        var targetEditIndex = findSearchInputNodeIndex(activeSvc)
+        val currentNodes = activeSvc.getSnapshotNodes()
+        val avoidChrome = shouldAvoidBrowserChromeForSearch(currentNodes, scope = scope, query = query)
+        var targetEditIndex = findSearchInputNodeIndex(activeSvc, scope = scope, query = query)
         if (targetEditIndex == null) {
-            val tapSearch = runCatching { activeSvc.tapElementByText("search") }.getOrNull()
+            val tapSearch = if (avoidChrome) {
+                val triggerIdx = findInPageSearchTriggerIndex(currentNodes)
+                if (triggerIdx != null) {
+                    runCatching { activeSvc.tapNodeByIndex(triggerIdx) }.getOrNull()
+                } else {
+                    runCatching { activeSvc.tapElementByText("search") }.getOrNull()
+                }
+            } else {
+                runCatching { activeSvc.tapElementByText("search") }.getOrNull()
+            }
             if (tapSearch?.optBoolean("ok", false) == true) {
                 var waitedMs = 0L
-                while (waitedMs < 240L) {
+                while (waitedMs < 420L) {
                     runtime.settleDelayFn(60L)
                     waitedMs += 60L
                     runCatching { activeSvc.dumpScreenElements(65) }
-                    targetEditIndex = findSearchInputNodeIndex(activeSvc)
+                    targetEditIndex = findSearchInputNodeIndex(activeSvc, scope = scope, query = query)
                     if (targetEditIndex != null) break
                 }
             }
+        }
+
+        // Strict guard: when searching on a browser webpage (auto or in_page), never fall back blindly to typing into the URL bar.
+        if (avoidChrome && targetEditIndex == null) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Kolom cari di halaman tidak ditemukan",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("scopeUsed", "in_page")
+                    .put("avoidedBrowserOmnibox", true)
+                    .put("error", "Kolom pencarian di dalam halaman web tidak ditemukan. Gunakan observe_screen untuk mengetuk ikon/kolom cari halaman terlebih dahulu, atau gunakan scope='browser_url' jika memang ingin mencari lewat URL bar browser."),
+            )
         }
 
         val preSubmitSig = captureLightUiSignature(activeSvc)
@@ -1000,7 +1260,9 @@ internal class LiveHarnessOrchestrator(
         val digest = runCatching { activeSvc.extractScreenDigest(25) }.getOrNull()
         val combined = JSONObject(typeRes.toString())
             .put("query", query)
+            .put("scopeUsed", if (avoidChrome) "in_page" else if (scope == "browser_url") "browser_url" else "auto")
             .apply {
+                if (avoidChrome) put("avoidedBrowserOmnibox", true)
                 if (appName.isNotEmpty()) put("appName", appName)
                 if (digest != null && digest.optBoolean("ok", false)) {
                     put("digestText", digest.optString("digestText").take(2_500))
@@ -1012,20 +1274,15 @@ internal class LiveHarnessOrchestrator(
         )
     }
 
-    private fun findSearchInputNodeIndex(svc: LiveDeviceControlService): Int? {
-        val nodes = svc.getSnapshotNodes()
-        val searchTokens = setOf("search", "cari", "telusuri", "query")
-        val prioritized = nodes.firstOrNull { node ->
-            node.editable && (
-                searchTokens.any { tok ->
-                    node.viewId.contains(tok, ignoreCase = true) ||
-                        node.hint.contains(tok, ignoreCase = true) ||
-                        node.desc.contains(tok, ignoreCase = true)
-                }
-            )
-        }
-        return (prioritized ?: nodes.firstOrNull { it.editable })?.index
-    }
+    private fun findSearchInputNodeIndex(
+        svc: LiveDeviceControlService,
+        scope: String = "auto",
+        query: String = "",
+    ): Int? = selectSearchInputNodeIndex(
+        nodes = svc.getSnapshotNodes(),
+        scope = scope,
+        query = query,
+    )
 
     private fun checkNotificationsToggle(): LiveActionExecutionResult? {
         val snap = runtime.liveSettingsSnapshotProvider?.invoke() ?: return null
@@ -1150,13 +1407,14 @@ internal class LiveHarnessOrchestrator(
             .ifBlank { runtime.accessibilityProvider()?.getCurrentForegroundPackage().orEmpty() }
         val ownPkg = runtime.context?.packageName.orEmpty()
         val launchers = runtime.launcherPackagesProvider?.invoke().orEmpty()
-        if (!isThirdPartyForegroundApp(fgPkg, ownPkg, launchers)) return null
+        val dynamicSystemSettings = querySystemSettingsPackages(runtime.context)
+        if (!isThirdPartyForegroundApp(fgPkg, ownPkg, launchers, dynamicSystemSettings)) return null
 
         val json = JSONObject()
             .put("ok", false)
             .put("blockedByContext", true)
             .put("foregroundPackage", fgPkg)
-            .put("error", buildInAppSettingsGuidance(fgPkg))
+            .put("error", buildInAppSettingsGuidance(fgPkg, runtime.context))
 
         val snapshot = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
             ?: runtime.accessibilityProvider()?.let { svc ->
@@ -1178,6 +1436,14 @@ internal class LiveHarnessOrchestrator(
             "settings",
             "pengaturan",
             "setelan",
+            "setelan aplikasi",
+            "pengaturan aplikasi",
+            "app settings",
+            "account settings",
+            "pengaturan akun",
+            "buka setting",
+            "buka setelan",
+            "buka pengaturan",
         )
         private val AMBIGUOUS_SETTINGS_PAGES = setOf(
             "",
@@ -1197,6 +1463,171 @@ internal class LiveHarnessOrchestrator(
             "com.oplus.wirelesssettings",
         )
 
+        private val SEARCH_INPUT_TOKENS = setOf("search", "cari", "telusuri", "query", "find", "pencarian")
+
+        internal fun querySystemSettingsPackages(context: android.content.Context?): Set<String> {
+            val ctx = context ?: return emptySet()
+            val pm = ctx.packageManager ?: return emptySet()
+            val intent = android.content.Intent(android.provider.Settings.ACTION_SETTINGS)
+            val resolved = runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(intent, android.content.pm.PackageManager.ResolveInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(intent, 0)
+                }
+            }.getOrNull().orEmpty()
+            return resolved.mapNotNull { it.activityInfo?.packageName?.takeIf { p -> p.isNotBlank() } }.toSet()
+        }
+
+        internal fun isBrowserWebpageScreen(nodes: List<com.adamstudio.workspace.service.IndexedScreenNode>): Boolean {
+            if (nodes.isEmpty()) return false
+            val omnibox = nodes.firstOrNull { node ->
+                node.zone == LiveGeometryGuard.ZONE_OMNIBOX ||
+                    LiveGeometryGuard.isBrowserOmniboxNode(
+                        viewId = node.viewId,
+                        hint = node.hint,
+                        text = node.text,
+                        desc = node.desc,
+                        rect = node.rect,
+                        screenH = node.observedScreenH,
+                        isUriInput = node.isUriInput,
+                    )
+            } ?: return false
+            val hasWebContent = nodes.any { it.inWebView || it.zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT }
+            val hasActiveHost = LiveGeometryGuard.extractHostFromOmniboxText(omnibox.text).isNotEmpty()
+            return hasWebContent || hasActiveHost
+        }
+
+        internal fun shouldAvoidBrowserChromeForSearch(
+            nodes: List<com.adamstudio.workspace.service.IndexedScreenNode>,
+            scope: String = "auto",
+            query: String = "",
+        ): Boolean {
+            return when (scope.trim().lowercase()) {
+                "browser_url", "omnibox", "url" -> false
+                "in_page", "page", "website", "web" -> true
+                else -> {
+                    val looksLikeUrlOrDomain = query.trim().startsWith("http://", ignoreCase = true) ||
+                        query.trim().startsWith("https://", ignoreCase = true) ||
+                        LiveGeometryGuard.extractHostFromOmniboxText(query).isNotEmpty()
+                    !looksLikeUrlOrDomain && isBrowserWebpageScreen(nodes)
+                }
+            }
+        }
+
+        internal fun selectSearchInputNodeIndex(
+            nodes: List<com.adamstudio.workspace.service.IndexedScreenNode>,
+            scope: String = "auto",
+            query: String = "",
+        ): Int? {
+            if (nodes.isEmpty()) return null
+            val cleanScope = scope.trim().lowercase()
+            if (cleanScope == "browser_url" || cleanScope == "omnibox" || cleanScope == "url") {
+                return nodes.firstOrNull { node ->
+                    node.zone == LiveGeometryGuard.ZONE_OMNIBOX ||
+                        LiveGeometryGuard.isBrowserOmniboxNode(
+                            viewId = node.viewId,
+                            hint = node.hint,
+                            text = node.text,
+                            desc = node.desc,
+                            rect = node.rect,
+                            screenH = node.observedScreenH,
+                            isUriInput = node.isUriInput,
+                        )
+                }?.index
+            }
+
+            val avoidChrome = shouldAvoidBrowserChromeForSearch(nodes, scope = cleanScope, query = query)
+            val eligible = if (avoidChrome) {
+                nodes.filterNot { node ->
+                    node.zone == LiveGeometryGuard.ZONE_OMNIBOX ||
+                        node.zone == LiveGeometryGuard.ZONE_BROWSER_CHROME ||
+                        LiveGeometryGuard.isBrowserOmniboxNode(
+                            viewId = node.viewId,
+                            hint = node.hint,
+                            text = node.text,
+                            desc = node.desc,
+                            rect = node.rect,
+                            screenH = node.observedScreenH,
+                            isUriInput = node.isUriInput,
+                        )
+                }
+            } else {
+                nodes
+            }
+
+            val editables = eligible.filter { it.editable }
+            if (editables.isEmpty()) return null
+
+            fun matchesSearchMeta(node: com.adamstudio.workspace.service.IndexedScreenNode): Boolean {
+                return SEARCH_INPUT_TOKENS.any { tok ->
+                    node.viewId.contains(tok, ignoreCase = true) ||
+                        node.hint.contains(tok, ignoreCase = true) ||
+                        node.desc.contains(tok, ignoreCase = true) ||
+                        node.text.contains(tok, ignoreCase = true)
+                }
+            }
+
+            val bestMatch = editables.map { node ->
+                val hasSearchMeta = matchesSearchMeta(node)
+                var score = 0
+                if (hasSearchMeta) score += 60
+                if (avoidChrome && (node.inWebView || node.zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT)) score += 40
+                if (node.zone == LiveGeometryGuard.ZONE_DIALOG || node.zone == LiveGeometryGuard.ZONE_MENU_POPUP) score += 10
+                Triple(node, hasSearchMeta, score)
+            }.maxByOrNull { it.third } ?: return null
+
+            // On a browser webpage, if no editable explicitly looks like a search box and a dedicated
+            // non-editable search trigger exists, return null so the caller taps the search trigger instead
+            // of typing the search query into an unrelated input (e.g. email/comment box).
+            if (avoidChrome && !bestMatch.second && findInPageSearchTriggerIndex(eligible.filterNot { it.editable }) != null) {
+                return null
+            }
+            return bestMatch.first.index
+        }
+
+        internal fun findInPageSearchTriggerIndex(
+            nodes: List<com.adamstudio.workspace.service.IndexedScreenNode>,
+        ): Int? {
+            return nodes
+                .filterNot { node ->
+                    node.zone == LiveGeometryGuard.ZONE_OMNIBOX ||
+                        node.zone == LiveGeometryGuard.ZONE_BROWSER_CHROME ||
+                        LiveGeometryGuard.isBrowserOmniboxNode(
+                            viewId = node.viewId,
+                            hint = node.hint,
+                            text = node.text,
+                            desc = node.desc,
+                            rect = node.rect,
+                            screenH = node.observedScreenH,
+                            isUriInput = node.isUriInput,
+                        )
+                }
+                .mapNotNull { node ->
+                    val score = LiveElementMatcher.scoreCandidate(
+                        query = "search",
+                        text = node.text,
+                        desc = node.desc,
+                        hint = node.hint,
+                        viewId = node.viewId,
+                        clickable = node.clickable,
+                        editable = node.editable,
+                        rect = node.rect,
+                        screenW = node.observedScreenW.coerceAtLeast(360),
+                        screenH = node.observedScreenH.coerceAtLeast(640),
+                        zone = node.zone,
+                        inWebView = node.inWebView,
+                        avoidBrowserChrome = true,
+                        preferWebContent = true,
+                    )
+                    if (score >= 55) node to score else null
+                }
+                .maxByOrNull { it.second }
+                ?.first
+                ?.index
+        }
+
         fun isAmbiguousSettingsAppName(raw: String): Boolean {
             return raw.trim().lowercase() in AMBIGUOUS_SETTINGS_NAMES
         }
@@ -1209,34 +1640,46 @@ internal class LiveHarnessOrchestrator(
             foregroundPkg: String,
             ownPkg: String,
             launcherPkgs: Set<String> = emptySet(),
+            extraSystemSettingsPkgs: Set<String> = emptySet(),
         ): Boolean {
             val pkg = foregroundPkg.trim().lowercase()
             if (pkg.isEmpty()) return false
             if (ownPkg.isNotBlank() && pkg == ownPkg.trim().lowercase()) return false
             if (pkg in SYSTEM_SETTINGS_PACKAGES) return false
+            if (extraSystemSettingsPkgs.any { it.trim().equals(pkg, ignoreCase = true) }) return false
             if (pkg.startsWith("com.android.systemui")) return false
             if (launcherPkgs.any { it.trim().equals(pkg, ignoreCase = true) }) return false
             if (launcherPkgs.isEmpty() && pkg.contains("launcher")) return false
             return true
         }
 
-        private fun buildInAppSettingsGuidance(foregroundPkg: String): String {
-            val lower = foregroundPkg.lowercase()
-            val routeHint = when {
-                lower.contains("musically") || lower.contains("tiktok") || lower.contains("trill") ->
-                    "Di TikTok: ketuk tab Profil/Profile -> tombol Menu (☰) di kanan atas -> Settings and privacy / Pengaturan dan privasi."
-                lower.contains("whatsapp") ->
-                    "Di WhatsApp: ketuk Opsi lainnya/More options (⋮) di kanan atas -> Setelan / Settings."
-                lower.contains("instagram") ->
-                    "Di Instagram: ketuk Profil/Profile -> tombol Menu (☰) di kanan atas -> Settings and activity / Pengaturan."
-                lower.contains("youtube") ->
-                    "Di YouTube: ketuk tab Anda/You/Profil -> ikon roda gigi Settings / Setelan di kanan atas."
-                else ->
-                    "Cari menu Profil / Opsi lainnya (⋮ atau ☰) lalu ketuk Settings / Pengaturan / Setelan di dalam aplikasi."
+        private fun resolveDisplayAppLabel(context: android.content.Context?, foregroundPkg: String): String {
+            if (context != null) {
+                val installedLabel = runCatching {
+                    val info = context.packageManager.getApplicationInfo(foregroundPkg, 0)
+                    context.packageManager.getApplicationLabel(info)?.toString()?.trim()
+                }.getOrNull()
+                if (!installedLabel.isNullOrBlank() && !installedLabel.equals(foregroundPkg, ignoreCase = true)) {
+                    return installedLabel
+                }
             }
-            return "Pengguna sedang berada di dalam aplikasi aktif '$foregroundPkg'. " +
-                "Saat pengguna bilang 'buka setting/pengaturan' di dalam aplikasi, maksudnya pengaturan DI DALAM aplikasi tersebut — JANGAN keluar ke Pengaturan Android. " +
-                "$routeHint Gunakan observe_screen / tap_node / tap_element (baca screenAfter di bawah) sekarang. " +
+            return when (foregroundPkg.lowercase()) {
+                "com.zhiliaoapp.musically", "com.ss.android.ugc.trill" -> "TikTok"
+                "com.whatsapp", "com.whatsapp.w4b" -> "WhatsApp"
+                else -> foregroundPkg
+            }
+        }
+
+        private fun buildInAppSettingsGuidance(foregroundPkg: String, context: android.content.Context? = null): String {
+            val appLabel = resolveDisplayAppLabel(context, foregroundPkg)
+            val labelClause = if (appLabel.equals(foregroundPkg, ignoreCase = true)) {
+                "'$foregroundPkg'"
+            } else {
+                "$appLabel ('$foregroundPkg')"
+            }
+            return "Pengguna sedang berada di dalam aplikasi aktif $labelClause. " +
+                "Saat pengguna bilang 'buka setting/setelan/pengaturan' di dalam aplikasi apa pun, maksudnya pengaturan DI DALAM aplikasi tersebut — JANGAN keluar ke Pengaturan Android. " +
+                "Pola navigasi universal: periksa elemen di layar (screenAfter di bawah), lalu cari tombol Profil/Akun/Saya, ikon roda gigi (⚙), atau menu lainnya (⋮ / ☰) untuk membuka Settings / Setelan / Pengaturan internal aplikasi. " +
                 "Panggil open_settings(page='main', is_system_explicit=true) HANYA jika pengguna secara eksplisit meminta Pengaturan HP/Android."
         }
 
@@ -1247,6 +1690,16 @@ internal class LiveHarnessOrchestrator(
                 put("coordinateSpace", full.optString("coordinateSpace", "real_display_0_1000"))
                 if (full.optBoolean("pixelCoordinatesSupported", false)) {
                     put("pixelCoordinatesSupported", true)
+                }
+                if (full.optBoolean("isBrowser", false)) {
+                    put("isBrowser", true)
+                }
+                if (full.optBoolean("hasWebContent", false)) {
+                    put("hasWebContent", true)
+                }
+                val pageHost = full.optString("activePageHost")
+                if (pageHost.isNotBlank()) {
+                    put("activePageHost", pageHost)
                 }
                 val sw = full.optInt("screenWidthPx", full.optInt("screenWidth", 0))
                 val sh = full.optInt("screenHeightPx", full.optInt("screenHeight", 0))

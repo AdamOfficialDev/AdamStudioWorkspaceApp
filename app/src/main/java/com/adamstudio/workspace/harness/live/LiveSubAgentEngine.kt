@@ -99,6 +99,7 @@ internal object LiveSubAgentEngine {
         var consecutiveVerifierRejections = 0
         var consecutiveInvalidTools = 0
         var lastStepOk: Boolean? = null
+        var lastStepBlockedByIntentGuard = false
         var lastActionEffectDetected: Boolean? = null
         var lastPlannedTool = ""
 
@@ -189,23 +190,45 @@ internal object LiveSubAgentEngine {
                 }
                 val canCaptureFrameConcurrently = knownFgPkg.isNotBlank()
                 val (dump, digest, concurrentFrame) = coroutineScope {
-                    val dumpDeferred = async(kotlinx.coroutines.Dispatchers.IO) {
-                        try {
-                            svc.dumpScreenElements(90)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            JSONObject().put("ok", false).put("error", e.message ?: "dump gagal")
+                    val isRealService = svc.javaClass == LiveDeviceControlService::class.java
+                    val combinedDeferred = if (isRealService) {
+                        async(kotlinx.coroutines.Dispatchers.IO) {
+                            try {
+                                svc.dumpScreenElementsAndDigest(maxElements = 90, maxDigestItems = 32)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                JSONObject().put("ok", false).put("error", e.message ?: "dump gagal") to JSONObject().put("ok", false)
+                            }
                         }
+                    } else {
+                        null
                     }
-                    val digestDeferred = async(kotlinx.coroutines.Dispatchers.IO) {
-                        try {
-                            svc.extractScreenDigest(32)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Throwable) {
-                            JSONObject().put("ok", false)
+                    val dumpDeferred = if (!isRealService) {
+                        async(kotlinx.coroutines.Dispatchers.IO) {
+                            try {
+                                svc.dumpScreenElements(maxElements = 90)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                JSONObject().put("ok", false).put("error", e.message ?: "dump gagal")
+                            }
                         }
+                    } else {
+                        null
+                    }
+                    val digestDeferred = if (!isRealService) {
+                        async(kotlinx.coroutines.Dispatchers.IO) {
+                            try {
+                                svc.extractScreenDigest(maxItems = 32)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                JSONObject().put("ok", false)
+                            }
+                        }
+                    } else {
+                        null
                     }
                     val frameDeferred = if (canCaptureFrameConcurrently) {
                         async(kotlinx.coroutines.Dispatchers.IO) {
@@ -220,7 +243,8 @@ internal object LiveSubAgentEngine {
                     } else {
                         null
                     }
-                    Triple(dumpDeferred.await(), digestDeferred.await(), frameDeferred?.await())
+                    val (d, dig) = combinedDeferred?.await() ?: (dumpDeferred!!.await() to digestDeferred!!.await())
+                    Triple(d, dig, frameDeferred?.await())
                 }
                 val fgPkg = dump.optString("package").ifBlank { knownFgPkg }
 
@@ -363,6 +387,7 @@ internal object LiveSubAgentEngine {
                     stepsExecuted = stepsExecuted,
                     lastStepOk = lastStepOk,
                     screenDump = dump,
+                    lastStepBlockedByIntentGuard = lastStepBlockedByIntentGuard,
                 )
                 if (rejectionReason == null) {
                     completed = true
@@ -438,6 +463,7 @@ internal object LiveSubAgentEngine {
             consecutiveVerifierRejections = 0
             val stepOk = stepRes.responseJson.optBoolean("ok", false)
             lastStepOk = stepOk
+            lastStepBlockedByIntentGuard = stepRes.responseJson.optBoolean("blockedByIntentGuard", false)
             lastActionEffectDetected = when {
                 stepRes.responseJson.optBoolean("needsReobserve", false) -> false
                 stepRes.responseJson.has("actionEffectDetected") ->
@@ -600,6 +626,7 @@ internal object LiveSubAgentEngine {
         stepsExecuted: Int,
         lastStepOk: Boolean?,
         screenDump: JSONObject,
+        lastStepBlockedByIntentGuard: Boolean = false,
     ): String? {
         val cleanVerif = verification.trim()
         if (cleanVerif.isEmpty()) {
@@ -618,7 +645,7 @@ internal object LiveSubAgentEngine {
         if (failureMarkers.any { lowerVerif.contains(it) }) {
             return "Klaim selesai ditolak karena verification menunjukkan tugas belum berhasil ('$cleanVerif')."
         }
-        if (lastStepOk == false) {
+        if (lastStepOk == false && !lastStepBlockedByIntentGuard) {
             return "Klaim selesai ditolak: langkah terakhir gagal dieksekusi dan belum ada langkah verifikasi pemulihan yang berhasil."
         }
         val contradiction = detectSwitchStateContradiction(goal, screenDump)
@@ -679,7 +706,13 @@ internal object LiveSubAgentEngine {
         return null
     }
 
-    private fun computeScreenFingerprint(
+    /**
+     * Computes a structural UI fingerprint based on foreground package, element count,
+     * digest text, and element text/desc/bounds/checked state. Intentionally excludes
+     * raw video/image frame bytes when Accessibility elements are present so playing
+     * videos/animations never mask a failed/stagnant scroll.
+     */
+    internal fun computeScreenFingerprint(
         fgPkg: String,
         screenDump: JSONObject,
         screenDigest: JSONObject,
@@ -688,19 +721,24 @@ internal object LiveSubAgentEngine {
         val digestHash = screenDigest.optString("digestText").hashCode()
         val elements = screenDump.optJSONArray("elements")
         var elHash = 17
+        var semanticCount = 0
         if (elements != null) {
             val count = minOf(elements.length(), 80)
             for (i in 0 until count) {
                 val el = elements.optJSONObject(i) ?: continue
-                elHash = 31 * elHash + el.optString("text").hashCode()
-                elHash = 31 * elHash + el.optString("desc").hashCode()
+                val t = el.optString("text")
+                val d = el.optString("desc")
+                if (t.isNotEmpty() || d.isNotEmpty()) semanticCount += 1
+                elHash = 31 * elHash + t.hashCode()
+                elHash = 31 * elHash + d.hashCode()
                 elHash = 31 * elHash + (if (el.optBoolean("checked", false)) 1 else 0)
                 elHash = 31 * elHash + el.optInt("px", 0)
                 elHash = 31 * elHash + el.optInt("py", 0)
             }
         }
         val count = screenDump.optInt("elementCount", 0)
-        val frameHash = if (frameJpeg != null && frameJpeg.isNotEmpty()) {
+        // Fall back to coarse frame hash ONLY when Accessibility returned zero usable elements (e.g. WebView canvas/game).
+        val frameHash = if (count == 0 && semanticCount == 0 && frameJpeg != null && frameJpeg.isNotEmpty()) {
             var h = frameJpeg.size
             val stride = (frameJpeg.size / 64).coerceAtLeast(1)
             var i = 0
@@ -779,17 +817,27 @@ internal object LiveSubAgentEngine {
             appendLine("GOAL (exact values/times/names/ON-OFF states required): $goal")
             appendLine("STEP: $step/$maxSteps | KEYBOARD_OPEN: $keyboardOpen | IMAGE: ${if (hasImage) "ATTACHED (trust visuals for icons, wheel/roller pickers, radial clocks, current selected value)" else "NONE"}")
             appendLine(displayLine)
+            val isBrowserScreen = screenDump.optBoolean("isBrowser", false)
+            val hasWebContent = screenDump.optBoolean("hasWebContent", false)
+            val activePageHost = screenDump.optString("activePageHost")
+            if (isBrowserScreen || hasWebContent || activePageHost.isNotBlank()) {
+                appendLine(
+                    "BROWSER_CONTEXT: isBrowser=$isBrowserScreen | hasWebContent=$hasWebContent" +
+                        if (activePageHost.isNotBlank()) " | activePageHost=$activePageHost" else "",
+                )
+            }
             if (scrollContainers != null && scrollContainers.length() > 0) {
                 appendLine("SCROLL_CONTAINERS: $scrollContainers")
             }
             appendLine("RULES:")
-            appendLine("1) done=true ONLY when the FULL goal is visibly confirmed on screen (e.g., desired time/option checked=true/false, item created/saved). Never press Save/OK with wrong/default values.")
+            appendLine("0) STRICT INTENT & HARD STOP BOUNDARY (NO EXTRA ACTIONS): Listen -> execute ONLY what GOAL explicitly asks -> STOP IMMEDIATELY (done=true). If GOAL only asks to open/view/enter a page, tab, or list (e.g. 'buka update available', 'masuk ke manage app', 'lihat downloads'), return done=true THE INSTANT that page is visibly open! NEVER click bulk/commit/action buttons inside it (e.g. 'Update all', 'Download all', 'Install all', 'Delete all', 'Clear all', 'Buy', 'Pay', 'Send', 'Post', 'Submit', 'Confirm') unless GOAL explicitly requested BOTH the action verb AND scope (e.g. 'masuk ke update available terus update all'). NEVER tap unrequested options (e.g. NEVER tap 'New Incognito tab'/'Tab Samaran' when asked for 'New tab'; NEVER tap a single row 'X'/'Cancel' when asked to 'cancel all'/'cancel semua'). Inside a browser showing a website (hasWebContent=true or activePageHost non-empty), search INSIDE the webpage (zone='webview_content' / inWebView=true), NOT the URL/omnibox bar (zone='omnibox'), unless GOAL explicitly asks to visit a URL or search the browser bar.")
+            appendLine("1) done=true ONLY when the exact GOAL is visibly confirmed on screen (e.g., target page opened for navigation goals; desired time/option checked=true/false for mutation goals). Never press Save/OK with wrong/default values, and never take an extra step after a navigation goal is already on screen.")
             appendLine("2) WHEEL / ROLLER PICKERS & STOP-AT-TARGET RULE: DO NOT use generic swipe_scroll on hour/minute/date wheels (it scrolls the outer page!). Use drag_swipe strictly INSIDE that wheel column's pixelBounds (px/py with coord_space='pixel') or bounds (0..1000). Drag UP (start_py > end_py) to advance/increase values, drag DOWN (start_py < end_py) to decrease values. CRITICAL: THE MOMENT your target value (e.g. hour '10' / '10:00' / minute '00' / AM-PM) becomes visible & centered in the selection slot, STOP scrolling that column immediately so you NEVER overshoot! Move directly to the next field or tap Save/OK/Set.")
-            appendLine("3) SCROLL AXIS INTELLIGENCE (HORIZONTAL vs VERTICAL): Check scrollAxis in SCROLL_CONTAINERS/ELEMENTS BEFORE scrolling! Use left/right (or horizontal drag_swipe) ONLY on 'horizontal'/'both' containers (tabs, image/chip carousels, horizontal date strips, Recents app cards). Use up/down (or vertical drag_swipe) ONLY on 'vertical'/'both' containers (Settings lists, feeds, comments, vertical pickers). Use scroll_until_found(query, direction, amount='small') or swipe_scroll(direction, amount='small') so targets are never skipped.")
-            appendLine("4) PER-PIXEL PORTRAIT & LANDSCAPE CALIBRATION: Elements carry exact 'px'/'py'/'pixelBounds' for current ${orientation} ${if (screenW > 0) "${screenW}x${screenH}px" else "display"} alongside 0..1000. Prefer tap_node(index); for visual-only controls use tap_screen(px=..., py=..., coord_space='pixel') calibrated to the active ${orientation} resolution (never reuse portrait coordinates in landscape!).")
+            appendLine("3) SCROLL AXIS INTELLIGENCE (HORIZONTAL vs VERTICAL): Check scrollAxis in SCROLL_CONTAINERS/ELEMENTS BEFORE scrolling! Use left/right (or horizontal drag_swipe) ONLY on 'horizontal'/'both' containers (tabs, image/chip carousels, horizontal date strips, Recents app cards). Use up/down (or vertical drag_swipe) ONLY on 'vertical'/'both' containers (Settings lists, feeds, comments, vertical pickers). Full-screen vertical pager feeds use swipe_scroll('down', 'medium').")
+            appendLine("4) EXACT COORDINATES & tap_node FIRST (${orientation} ${if (screenW > 0) "${screenW}x${screenH}px" else "display"}): ALWAYS use tap_node(index) or tap_element(text) for ANY labeled button, row, tab, or menu present in ELEMENTS — this guarantees 100% exact center pixel accuracy! NEVER guess tap_screen coordinates for labeled Accessibility elements; reserve tap_screen(px=..., py=..., coord_space='pixel') strictly for unlabeled visual/canvas controls (and never reuse portrait coordinates in landscape!).")
             appendLine("5) ANDROID SWITCHES, OS & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
             if (unchangedScreenStreak > 0) {
-                appendLine("WARNING: Screen unchanged for $unchangedScreenStreak step(s)! Switch strategy immediately: drag_swipe inside target pixelBounds, match correct scrollAxis (left/right vs up/down), dismiss_keyboard, or tap_screen(px,py,coord_space='pixel').")
+                appendLine("WARNING: Screen unchanged for $unchangedScreenStreak step(s)! Switch strategy immediately: drag_swipe inside target pixelBounds with longer travel, match correct scrollAxis (left/right vs up/down), dismiss_keyboard, or tap_screen(px,py,coord_space='pixel').")
             }
             if (parseWarning.isNotBlank()) {
                 appendLine("FORMAT FIX: $parseWarning")

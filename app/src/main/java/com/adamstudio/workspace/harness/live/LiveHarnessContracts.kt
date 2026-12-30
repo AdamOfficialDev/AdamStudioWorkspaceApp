@@ -123,6 +123,7 @@ internal data class LiveHarnessRuntime(
     val onUiMissionProgress: ((String) -> Unit)? = null,
     val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
     val isInsideRoutineExecution: Boolean = false,
+    val activeUserUtteranceProvider: (() -> String)? = null,
 )
 
 /**

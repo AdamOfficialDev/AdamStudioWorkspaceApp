@@ -60,8 +60,6 @@ object LiveElementMatcher {
             "pengaturan dan privasi",
             "account settings",
             "pengaturan akun",
-            "privacy",
-            "privasi",
             "setting_btn",
             "settings_btn",
             "settings_icon",
@@ -76,6 +74,10 @@ object LiveElementMatcher {
         setOf("saat aplikasi digunakan", "while using the app", "ketika aplikasi digunakan", "only this time", "hanya kali ini"),
         setOf("tolak", "deny", "jangan izinkan", "don't allow", "dont allow", "tidak"),
         setOf("hapus semua", "clear all", "tutup semua", "close all", "bersihkan semua", "dismiss all", "clear_all", "dismiss_all"),
+        setOf("cancel all", "cancel semua", "batalkan semua", "batal semua", "stop all", "hentikan semua", "cancel_all", "stop_all"),
+        setOf("update all", "update semua", "perbarui semua", "upgrade all", "update_all"),
+        setOf("download all", "download semua", "unduh semua", "download_all"),
+        setOf("install all", "install semua", "instal semua", "pasang semua", "install_all"),
         setOf("paksa berhenti", "force stop", "hentikan paksa", "force_stop"),
         setOf("info aplikasi", "app info", "tentang aplikasi", "detail aplikasi"),
         setOf("hapus cache", "clear cache", "bersihkan cache"),
@@ -91,7 +93,7 @@ object LiveElementMatcher {
         setOf("keamanan", "security", "privasi", "privacy", "keamanan & privasi", "security & privacy"),
         setOf("lokasi", "location", "gps"),
         setOf("aksesibilitas", "accessibility"),
-        setOf("aplikasi", "apps", "kelola aplikasi", "manage apps"),
+        setOf("aplikasi", "apps", "kelola aplikasi", "manage apps", "manage app", "kelola app", "manage apps and device", "kelola aplikasi dan perangkat"),
         setOf("tentang ponsel", "about phone", "tentang perangkat", "about device"),
         setOf("navigasi ke atas", "navigate up"),
         // --- Universal Messaging, Status/Updates, Composer & Alarm Synonyms ---
@@ -102,6 +104,38 @@ object LiveElementMatcher {
         setOf("alarm", "set alarm", "tambah alarm", "add alarm", "alarm baru", "new alarm", "jam", "hour", "menit", "minute"),
         setOf("ubah", "edit", "pensil", "pencil", "compose", "tulis"),
     )
+
+    /**
+     * Universal high-impact semantic modifier words. When a candidate contains one of these
+     * modifiers (e.g., `"New Incognito tab"`, `"Tab Samaran"`, `"Delete all"`) and the user's
+     * query did NOT request it, apply a steep penalty so neutral intent (`"New tab"`) always wins.
+     */
+    private val UNREQUESTED_MODIFIER_PENALTIES: List<Pair<Set<String>, Int>> = listOf(
+        setOf(
+            "incognito", "samaran", "inprivate", "private", "rahasia",
+            "secret", "anonymous", "anonim", "guest", "tamu",
+        ) to 72,
+        setOf(
+            "delete", "hapus", "remove", "uninstall", "copot", "reset",
+            "logout", "signout", "sign out", "keluar", "force stop", "paksa berhenti",
+            "block", "blokir", "report", "laporkan", "archive", "arsipkan",
+        ) to 60,
+        setOf("group", "grup") to 24,
+        setOf("all", "semua", "semuanya", "seluruh", "everything") to 68,
+    )
+
+    private val BULK_SCOPE_WORDS = setOf("all", "semua", "semuanya", "seluruh", "everything")
+
+    private val QUERY_STOPWORDS = setOf(
+        "di", "ke", "dari", "yang", "dan", "atau", "the", "a", "an", "in", "on", "to", "for", "of",
+    )
+
+    private fun extractSignificantWords(normalizedText: String): Set<String> {
+        if (normalizedText.isBlank()) return emptySet()
+        return normalizedText.split(' ')
+            .filter { it.length >= 2 && it !in QUERY_STOPWORDS }
+            .toSet()
+    }
 
     /**
      * Strips live numbers, counts (`1.2K`, `345`, `1,234`), and punctuation so changing
@@ -125,6 +159,23 @@ object LiveElementMatcher {
         if (normalizedHaystack.isEmpty() || normalizedNeedle.isEmpty()) return false
         if (normalizedHaystack == normalizedNeedle) return true
         return " $normalizedHaystack ".contains(" $normalizedNeedle ")
+    }
+
+    /**
+     * Whole-word match that also tolerates a simple English plural `'s'` suffix
+     * (e.g. `"update"` <-> `"updates"`, `"app"` <-> `"apps"`, `"setting"` <-> `"settings"`)
+     * without loosening short words or allowing substring false positives.
+     */
+    private fun containsWholeWordFlex(normalizedHaystack: String, word: String): Boolean {
+        if (word.isEmpty() || normalizedHaystack.isEmpty()) return false
+        if (containsWholePhrase(normalizedHaystack, word)) return true
+        if (word.length >= 3 && !word.endsWith('s')) {
+            if (containsWholePhrase(normalizedHaystack, "${word}s")) return true
+        }
+        if (word.length >= 4 && word.endsWith('s')) {
+            if (containsWholePhrase(normalizedHaystack, word.dropLast(1))) return true
+        }
+        return false
     }
 
     private fun normalizeIdWords(rawViewId: String): String {
@@ -224,8 +275,10 @@ object LiveElementMatcher {
 
     /**
      * Scores a candidate node against a user/model query using exact match, dynamic-counter
-     * normalized match, whole-word bilingual synonyms, `viewIdResourceName`, conciseness,
-     * and clickability/size weighting. Returns `0` if unrelated.
+     * normalized match, whole-word bilingual synonyms, `viewIdResourceName`, unrequested
+     * high-impact modifier penalties (e.g. `"Incognito"`/`"Samaran"` when user asked `"new tab"`),
+     * optional browser/zone awareness, conciseness, and clickability/size weighting.
+     * Returns `0` if unrelated.
      */
     fun scoreCandidate(
         query: String,
@@ -238,6 +291,10 @@ object LiveElementMatcher {
         rect: Rect?,
         screenW: Int,
         screenH: Int,
+        zone: String = "",
+        inWebView: Boolean = false,
+        avoidBrowserChrome: Boolean = false,
+        preferWebContent: Boolean = false,
     ): Int {
         val rawQ = query.trim().lowercase()
         if (rawQ.isEmpty()) return 0
@@ -291,9 +348,74 @@ object LiveElementMatcher {
             }
         }
 
+        // Multi-word token-order-independent fallback (e.g. "tab baru" vs "baru buka tab" / "update available" vs "updates available").
+        val queryWords = extractSignificantWords(normQ)
+        val combinedNormLabel = listOf(nText, nDesc, nHint, nId).filter { it.isNotEmpty() }.joinToString(" ")
+        if (baseScore == 0 && queryWords.size >= 2 && combinedNormLabel.isNotEmpty()) {
+            val matchedCount = queryWords.count { w ->
+                containsWholeWordFlex(combinedNormLabel, w)
+            }
+            if (matchedCount == queryWords.size) {
+                baseScore = 82
+            }
+        }
+
         if (baseScore == 0) return 0
 
-        // Down-rank long sentences (e.g., TikTok video captions saying "jangan lupa komen guys!")
+        // Penalize unrequested high-impact modifiers so neutral intent ("New tab") ALWAYS beats ("New Incognito tab")
+        // and non-bulk intent ("Update available") NEVER loses to ("Update all").
+        val requestedNormCombined = (listOf(normQ) + expanded.map { normalizeDynamicText(it.replace('_', ' ')) })
+            .joinToString(" ")
+        val candidateWords = extractSignificantWords(combinedNormLabel)
+        var modifierPenalty = 0
+        for ((groupWords, penalty) in UNREQUESTED_MODIFIER_PENALTIES) {
+            val userAskedModifier = groupWords.any { mod ->
+                containsWholePhrase(requestedNormCombined, mod)
+            }
+            if (!userAskedModifier) {
+                val candHasModifier = groupWords.any { mod ->
+                    if (mod.contains(' ')) containsWholePhrase(combinedNormLabel, mod)
+                    else mod in candidateWords
+                }
+                if (candHasModifier) {
+                    modifierPenalty = maxOf(modifierPenalty, penalty)
+                }
+            }
+        }
+
+        // Reverse bulk-scope guard: when the user explicitly asks for bulk ("cancel semua" / "clear all"),
+        // strongly penalize single-item buttons ("Cancel" / "Close" / "X") that lack a bulk word.
+        val userAskedBulk = BULK_SCOPE_WORDS.any { containsWholePhrase(requestedNormCombined, it) }
+        val candHasBulk = BULK_SCOPE_WORDS.any { it in candidateWords }
+        if (userAskedBulk && !candHasBulk) {
+            modifierPenalty = maxOf(modifierPenalty, 58)
+        }
+
+        // Bonus for full word-completeness + exact brevity on multi-word queries.
+        var precisionBonus = 0
+        if (queryWords.size >= 2) {
+            val exactLabelWords = extractSignificantWords(if (nText.isNotEmpty()) nText else nDesc)
+            if (exactLabelWords.isNotEmpty() && queryWords.all { qw -> containsWholeWordFlex(exactLabelWords.joinToString(" "), qw) }) {
+                precisionBonus += 12
+                if (exactLabelWords.size == queryWords.size) {
+                    precisionBonus += 8
+                }
+            }
+        }
+
+        // Structural zone awareness (browser chrome vs web content, open popup/dialog preference).
+        var zoneAdjustment = 0
+        if (avoidBrowserChrome && (zone == LiveGeometryGuard.ZONE_OMNIBOX || zone == LiveGeometryGuard.ZONE_BROWSER_CHROME)) {
+            zoneAdjustment -= 85
+        }
+        if (preferWebContent && (zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT || inWebView)) {
+            zoneAdjustment += 22
+        }
+        if (zone == LiveGeometryGuard.ZONE_MENU_POPUP || zone == LiveGeometryGuard.ZONE_DIALOG) {
+            zoneAdjustment += 8
+        }
+
+        // Down-rank long sentences (e.g., video captions saying "jangan lupa komen guys!")
         // compared to concise UI button labels ("Comment", "Read or add comments. 1,234 comments").
         val matchedConciseLabel = (nDesc.isNotEmpty() && nDesc.split(' ').size <= 6) ||
             (nText.isNotEmpty() && nText.split(' ').size <= 5)
@@ -301,7 +423,7 @@ object LiveElementMatcher {
 
         val interactBoost = (if (clickable) 14 else 0) + (if (editable) 8 else 0)
         val areaPenalty = if (rect != null && LiveGeometryGuard.isFullScreenContainer(rect, screenW, screenH)) 60 else 0
-        return (baseScore + interactBoost - longCaptionPenalty - areaPenalty).coerceAtLeast(1)
+        return (baseScore + interactBoost + precisionBonus + zoneAdjustment - longCaptionPenalty - areaPenalty - modifierPenalty).coerceAtLeast(1)
     }
 
     /**
@@ -313,6 +435,7 @@ object LiveElementMatcher {
         targetQuery: String,
         nodes: List<IndexedScreenNode>,
         preferredViewId: String = "",
+        avoidBrowserChrome: Boolean = false,
     ): Int? {
         if (targetQuery.isBlank() || nodes.isEmpty()) return null
         val cleanPrefId = preferredViewId.substringAfter(":id/", preferredViewId.substringAfterLast('/')).trim()
@@ -336,6 +459,10 @@ object LiveElementMatcher {
                     rect = node.rect,
                     screenW = node.observedScreenW.coerceAtLeast(360),
                     screenH = node.observedScreenH.coerceAtLeast(640),
+                    zone = node.zone,
+                    inWebView = node.inWebView,
+                    avoidBrowserChrome = avoidBrowserChrome,
+                    preferWebContent = avoidBrowserChrome,
                 )
                 val idBonus = if (base >= 55 && cleanPrefId.isNotEmpty() && node.viewId.equals(cleanPrefId, ignoreCase = true)) 12 else 0
                 node to (base + idBonus)
