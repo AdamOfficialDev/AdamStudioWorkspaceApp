@@ -79,7 +79,7 @@ object LiveElementMatcher {
             "video quality",
             "kualitas video",
         ),
-        setOf("menu", "opsi", "options", "more", "lainnya", "opsi lainnya", "more options", "menu_btn", "more_btn"),
+        setOf("menu", "opsi", "options", "more", "lainnya", "opsi lainnya", "more options", "titik tiga", "tiga titik", "three dots", "ellipsis", "overflow", "menu_btn", "more_btn"),
         setOf("video", "reels", "shorts", "watch", "tonton"),
         setOf("tambah", "add", "create", "buat", "plus", "new", "baru"),
         setOf("kamera", "camera", "foto", "photo", "ambil foto"),
@@ -310,6 +310,7 @@ object LiveElementMatcher {
         inWebView: Boolean = false,
         avoidBrowserChrome: Boolean = false,
         preferWebContent: Boolean = false,
+        preferBrowserChrome: Boolean = false,
     ): Int {
         val rawQ = query.trim().lowercase()
         if (rawQ.isEmpty()) return 0
@@ -420,11 +421,19 @@ object LiveElementMatcher {
 
         // Structural zone awareness (browser chrome vs web content, open popup/dialog preference).
         var zoneAdjustment = 0
-        if (avoidBrowserChrome && (zone == LiveGeometryGuard.ZONE_OMNIBOX || zone == LiveGeometryGuard.ZONE_BROWSER_CHROME)) {
-            zoneAdjustment -= 85
-        }
-        if (preferWebContent && (zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT || inWebView)) {
-            zoneAdjustment += 22
+        if (preferBrowserChrome) {
+            if (zone == LiveGeometryGuard.ZONE_OMNIBOX || zone == LiveGeometryGuard.ZONE_BROWSER_CHROME) {
+                zoneAdjustment += 28
+            } else if (zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT || inWebView) {
+                zoneAdjustment -= 45
+            }
+        } else {
+            if (avoidBrowserChrome && (zone == LiveGeometryGuard.ZONE_OMNIBOX || zone == LiveGeometryGuard.ZONE_BROWSER_CHROME)) {
+                zoneAdjustment -= 85
+            }
+            if (preferWebContent && (zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT || inWebView)) {
+                zoneAdjustment += 22
+            }
         }
         if (zone == LiveGeometryGuard.ZONE_MENU_POPUP || zone == LiveGeometryGuard.ZONE_DIALOG) {
             zoneAdjustment += 8
@@ -451,6 +460,7 @@ object LiveElementMatcher {
         nodes: List<IndexedScreenNode>,
         preferredViewId: String = "",
         avoidBrowserChrome: Boolean = false,
+        preferBrowserChrome: Boolean = false,
     ): Int? {
         if (targetQuery.isBlank() || nodes.isEmpty()) return null
         val cleanPrefId = preferredViewId.substringAfter(":id/", preferredViewId.substringAfterLast('/')).trim()
@@ -476,8 +486,9 @@ object LiveElementMatcher {
                     screenH = node.observedScreenH.coerceAtLeast(640),
                     zone = node.zone,
                     inWebView = node.inWebView,
-                    avoidBrowserChrome = avoidBrowserChrome,
-                    preferWebContent = avoidBrowserChrome,
+                    avoidBrowserChrome = avoidBrowserChrome && !preferBrowserChrome,
+                    preferWebContent = avoidBrowserChrome && !preferBrowserChrome,
+                    preferBrowserChrome = preferBrowserChrome,
                 )
                 val idBonus = if (base >= 55 && cleanPrefId.isNotEmpty() && node.viewId.equals(cleanPrefId, ignoreCase = true)) 12 else 0
                 node to (base + idBonus)

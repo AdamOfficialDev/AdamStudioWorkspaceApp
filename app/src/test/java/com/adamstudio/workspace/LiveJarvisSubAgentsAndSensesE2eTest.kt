@@ -195,7 +195,7 @@ class LiveJarvisSubAgentsAndSensesE2eTest {
             }
         }
 
-        override suspend fun tapElementByText(query: String): JSONObject {
+        override suspend fun tapElementByText(query: String, scope: String, userIntent: String): JSONObject {
             val hit = nodes.firstOrNull { it.text.contains(query, ignoreCase = true) || it.desc.contains(query, ignoreCase = true) }
             return if (hit != null) {
                 JSONObject().put("ok", true).put("matched", hit.bestLabel).put("package", currentPkg)

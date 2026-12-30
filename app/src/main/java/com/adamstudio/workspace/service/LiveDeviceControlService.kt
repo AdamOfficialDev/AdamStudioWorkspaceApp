@@ -1125,6 +1125,7 @@ open class LiveDeviceControlService : AccessibilityService() {
 
         var primaryPackage = ""
         var hasOmniboxInTree = false
+        var omniboxRect: Rect? = null
         var hasWebContentInTree = false
         var activePageHost = ""
         var domCounter = 0
@@ -1308,6 +1309,9 @@ open class LiveDeviceControlService : AccessibilityService() {
                     )
                     if (isOmnibox) {
                         hasOmniboxInTree = true
+                        if (omniboxRect == null) {
+                            omniboxRect = Rect(clampedRect)
+                        }
                         if (activePageHost.isEmpty() && !isSensitiveApp) {
                             activePageHost = LiveGeometryGuard.extractHostFromOmniboxText(text)
                         }
@@ -1322,6 +1326,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                             screenH = screenH,
                             hasOmniboxInWindow = hasOmniboxInTree,
                             inWebView = curInWebView,
+                            omniboxRect = omniboxRect,
                         ) -> LiveGeometryGuard.ZONE_BROWSER_CHROME
                         clampedRect.bottom <= (screenH * 0.14f) -> LiveGeometryGuard.ZONE_TOP_BAR
                         clampedRect.top >= (screenH * 0.88f) -> LiveGeometryGuard.ZONE_BOTTOM_BAR
@@ -1355,6 +1360,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                         val priority = when {
                             curInDialog && (hasSemantics || isInteractive) && !isFullScreen -> -1
                             isActionCta && isInteractive && !isFullScreen -> -1
+                            curInWebView && isCompactActionControl && hasSemantics && !isFullScreen -> -1
                             hasSemantics && !isFullScreen && isCompactActionControl -> 0
                             hasSemantics && !isFullScreen && labelForPriority.length <= 32 -> 0
                             isCompactActionControl -> 0
@@ -1527,6 +1533,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                         screenH = screenH,
                         hasOmniboxInWindow = true,
                         inWebView = false,
+                        omniboxRect = omniboxRect,
                     )
                 ) {
                     entry.json.put("zone", LiveGeometryGuard.ZONE_BROWSER_CHROME)
@@ -1976,12 +1983,16 @@ open class LiveDeviceControlService : AccessibilityService() {
             )
     }
 
-    open suspend fun tapElementByText(query: String): JSONObject {
+    open suspend fun tapElementByText(
+        query: String,
+        scope: String = "auto",
+        userIntent: String = "",
+    ): JSONObject {
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) {
             return JSONObject().put("ok", false).put("error", "Teks elemen kosong.")
         }
-        val best = findBestMatchingNodeAcrossWindows(cleanQuery)
+        val best = findBestMatchingNodeAcrossWindows(cleanQuery, scope = scope, userIntent = userIntent)
             ?: return JSONObject()
                 .put("ok", false)
                 .put("error", "Elemen \"$cleanQuery\" tidak ditemukan di layar aktif.")
@@ -2106,6 +2117,19 @@ open class LiveDeviceControlService : AccessibilityService() {
         val coordSpaceUsed: String = "",
         val snapped: Boolean = false,
         val screenH: Int = 0,
+        val screenW: Int = 0,
+        val zone: String = "",
+        val inWebView: Boolean = false,
+        val hitRect: Rect? = null,
+    )
+
+    data class MatchedNodePeek(
+        val label: String,
+        val zone: String = "",
+        val inWebView: Boolean = false,
+        val rect: Rect? = null,
+        val screenW: Int = 0,
+        val screenH: Int = 0,
     )
 
     open fun peekTapTarget(
@@ -2136,6 +2160,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 orientationMismatch = true,
                 coordSpaceUsed = resolved.coordSpace.wireName,
                 screenH = screenH,
+                screenW = screenW,
             )
         }
         val candidates = collectClickableCandidates(screenW, screenH)
@@ -2147,7 +2172,11 @@ open class LiveDeviceControlService : AccessibilityService() {
             screenH = screenH,
             densityDpi = metrics.densityDpi,
         )
-        val hitLabel = snap.label.ifBlank { findBestNodeAtPixel(snap.px, snap.py) }
+        val pixelHit = findBestHitAtPixel(snap.px, snap.py)
+        val hitLabel = snap.label.ifBlank { pixelHit.label }
+        val hitZone = snap.zone.ifBlank { pixelHit.zone }
+        val hitInWebView = snap.inWebView || pixelHit.inWebView
+        val hitRect = snap.targetRect ?: pixelHit.rect
         return TapTargetPeek(
             resolved = true,
             px = snap.px,
@@ -2156,14 +2185,35 @@ open class LiveDeviceControlService : AccessibilityService() {
             coordSpaceUsed = resolved.coordSpace.wireName,
             snapped = snap.snapped,
             screenH = screenH,
+            screenW = screenW,
+            zone = hitZone,
+            inWebView = hitInWebView,
+            hitRect = hitRect,
+        )
+    }
+
+    open fun peekBestMatchingNodeInfo(
+        query: String,
+        scope: String = "auto",
+        userIntent: String = "",
+    ): MatchedNodePeek? {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return null
+        val match = findBestMatchingNodeDetailsAcrossWindows(cleanQuery, scope = scope, userIntent = userIntent)
+            ?: return null
+        val (screenW, screenH) = screenDimensions()
+        return MatchedNodePeek(
+            label = collectConciseNodeLabel(match.node),
+            zone = match.zone,
+            inWebView = match.inWebView,
+            rect = Rect(match.rect),
+            screenW = screenW,
+            screenH = screenH,
         )
     }
 
     open fun peekBestMatchingNodeLabel(query: String): String {
-        val cleanQuery = query.trim()
-        if (cleanQuery.isEmpty()) return ""
-        val best = findBestMatchingNodeAcrossWindows(cleanQuery) ?: return ""
-        return collectConciseNodeLabel(best)
+        return peekBestMatchingNodeInfo(query)?.label.orEmpty()
     }
 
     /**
@@ -3625,24 +3675,96 @@ open class LiveDeviceControlService : AccessibilityService() {
         return parts.joinToString(" ").take(60)
     }
 
-    private fun findBestNodeAtPixel(px: Int, py: Int): String {
+    private data class PixelHitInfo(
+        val label: String = "",
+        val zone: String = "",
+        val inWebView: Boolean = false,
+        val rect: Rect? = null,
+    )
+
+    private fun findBestHitAtPixel(px: Int, py: Int): PixelHitInfo {
         val roots = collectCandidateRoots()
+        val (_, screenH) = screenDimensions()
         var bestLabel = ""
         var smallestArea = Long.MAX_VALUE
         var bestClickableLabel = ""
         var smallestClickableArea = Long.MAX_VALUE
+        var bestZone = ""
+        var bestInWebView = false
+        var bestRect: Rect? = null
+        var bestStructArea = Long.MAX_VALUE
+        var hasOmniboxInTree = false
+        var omniboxRect: Rect? = null
 
-        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+        data class RawPixelHit(
+            val rect: Rect,
+            val viewId: String,
+            val inWebView: Boolean,
+            val inDialog: Boolean,
+            val isOmnibox: Boolean,
+            val area: Long,
+        )
+        val rawStructuralHits = mutableListOf<RawPixelHit>()
+
+        fun scan(
+            node: AccessibilityNodeInfo?,
+            depth: Int,
+            ancestorInWebView: Boolean,
+            ancestorInDialog: Boolean,
+        ) {
             if (node == null || depth > MAX_TREE_DEPTH) return
             if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) return
+            val rawClass = node.className?.toString().orEmpty()
+            val curInWebView = ancestorInWebView || LiveGeometryGuard.isWebViewContainerClass(rawClass)
+            val rawViewId = node.viewIdResourceName?.toString().orEmpty()
+            val shortId = rawViewId.substringAfter(":id/", rawViewId.substringAfterLast('/'))
+            val roleHint = runCatching {
+                node.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString().orEmpty()
+            }.getOrDefault("")
+            val paneTitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching { node.paneTitle?.toString().orEmpty() }.getOrDefault("")
+            } else ""
+            val curInDialog = ancestorInDialog || LiveGeometryGuard.isModalOrDrawerContainer(
+                className = rawClass,
+                viewId = shortId,
+                roleHint = roleHint,
+                paneTitle = paneTitle,
+            )
             val rect = Rect()
             node.getBoundsInScreen(rect)
+            val resolved = resolveNodeTextAndHint(node)
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val inputType = runCatching { node.inputType }.getOrDefault(0)
+            val isUriInput = (inputType and android.text.InputType.TYPE_MASK_VARIATION) ==
+                android.text.InputType.TYPE_TEXT_VARIATION_URI
+            val isOmnibox = !curInWebView && LiveGeometryGuard.isBrowserOmniboxNode(
+                viewId = shortId,
+                hint = resolved.hint,
+                text = resolved.text,
+                desc = desc,
+                rect = rect,
+                screenH = screenH,
+                isUriInput = isUriInput,
+            )
+            if (isOmnibox) {
+                hasOmniboxInTree = true
+                if (omniboxRect == null && rect.width() > 0 && rect.height() > 0) {
+                    omniboxRect = Rect(rect)
+                }
+            }
             if (rect.contains(px, py)) {
                 val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
-                val resolved = resolveNodeTextAndHint(node)
-                val label = resolved.text.ifBlank {
-                    node.contentDescription?.toString()?.trim().orEmpty()
-                }.ifBlank { resolved.hint }
+                rawStructuralHits.add(
+                    RawPixelHit(
+                        rect = Rect(rect),
+                        viewId = shortId,
+                        inWebView = curInWebView,
+                        inDialog = curInDialog,
+                        isOmnibox = isOmnibox,
+                        area = area,
+                    ),
+                )
+                val label = resolved.text.ifBlank { desc }.ifBlank { resolved.hint }
                 if (label.isNotBlank() && area < smallestArea) {
                     smallestArea = area
                     bestLabel = label.take(60)
@@ -3656,15 +3778,49 @@ open class LiveDeviceControlService : AccessibilityService() {
                 }
             }
             for (i in 0 until node.childCount) {
-                scan(node.getChild(i), depth + 1)
+                scan(node.getChild(i), depth + 1, curInWebView, curInDialog)
             }
         }
 
-        for ((root, _) in roots) {
-            scan(root, 0)
+        for ((root, rootType) in roots) {
+            val isOverlayRoot = rootType == "popup" || rootType == "dialog"
+            scan(root, 0, ancestorInWebView = false, ancestorInDialog = isOverlayRoot)
         }
-        return bestLabel.ifBlank { bestClickableLabel }
+        // Pass 2: resolve exact structural zone using the discovered omniboxRect.
+        for (hit in rawStructuralHits) {
+            val z = when {
+                hit.isOmnibox -> LiveGeometryGuard.ZONE_OMNIBOX
+                hit.inDialog -> LiveGeometryGuard.ZONE_MENU_POPUP
+                hit.inWebView -> LiveGeometryGuard.ZONE_WEBVIEW_CONTENT
+                LiveGeometryGuard.isBrowserChromeNode(
+                    viewId = hit.viewId,
+                    rect = hit.rect,
+                    screenH = screenH,
+                    hasOmniboxInWindow = hasOmniboxInTree,
+                    inWebView = false,
+                    omniboxRect = omniboxRect,
+                ) -> LiveGeometryGuard.ZONE_BROWSER_CHROME
+                hit.rect.bottom <= (screenH * 0.14f) -> LiveGeometryGuard.ZONE_TOP_BAR
+                hit.rect.top >= (screenH * 0.88f) -> LiveGeometryGuard.ZONE_BOTTOM_BAR
+                else -> LiveGeometryGuard.ZONE_CONTENT
+            }
+            val effectiveArea = if (z != LiveGeometryGuard.ZONE_CONTENT) hit.area else hit.area + 10_000_000_000L
+            if (effectiveArea < bestStructArea) {
+                bestStructArea = effectiveArea
+                bestZone = z
+                bestInWebView = hit.inWebView
+                bestRect = hit.rect
+            }
+        }
+        return PixelHitInfo(
+            label = bestLabel.ifBlank { bestClickableLabel },
+            zone = bestZone,
+            inWebView = bestInWebView,
+            rect = bestRect,
+        )
     }
+
+    private fun findBestNodeAtPixel(px: Int, py: Int): String = findBestHitAtPixel(px, py).label
 
     protected open fun collectClickableCandidates(
         screenW: Int,
@@ -3682,9 +3838,14 @@ open class LiveDeviceControlService : AccessibilityService() {
             val domOrder: Int,
             val inDialogOrDrawer: Boolean,
             val windowPriority: Int,
+            val viewId: String,
+            val inWebView: Boolean,
+            val isOmnibox: Boolean,
         )
         val scanned = mutableListOf<ScannedClickable>()
         var domCounter = 0
+        var hasOmniboxInTree = false
+        var omniboxRect: Rect? = null
 
         if (roots.isNotEmpty()) {
             fun scan(
@@ -3693,6 +3854,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 winType: String,
                 windowIsPopupOrDialog: Boolean,
                 ancestorInDialog: Boolean,
+                ancestorInWebView: Boolean,
                 windowPriority: Int,
             ) {
                 if (node == null || depth > MAX_TREE_DEPTH) return
@@ -3701,6 +3863,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 node.getBoundsInScreen(rect)
                 val myDomOrder = ++domCounter
                 val rawClass = node.className?.toString().orEmpty()
+                val curInWebView = ancestorInWebView || LiveGeometryGuard.isWebViewContainerClass(rawClass)
                 val shortId = node.viewIdResourceName?.toString().orEmpty()
                     .substringAfter(":id/", "")
                 val roleHint = runCatching {
@@ -3730,6 +3893,26 @@ open class LiveDeviceControlService : AccessibilityService() {
                         ),
                     )
                 }
+                val resolved = resolveNodeTextAndHint(node)
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val inputType = runCatching { node.inputType }.getOrDefault(0)
+                val isUriInput = (inputType and android.text.InputType.TYPE_MASK_VARIATION) ==
+                    android.text.InputType.TYPE_TEXT_VARIATION_URI
+                val isOmnibox = !curInWebView && LiveGeometryGuard.isBrowserOmniboxNode(
+                    viewId = shortId,
+                    hint = resolved.hint,
+                    text = resolved.text,
+                    desc = desc,
+                    rect = rect,
+                    screenH = screenH,
+                    isUriInput = isUriInput,
+                )
+                if (isOmnibox) {
+                    hasOmniboxInTree = true
+                    if (omniboxRect == null && rect.width() > 0 && rect.height() > 0) {
+                        omniboxRect = Rect(rect)
+                    }
+                }
                 val inStatusBar = winType == "system" && hasAppRoot &&
                     LiveGeometryGuard.isInsideStatusBarStrip(rect, statusBarMinY)
                 if (!inStatusBar && node.isClickable && rect.width() > 0 && rect.height() > 0) {
@@ -3741,6 +3924,9 @@ open class LiveDeviceControlService : AccessibilityService() {
                             domOrder = myDomOrder,
                             inDialogOrDrawer = curInDialog,
                             windowPriority = windowPriority,
+                            viewId = shortId,
+                            inWebView = curInWebView,
+                            isOmnibox = isOmnibox,
                         ),
                     )
                 }
@@ -3751,6 +3937,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                         winType = winType,
                         windowIsPopupOrDialog = windowIsPopupOrDialog,
                         ancestorInDialog = curInDialog,
+                        ancestorInWebView = curInWebView,
                         windowPriority = windowPriority,
                     )
                 }
@@ -3760,7 +3947,8 @@ open class LiveDeviceControlService : AccessibilityService() {
                 val (root, winType) = pair
                 val rootRect = Rect().also { root.getBoundsInScreen(it) }
                 val winArea = rootRect.width().coerceAtLeast(0).toLong() * rootRect.height().coerceAtLeast(0).toLong()
-                val isPopup = winType == "app" && totalRoots > 1 && winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L)
+                val isPopup = (winType == "popup" || winType == "dialog") ||
+                    (winType == "app" && totalRoots > 1 && winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L))
                 val windowPriority = totalRoots - idx
                 if (isPopup) {
                     layerBoxes.add(
@@ -3780,6 +3968,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     winType = winType,
                     windowIsPopupOrDialog = isPopup,
                     ancestorInDialog = isPopup,
+                    ancestorInWebView = false,
                     windowPriority = windowPriority,
                 )
             }
@@ -3798,8 +3987,31 @@ open class LiveDeviceControlService : AccessibilityService() {
         } else {
             scanned
         }
-        visibleCandidates.forEach {
-            candidates.add(LiveGeometryGuard.ClickableCandidate(rect = it.rect, label = it.label))
+        visibleCandidates.forEach { item ->
+            val zone = when {
+                item.isOmnibox -> LiveGeometryGuard.ZONE_OMNIBOX
+                item.inDialogOrDrawer -> LiveGeometryGuard.ZONE_MENU_POPUP
+                item.inWebView -> LiveGeometryGuard.ZONE_WEBVIEW_CONTENT
+                LiveGeometryGuard.isBrowserChromeNode(
+                    viewId = item.viewId,
+                    rect = item.rect,
+                    screenH = screenH,
+                    hasOmniboxInWindow = hasOmniboxInTree,
+                    inWebView = false,
+                    omniboxRect = omniboxRect,
+                ) -> LiveGeometryGuard.ZONE_BROWSER_CHROME
+                item.rect.bottom <= (screenH * 0.14f) -> LiveGeometryGuard.ZONE_TOP_BAR
+                item.rect.top >= (screenH * 0.88f) -> LiveGeometryGuard.ZONE_BOTTOM_BAR
+                else -> LiveGeometryGuard.ZONE_CONTENT
+            }
+            candidates.add(
+                LiveGeometryGuard.ClickableCandidate(
+                    rect = item.rect,
+                    label = item.label,
+                    zone = zone,
+                    inWebView = item.inWebView,
+                ),
+            )
         }
         if (candidates.isEmpty() && lastIndexedNodes.isNotEmpty()) {
             val currentPkg = currentPrimaryAppPackage()
@@ -3811,6 +4023,8 @@ open class LiveDeviceControlService : AccessibilityService() {
                         LiveGeometryGuard.ClickableCandidate(
                             rect = Rect(node.rect),
                             label = node.bestLabel.take(60),
+                            zone = node.zone,
+                            inWebView = node.inWebView,
                         ),
                     )
                 }
@@ -3882,7 +4096,24 @@ open class LiveDeviceControlService : AccessibilityService() {
         return best?.first
     }
 
-    internal fun findBestMatchingNodeAcrossWindows(cleanQuery: String): AccessibilityNodeInfo? {
+    private data class MatchedNodeResult(
+        val node: AccessibilityNodeInfo,
+        val zone: String,
+        val inWebView: Boolean,
+        val rect: Rect,
+    )
+
+    internal fun findBestMatchingNodeAcrossWindows(
+        cleanQuery: String,
+        scope: String = "auto",
+        userIntent: String = "",
+    ): AccessibilityNodeInfo? = findBestMatchingNodeDetailsAcrossWindows(cleanQuery, scope, userIntent)?.node
+
+    private fun findBestMatchingNodeDetailsAcrossWindows(
+        cleanQuery: String,
+        scope: String = "auto",
+        userIntent: String = "",
+    ): MatchedNodeResult? {
         val roots = collectCandidateRoots()
         val (screenW, screenH) = screenDimensions()
         val statusBarMinY = resolveStatusBarHeightPx()
@@ -3909,6 +4140,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         val layerBoxes = mutableListOf<LiveGeometryGuard.ZOrderLayerBox>()
         var domCounter = 0
         var hasOmniboxInTree = false
+        var omniboxRect: Rect? = null
         var hasWebContentInTree = false
         var activePageHost = ""
         val screenArea = screenW.toLong() * screenH.toLong()
@@ -3949,8 +4181,6 @@ open class LiveDeviceControlService : AccessibilityService() {
             )
             val curInDialog = ancestorInDialog || windowIsPopupOrDialog || isOwnDialogContainer
             if (isOwnDialogContainer && !isSystemWindow && depth > 0 && nodeArea in ((screenArea * 2L) / 100L)..screenArea) {
-                // Record foreground drawer/dialog/modal box so background nodes covered by it are marked occluded
-                // without letting every child inside a popup window occlude its own siblings.
                 layerBoxes.add(
                     LiveGeometryGuard.ZOrderLayerBox(
                         rect = nodeRect,
@@ -3966,7 +4196,6 @@ open class LiveDeviceControlService : AccessibilityService() {
                 val onScreen = nodeRect.width() > 4 && nodeRect.height() > 4 &&
                     nodeRect.right > 0 && nodeRect.bottom > 0 &&
                     nodeRect.left < screenW && nodeRect.top < screenH
-                // Skip thin top status bar strip nodes inside app/system windows unless explicitly scanning SystemUI shade.
                 val inStatusBar = isSystemWindow && hasAppRoot && LiveGeometryGuard.isInsideStatusBarStrip(nodeRect, statusBarMinY)
                 if (onScreen && !inStatusBar) {
                     val resolved = resolveNodeTextAndHint(node)
@@ -3985,6 +4214,9 @@ open class LiveDeviceControlService : AccessibilityService() {
                     )
                     if (isOmnibox) {
                         hasOmniboxInTree = true
+                        if (omniboxRect == null) {
+                            omniboxRect = Rect(nodeRect)
+                        }
                         if (activePageHost.isEmpty()) {
                             activePageHost = LiveGeometryGuard.extractHostFromOmniboxText(resolved.text)
                         }
@@ -4060,26 +4292,25 @@ open class LiveDeviceControlService : AccessibilityService() {
             )
         }
 
-        val qLower = cleanQuery.trim().lowercase()
-        val normQuery = LiveElementMatcher.normalizeDynamicText(qLower)
-        val isSearchLikeQuery = listOf("search", "cari", "telusuri", "find", "pencarian").any { tok ->
-            LiveElementMatcher.containsWholePhrase(normQuery, tok)
-        }
-        val isInPageContentActionQuery = listOf(
-            "simpan", "save", "download", "unduh", "bookmark", "favorit", "favorite",
-            "like", "suka", "share", "bagikan", "komentar", "comment", "pin",
-            "gambar", "foto", "image", "photo",
-        ).any { tok ->
-            LiveElementMatcher.containsWholePhrase(normQuery, tok)
-        }
-        val queryExplicitlyBrowserBar = listOf("url", "address", "omnibox", "alamat web", "bar browser").any { qLower.contains(it) }
-        val avoidChrome = hasOmniboxInTree &&
-            (hasWebContentInTree || activePageHost.isNotEmpty()) &&
-            (isSearchLikeQuery || isInPageContentActionQuery) &&
-            !queryExplicitlyBrowserBar
+        // Universal Scope-Based Content-First Policy (NO per-button hardcoded word lists!):
+        val parsedScope = LiveGeometryGuard.parseUiScope(scope)
+        val combinedIntent = listOf(userIntent.trim(), cleanQuery.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+        val hasWebContext = hasWebContentInTree || activePageHost.isNotEmpty()
+        val effectiveScope = LiveGeometryGuard.resolveEffectiveScope(
+            requestedScope = parsedScope,
+            userIntent = combinedIntent,
+            hasBrowserChrome = hasOmniboxInTree,
+            hasWebContent = hasWebContext,
+            hasActiveOverlay = false,
+        )
+        val avoidChrome = effectiveScope == LiveGeometryGuard.UiScope.CONTENT
+        val preferChrome = effectiveScope == LiveGeometryGuard.UiScope.CHROME
 
         data class MatchCandidate(
             val node: AccessibilityNodeInfo,
+            val zone: String,
+            val inWebView: Boolean,
+            val rect: Rect,
             val score: Int,
             val clickable: Boolean,
             val notOccluded: Boolean,
@@ -4087,7 +4318,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             val domOrder: Int,
             val area: Long,
         )
-        return rawNodes
+        val scored = rawNodes
             .mapNotNull { item ->
                 val resolvedZone = if (
                     !item.inWebView &&
@@ -4099,6 +4330,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                         screenH = screenH,
                         hasOmniboxInWindow = hasOmniboxInTree,
                         inWebView = false,
+                        omniboxRect = omniboxRect,
                     )
                 ) {
                     LiveGeometryGuard.ZONE_BROWSER_CHROME
@@ -4120,6 +4352,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     inWebView = item.inWebView,
                     avoidBrowserChrome = avoidChrome,
                     preferWebContent = avoidChrome,
+                    preferBrowserChrome = preferChrome,
                 )
                 if (score > 0) {
                     val occluded = LiveGeometryGuard.isPointOccludedByHigherLayer(
@@ -4133,6 +4366,9 @@ open class LiveDeviceControlService : AccessibilityService() {
                     val area = item.rect.width().toLong() * item.rect.height().toLong()
                     MatchCandidate(
                         node = item.node,
+                        zone = resolvedZone,
+                        inWebView = item.inWebView,
+                        rect = item.rect,
                         score = score,
                         clickable = item.clickable,
                         notOccluded = !occluded,
@@ -4144,16 +4380,52 @@ open class LiveDeviceControlService : AccessibilityService() {
                     null
                 }
             }
-            .maxWithOrNull(
-                // Unoccluded foreground drawer/modal ALWAYS wins over hidden background tabs (fixes
-                // clicking background tab behind open WebView drawer even when background tab has smaller area!).
-                compareBy<MatchCandidate> { it.notOccluded }
-                    .thenBy { it.inDialogOrDrawer }
-                    .thenBy { it.score }
-                    .thenBy { it.clickable }
-                    .thenBy { it.domOrder }
-                    .thenBy { -it.area },
-            )?.node
+        // Structural scope elimination:
+        // - Active foreground overlay matches win FIRST when auto/overlay (e.g., popup after clicking `...`).
+        // - Otherwise in CONTENT scope, eliminate browser chrome/omnibox candidates whenever a web/non-chrome
+        //   match exists so duplicate icons (Share, ⋮/..., ←/<) never flip to the browser toolbar.
+        val unoccludedOverlayMatches = scored.filter {
+            it.notOccluded && (it.inDialogOrDrawer || LiveGeometryGuard.isOverlayZone(it.zone))
+        }
+        val scopedCandidates = when {
+            effectiveScope == LiveGeometryGuard.UiScope.OVERLAY ->
+                unoccludedOverlayMatches.ifEmpty {
+                    val webFallback = scored.filter { it.notOccluded && LiveGeometryGuard.isWebContentNode(it.zone, it.inWebView) }
+                    if (hasOmniboxInTree && hasWebContext && webFallback.isNotEmpty()) webFallback else scored
+                }
+            parsedScope == LiveGeometryGuard.UiScope.AUTO &&
+                effectiveScope != LiveGeometryGuard.UiScope.CHROME &&
+                unoccludedOverlayMatches.isNotEmpty() ->
+                unoccludedOverlayMatches
+            effectiveScope == LiveGeometryGuard.UiScope.CONTENT -> {
+                val webMatches = scored.filter { it.notOccluded && LiveGeometryGuard.isWebContentNode(it.zone, it.inWebView) }
+                val nonChromeMatches = scored.filter { it.notOccluded && !LiveGeometryGuard.isBrowserChromeOrOmniboxZone(it.zone) }
+                when {
+                    webMatches.isNotEmpty() -> webMatches
+                    nonChromeMatches.isNotEmpty() -> nonChromeMatches
+                    else -> scored
+                }
+            }
+            effectiveScope == LiveGeometryGuard.UiScope.CHROME -> {
+                val chromeMatches = scored.filter { it.notOccluded && LiveGeometryGuard.isBrowserChromeOrOmniboxZone(it.zone) }
+                chromeMatches.ifEmpty { scored }
+            }
+            else -> scored
+        }
+        val winner = scopedCandidates.maxWithOrNull(
+            compareBy<MatchCandidate> { it.notOccluded }
+                .thenBy { it.inDialogOrDrawer }
+                .thenBy { it.score }
+                .thenBy { it.clickable }
+                .thenBy { it.domOrder }
+                .thenBy { -it.area },
+        ) ?: return null
+        return MatchedNodeResult(
+            node = winner.node,
+            zone = winner.zone,
+            inWebView = winner.inWebView,
+            rect = winner.rect,
+        )
     }
 
     private fun findFocusedOrFirstEditableAcrossWindows(avoidOmnibox: Boolean = false): AccessibilityNodeInfo? {

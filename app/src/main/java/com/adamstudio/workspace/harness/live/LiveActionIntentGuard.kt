@@ -397,6 +397,11 @@ internal object LiveActionIntentGuard {
         hitIndex: Int? = null,
         tapPy: Int? = null,
         screenH: Int = 0,
+        hitZone: String = "",
+        hitInWebView: Boolean = false,
+        tapPx: Int? = null,
+        screenW: Int = 0,
+        requestedScope: String = "auto",
     ): GuardDecision {
         val cleanIntent = userIntent.trim()
         val cleanHit = hitLabel.trim()
@@ -415,41 +420,104 @@ internal object LiveActionIntentGuard {
             )
         }
 
-        // 0) Media-vs-TopBar/Header guard for raw coordinate taps:
-        //    When the user explicitly asks to tap an image/photo/chart/media item (and did NOT ask
-        //    for group info/header/profile), refuse coordinate taps that land inside the top bar
-        //    header strip (e.g. tapping Telegram "Discuss" header at y ~ 12% twice!).
+        // 0) Structural scope & exact hit-test resolution:
+        //    Identify hitNode by index or exact (tapPx, tapPy) containment FIRST — never trust
+        //    firstOrNull label equality when browser chrome and web content share identical labels
+        //    (e.g., Chrome "More options" vs Pinterest "More options" or duplicate "Share").
         val compoundMarkers = listOf(" terus ", " lalu ", " kemudian ", " habis itu ", " setelah itu ", " then ", " and then ")
         val isCompound = compoundMarkers.any { " $normIntent ".contains(it) }
-        val explicitBrowserBarIntent = hasAnyPhrase(
-            normIntent,
-            setOf("url", "address", "alamat web", "omnibox", "link", "situs baru", "bar browser", "address bar"),
-        )
+        val explicitBrowserBarIntent = LiveGeometryGuard.isBrowserHostShellIntent(normIntent)
         val hasBrowserChromeOnScreen = screenNodes.any {
             LiveGeometryGuard.isBrowserChromeOrOmniboxZone(it.zone)
         }
+        val hasWebContentOnScreen = screenNodes.any {
+            LiveGeometryGuard.isWebContentNode(it.zone, it.inWebView)
+        }
         val normHitForMedia = LiveElementMatcher.normalizeDynamicText(cleanHit)
-        val hitNode = if (cleanHit.isNotEmpty()) {
-            screenNodes.firstOrNull { node ->
-                val lbl = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
-                lbl.isNotEmpty() && lbl == normHitForMedia
+        val hitNode: IndexedScreenNode? = when {
+            hitIndex != null -> screenNodes.firstOrNull { it.index == hitIndex }
+            tapPx != null && tapPy != null -> screenNodes
+                .filter { it.rect.width() > 0 && it.rect.height() > 0 && it.rect.contains(tapPx, tapPy) }
+                .minByOrNull { node ->
+                    val overlayPenalty = if (LiveGeometryGuard.isOverlayZone(node.zone)) 0L else 1_000_000_000L
+                    val area = node.rect.width().toLong() * node.rect.height().toLong()
+                    overlayPenalty + area
+                }
+            cleanHit.isNotEmpty() -> {
+                val matching = screenNodes.filter { node ->
+                    val lbl = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
+                    lbl.isNotEmpty() && lbl == normHitForMedia
+                }
+                if (matching.size == 1) matching.first() else null
             }
-        } else null
-        val hitZoneIsBrowserBar = hitNode != null && LiveGeometryGuard.isBrowserChromeOrOmniboxZone(hitNode.zone)
+            else -> null
+        }
+        val effectiveHitZone = hitZone.ifBlank { hitNode?.zone.orEmpty() }
+        val effectiveHitInWebView = hitInWebView || (hitNode?.inWebView == true)
+        val effectiveHitIsOverlay = LiveGeometryGuard.isOverlayZone(effectiveHitZone)
+        val hitZoneIsBrowserBar = !effectiveHitInWebView &&
+            !effectiveHitIsOverlay &&
+            LiveGeometryGuard.isBrowserChromeOrOmniboxZone(effectiveHitZone)
 
-        if (isCoordinateTap && !isCompound && isVisualMediaTapIntent(normIntent)) {
-            val effectiveScreenH = screenH.takeIf { it > 0 }
-                ?: screenNodes.firstOrNull { it.observedScreenH > 0 }?.observedScreenH
-                ?: 0
+        val effectiveScreenH = screenH.takeIf { it > 0 }
+            ?: screenNodes.firstOrNull { it.observedScreenH > 0 }?.observedScreenH
+            ?: 0
+        val effectiveScreenW = screenW.takeIf { it > 0 }
+            ?: screenNodes.firstOrNull { it.observedScreenW > 0 }?.observedScreenW
+            ?: 0
+
+        val parsedScope = LiveGeometryGuard.parseUiScope(requestedScope)
+        val effectiveScope = LiveGeometryGuard.resolveEffectiveScope(
+            requestedScope = parsedScope,
+            userIntent = cleanIntent,
+            hasBrowserChrome = hasBrowserChromeOnScreen || hitZoneIsBrowserBar,
+            hasWebContent = hasWebContentOnScreen,
+            hasActiveOverlay = effectiveHitIsOverlay,
+        )
+        val shouldCheckBrowserScopeBlock = !isCompound &&
+            effectiveScope == LiveGeometryGuard.UiScope.CONTENT &&
+            hitZoneIsBrowserBar
+        val webAlternative = if (shouldCheckBrowserScopeBlock &&
+            normHitForMedia.isNotEmpty() &&
+            !(isCoordinateTap && isVisualMediaTapIntent(normIntent) && effectiveHitZone == LiveGeometryGuard.ZONE_OMNIBOX)
+        ) {
+            val hitEditable = hitNode?.editable == true
+            screenNodes
+                .filter { node ->
+                    LiveGeometryGuard.isWebContentNode(node.zone, node.inWebView) &&
+                        node.enabled &&
+                        node.editable == hitEditable &&
+                        node.bestLabel.isNotBlank() &&
+                        LiveElementMatcher.scoreCandidate(
+                            query = cleanHit,
+                            text = node.text,
+                            desc = node.desc,
+                            hint = node.hint,
+                            viewId = node.viewId,
+                            clickable = node.clickable,
+                            editable = node.editable,
+                            rect = node.rect,
+                            screenW = node.observedScreenW.coerceAtLeast(360),
+                            screenH = node.observedScreenH.coerceAtLeast(640),
+                            zone = node.zone,
+                            inWebView = node.inWebView,
+                            avoidBrowserChrome = true,
+                            preferWebContent = true,
+                        ) >= 70
+                }
+                .maxByOrNull { node -> (if (node.clickable) 2 else 0) + (if (node.inWebView) 1 else 0) }
+        } else null
+
+        if (isCoordinateTap && !isCompound && isVisualMediaTapIntent(normIntent) && webAlternative == null) {
             val hitMentionsMedia = normHitForMedia.isNotEmpty() && hasAnyPhrase(normHitForMedia, VISUAL_MEDIA_TERMS)
             // In browsers (Chrome + site header/search bar stacked underneath), top controls reach ~22% of viewport height.
             val topHeaderRatio = if (hasBrowserChromeOnScreen) 0.22f else 0.16f
             val inTopHeaderStrip = (tapPy != null && effectiveScreenH > 0 && tapPy <= (effectiveScreenH * topHeaderRatio).toInt()) ||
-                hitNode?.zone == LiveGeometryGuard.ZONE_TOP_BAR ||
+                effectiveHitZone == LiveGeometryGuard.ZONE_TOP_BAR ||
                 hitZoneIsBrowserBar ||
                 (hitNode != null && effectiveScreenH > 0 && hitNode.rect.bottom > 0 && hitNode.rect.bottom <= (effectiveScreenH * topHeaderRatio).toInt())
             if ((inTopHeaderStrip || hitZoneIsBrowserBar) && !hitMentionsMedia && !explicitBrowserBarIntent) {
-                val displayHit = cleanHit.ifBlank { if (hitZoneIsBrowserBar) "address bar browser" else "area header atas" }
+                val displayHit = cleanHit.ifBlank { if (hitZoneIsBrowserBar) "toolbar/address bar browser" else "area header atas" }
                 return GuardDecision(
                     blocked = true,
                     category = "media_target_header_mismatch",
@@ -460,18 +528,32 @@ internal object LiveActionIntentGuard {
             }
         }
 
-        // 0b) Protect against accidental taps on the browser omnibox when user asks for in-page actions (Simpan/Save/Like/Share/etc.).
-        val asksInPageAction = hasAnyPhrase(
-            normIntent,
-            setOf("simpan", "save", "download", "unduh", "like", "suka", "share", "bagikan", "bookmark", "favorit", "komentar", "comment", "pin"),
-        )
-        if (!isCompound && !explicitBrowserBarIntent && asksInPageAction && hitZoneIsBrowserBar && hitNode.zone == LiveGeometryGuard.ZONE_OMNIBOX) {
+        // 0b) Universal Scope-Based Content-First Guard (ZERO hardcoded per-button word lists!):
+        //     Whenever a browser host shell (`browser_chrome`/`omnibox`) and web content (`webview_content`)
+        //     coexist on screen, default scope is strictly CONTENT. Any tap landing on the host browser
+        //     shell (e.g., Chrome's top-right ⋮ / Share / ← / omnibox) is blocked automatically unless
+        //     the user/model explicitly targeted the browser shell (`scope="chrome"` or browser/URL/tab/setting-browser intent).
+        if (shouldCheckBrowserScopeBlock) {
+            val displayHit = cleanHit.ifBlank {
+                if (effectiveHitZone == LiveGeometryGuard.ZONE_OMNIBOX) "address bar browser" else "toolbar browser"
+            }
+            val category = if (effectiveHitZone == LiveGeometryGuard.ZONE_OMNIBOX) {
+                "inpage_action_omnibox_mismatch"
+            } else {
+                "browser_chrome_scope_mismatch"
+            }
             return GuardDecision(
                 blocked = true,
-                category = "inpage_action_omnibox_mismatch",
-                matchedLabel = cleanHit.ifBlank { "address bar browser" },
+                category = category,
+                matchedLabel = displayHit,
                 wrongTargetBlocked = true,
-                reason = "WRONG_TARGET_BLOCKED: Pengguna meminta aksi dalam halaman (\"$cleanIntent\"), bukan mengetuk address bar browser \"$cleanHit\". Periksa elemen WebView / frame terbaru untuk menemukan tombol tersebut.",
+                suggestedNodeIndex = webAlternative?.index,
+                suggestedLabel = webAlternative?.bestLabel.orEmpty(),
+                reason = if (webAlternative != null) {
+                    "WRONG_TARGET_BLOCKED: Scope aktif otomatis adalah konten halaman (zone=webview_content), bukan toolbar/bar browser \"$displayHit\" (zone=$effectiveHitZone). Gunakan tap_node(index=${webAlternative.index}, scope=\"content\") untuk \"${webAlternative.bestLabel}\" di dalam halaman web — gunakan scope=\"chrome\" HANYA jika pengguna memang meminta kontrol browser."
+                } else {
+                    "WRONG_TARGET_BLOCKED: Scope aktif otomatis adalah konten halaman (zone=webview_content), bukan toolbar/bar browser \"$displayHit\" (zone=$effectiveHitZone). Periksa elemen dengan zone=\"webview_content\" atau arahkan tap_screen ke area isi halaman web — gunakan scope=\"chrome\" HANYA jika pengguna memang meminta kontrol/pengaturan browser."
+                },
             )
         }
 
@@ -578,9 +660,14 @@ internal object LiveActionIntentGuard {
             viewId = "",
             clickable = true,
             editable = false,
-            rect = null,
-            screenW = 1080,
-            screenH = 2400,
+            rect = hitNode?.rect,
+            screenW = effectiveScreenW.coerceAtLeast(360),
+            screenH = effectiveScreenH.coerceAtLeast(640),
+            zone = effectiveHitZone,
+            inWebView = effectiveHitInWebView,
+            avoidBrowserChrome = effectiveScope == LiveGeometryGuard.UiScope.CONTENT,
+            preferWebContent = effectiveScope == LiveGeometryGuard.UiScope.CONTENT,
+            preferBrowserChrome = effectiveScope == LiveGeometryGuard.UiScope.CHROME,
         )
 
         val bestCandidate = screenNodes
@@ -608,6 +695,9 @@ internal object LiveActionIntentGuard {
                     screenH = node.observedScreenH.coerceAtLeast(640),
                     zone = node.zone,
                     inWebView = node.inWebView,
+                    avoidBrowserChrome = effectiveScope == LiveGeometryGuard.UiScope.CONTENT,
+                    preferWebContent = effectiveScope == LiveGeometryGuard.UiScope.CONTENT,
+                    preferBrowserChrome = effectiveScope == LiveGeometryGuard.UiScope.CHROME,
                 )
                 node to score
             }

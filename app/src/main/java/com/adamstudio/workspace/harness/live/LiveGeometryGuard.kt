@@ -73,10 +73,84 @@ object LiveGeometryGuard {
         return hasHeadingOrMenuSignals && (v.contains("menu") || v.contains("nav"))
     }
 
+    /**
+     * Structural interaction scope separating the browser/host shell from the active content viewport
+     * and foreground overlays so duplicate controls (`Share`, overflow menu, back arrow) resolve
+     * automatically without hardcoding per-button text lists.
+     */
+    enum class UiScope(val wireName: String) {
+        AUTO("auto"),
+        CONTENT("content"),
+        CHROME("chrome"),
+        OVERLAY("overlay"),
+        ANY("any"),
+    }
+
+    fun parseUiScope(raw: String?): UiScope = when (raw?.trim()?.lowercase()) {
+        "content", "web", "webview", "page", "in_page", "inpage", "isi", "halaman" -> UiScope.CONTENT
+        "chrome", "browser", "toolbar", "omnibox", "shell", "bar_browser" -> UiScope.CHROME
+        "overlay", "popup", "dialog", "menu", "sheet", "modal" -> UiScope.OVERLAY
+        "any", "all", "semua" -> UiScope.ANY
+        else -> UiScope.AUTO
+    }
+
+    private val BROWSER_HOST_SHELL_TERMS = setOf(
+        "url", "address", "address bar", "alamat web", "omnibox", "link bar", "bar browser",
+        "toolbar browser", "bar atas browser", "menu browser", "setting browser", "settings browser",
+        "pengaturan browser", "setelan browser", "opsi browser", "situs baru", "website baru",
+        "tab baru", "new tab", "ganti tab", "tutup tab", "close tab", "daftar tab", "semua tab",
+        "incognito", "samaran", "tab samaran", "private tab", "reload", "refresh", "muat ulang",
+        "setting chrome", "settings chrome", "pengaturan chrome", "menu chrome", "opsi chrome",
+        "bar chrome", "chrome settings", "browser settings", "riwayat browser", "history browser",
+        "bookmark browser", "download manager", "unduhan browser", "browser", "chrome",
+        "firefox", "edge", "brave", "opera", "safari", "samsung internet",
+    )
+
+    /** Returns true when user/model intent explicitly targets the host browser shell rather than web content. */
+    fun isBrowserHostShellIntent(normIntent: String): Boolean {
+        val clean = normIntent.trim().lowercase()
+        if (clean.isEmpty()) return false
+        return BROWSER_HOST_SHELL_TERMS.any { term ->
+            LiveElementMatcher.containsWholePhrase(clean, term)
+        }
+    }
+
+    /**
+     * Content-First automatic scope policy:
+     * - Respects explicit [requestedScope] (`content`, `chrome`, `overlay`, `any`).
+     * - Otherwise, when a browser shell AND web content coexist on screen, defaults strictly to
+     *   [UiScope.CONTENT] unless the intent explicitly refers to the host browser shell.
+     */
+    fun resolveEffectiveScope(
+        requestedScope: UiScope = UiScope.AUTO,
+        userIntent: String = "",
+        hasBrowserChrome: Boolean,
+        hasWebContent: Boolean,
+        hasActiveOverlay: Boolean = false,
+    ): UiScope {
+        if (requestedScope != UiScope.AUTO) return requestedScope
+        val normIntent = LiveElementMatcher.normalizeDynamicText(userIntent)
+        if (isBrowserHostShellIntent(normIntent)) return UiScope.CHROME
+        if (hasActiveOverlay) return UiScope.OVERLAY
+        if (hasBrowserChrome && hasWebContent) return UiScope.CONTENT
+        return UiScope.ANY
+    }
+
     /** Returns true when a node zone belongs to browser chrome or the URL/address omnibox. */
     fun isBrowserChromeOrOmniboxZone(zone: String): Boolean {
         val clean = zone.trim().lowercase()
         return clean == ZONE_OMNIBOX || clean == ZONE_BROWSER_CHROME
+    }
+
+    /** Returns true when a node belongs structurally to a web content viewport. */
+    fun isWebContentNode(zone: String, inWebView: Boolean): Boolean {
+        return inWebView || zone.trim().lowercase() == ZONE_WEBVIEW_CONTENT
+    }
+
+    /** Returns true when a node belongs structurally to an active popup/dialog/sheet overlay. */
+    fun isOverlayZone(zone: String): Boolean {
+        val clean = zone.trim().lowercase()
+        return clean == ZONE_MENU_POPUP || clean == ZONE_DIALOG
     }
 
     /**
@@ -256,11 +330,23 @@ object LiveGeometryGuard {
         screenH: Int,
         hasOmniboxInWindow: Boolean,
         inWebView: Boolean,
+        omniboxRect: Rect? = null,
     ): Boolean {
         if (inWebView) return false
         val lowerId = viewId.lowercase()
         if (BROWSER_CHROME_ID_TOKENS.any { lowerId.contains(it) }) return true
         if (hasOmniboxInWindow && rect != null && screenH > 0) {
+            if (omniboxRect != null && omniboxRect.height() > 0) {
+                val bandMargin = maxOf(24, (omniboxRect.height() * 0.6f).roundToInt())
+                val sharesOmniboxBand = rect.bottom >= (omniboxRect.top - bandMargin) &&
+                    rect.top <= (omniboxRect.bottom + bandMargin)
+                if (sharesOmniboxBand) return true
+                // Also catch bottom browser toolbar when omnibox is at top (or top strip when omnibox is at bottom).
+                val omniboxIsAtTop = omniboxRect.centerY() < (screenH / 2)
+                if (omniboxIsAtTop && rect.top >= (screenH * 0.88f)) return true
+                if (!omniboxIsAtTop && rect.bottom <= (screenH * 0.14f)) return true
+                return false
+            }
             val inTopToolbar = rect.bottom <= (screenH * 0.14f)
             val inBottomToolbar = rect.top >= (screenH * 0.88f)
             if (inTopToolbar || inBottomToolbar) return true
@@ -301,6 +387,8 @@ object LiveGeometryGuard {
     data class ClickableCandidate(
         val rect: Rect,
         val label: String = "",
+        val zone: String = "",
+        val inWebView: Boolean = false,
     )
 
     data class SnapResult(
@@ -311,6 +399,8 @@ object LiveGeometryGuard {
         val dy: Int,
         val label: String = "",
         val targetRect: Rect? = null,
+        val zone: String = "",
+        val inWebView: Boolean = false,
     )
 
     fun isFrameOrientationMismatched(
@@ -494,6 +584,8 @@ object LiveGeometryGuard {
                 dy = 0,
                 label = containing.label,
                 targetRect = Rect(containing.rect),
+                zone = containing.zone,
+                inWebView = containing.inWebView,
             )
         }
 
@@ -554,6 +646,8 @@ object LiveGeometryGuard {
             dy = targetY - safePy,
             label = best.label,
             targetRect = Rect(best.rect),
+            zone = best.zone,
+            inWebView = best.inWebView,
         )
     }
 

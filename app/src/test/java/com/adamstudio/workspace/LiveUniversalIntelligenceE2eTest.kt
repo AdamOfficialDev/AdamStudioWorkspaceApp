@@ -486,7 +486,7 @@ class LiveUniversalIntelligenceE2eTest {
             override fun getSnapshotNodes(): List<IndexedScreenNode> = omniboxOnlyNodes
             override fun getCurrentForegroundPackage(): String = "com.example.anybrowser"
             override fun dumpScreenElements(maxElements: Int): JSONObject = JSONObject().put("ok", true).put("elementCount", 1)
-            override suspend fun tapElementByText(query: String): JSONObject = JSONObject().put("ok", false)
+            override suspend fun tapElementByText(query: String, scope: String, userIntent: String): JSONObject = JSONObject().put("ok", false)
             override suspend fun typeTextIntoField(
                 text: String,
                 clearExisting: Boolean,

@@ -141,7 +141,8 @@ internal class LiveHarnessOrchestrator(
                     )
                 } else {
                     val idx = args.optInt("index", -1)
-                    val attempt = executeTapNodeWithRecovery(idx, effectiveIntent)
+                    val scope = args.optString("scope").trim().ifEmpty { "auto" }
+                    val attempt = executeTapNodeWithRecovery(idx, effectiveIntent, scope = scope)
                     retried = attempt.retried
                     recoveryNote = attempt.recoveryNote
                     attempt.result
@@ -149,7 +150,8 @@ internal class LiveHarnessOrchestrator(
             }
             "tap_element" -> {
                 val query = args.optString("text")
-                val attempt = executeTapElementWithRecovery(query, effectiveIntent)
+                val scope = args.optString("scope").trim().ifEmpty { "auto" }
+                val attempt = executeTapElementWithRecovery(query, effectiveIntent, scope = scope)
                 retried = attempt.retried
                 recoveryNote = attempt.recoveryNote
                 attempt.result
@@ -160,6 +162,7 @@ internal class LiveHarnessOrchestrator(
                 val px = if (args.has("px") && !args.isNull("px")) args.optDouble("px", Double.NaN).takeIf { !it.isNaN() } else null
                 val py = if (args.has("py") && !args.isNull("py")) args.optDouble("py", Double.NaN).takeIf { !it.isNaN() } else null
                 val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
+                val scope = args.optString("scope").trim().ifEmpty { "auto" }
                 if ((px == null || py == null) && (x == null || y == null)) {
                     LiveActionExecutionResult(
                         summaryLabel = "Tap gagal",
@@ -172,35 +175,36 @@ internal class LiveHarnessOrchestrator(
                     if (svc == null) {
                         accessibilityMissingResult()
                     } else {
-                        val guardBlocked = if (effectiveIntent.isNotEmpty()) {
-                            val peek = runCatching {
-                                svc.peekTapTarget(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
-                            }.getOrNull()
-                            if (peek != null && peek.resolved && !peek.orientationMismatch) {
-                                val intentDecision = if (peek.hitLabel.isNotBlank()) {
-                                    LiveActionIntentGuard.evaluateTapIntent(
-                                        targetLabel = peek.hitLabel,
-                                        userIntent = effectiveIntent,
-                                    )
-                                } else {
-                                    LiveActionIntentGuard.GuardDecision.ALLOW
-                                }
-                                if (intentDecision.blocked) {
-                                    buildBlockedIntentResult(intentDecision)
-                                } else {
-                                    val nodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList())
-                                    val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
-                                        hitLabel = peek.hitLabel,
-                                        userIntent = effectiveIntent,
-                                        screenNodes = nodes,
-                                        isCoordinateTap = true,
-                                        tapPy = peek.py,
-                                        screenH = peek.screenH,
-                                    )
-                                    if (accuracyDecision.blocked) buildBlockedIntentResult(accuracyDecision) else null
-                                }
+                        val peek = runCatching {
+                            svc.peekTapTarget(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                        }.getOrNull()
+                        val guardBlocked = if (peek != null && peek.resolved && !peek.orientationMismatch) {
+                            val intentDecision = if (effectiveIntent.isNotEmpty() && peek.hitLabel.isNotBlank()) {
+                                LiveActionIntentGuard.evaluateTapIntent(
+                                    targetLabel = peek.hitLabel,
+                                    userIntent = effectiveIntent,
+                                )
                             } else {
-                                null
+                                LiveActionIntentGuard.GuardDecision.ALLOW
+                            }
+                            if (intentDecision.blocked) {
+                                buildBlockedIntentResult(intentDecision)
+                            } else {
+                                val nodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList())
+                                val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                                    hitLabel = peek.hitLabel,
+                                    userIntent = effectiveIntent.ifBlank { peek.hitLabel },
+                                    screenNodes = nodes,
+                                    isCoordinateTap = true,
+                                    tapPx = peek.px,
+                                    tapPy = peek.py,
+                                    screenW = peek.screenW,
+                                    screenH = peek.screenH,
+                                    hitZone = peek.zone,
+                                    hitInWebView = peek.inWebView,
+                                    requestedScope = scope,
+                                )
+                                if (accuracyDecision.blocked) buildBlockedIntentResult(accuracyDecision) else null
                             }
                         } else {
                             null
@@ -787,14 +791,15 @@ internal class LiveHarnessOrchestrator(
     private suspend fun executeTapNodeWithRecovery(
         index: Int,
         effectiveIntent: String = "",
+        scope: String = "auto",
     ): LiveHarnessStepOutcome {
         val svc = runtime.accessibilityProvider()
             ?: return LiveHarnessStepOutcome(accessibilityMissingResult())
 
         val prevSnapshot = svc.getSnapshotNode(index)
-        if (effectiveIntent.isNotEmpty() && prevSnapshot != null) {
+        if (prevSnapshot != null) {
             val targetLabel = prevSnapshot.bestLabel
-            if (targetLabel.isNotBlank()) {
+            if (effectiveIntent.isNotEmpty() && targetLabel.isNotBlank()) {
                 val intentDecision = LiveActionIntentGuard.evaluateTapIntent(
                     targetLabel = targetLabel,
                     userIntent = effectiveIntent,
@@ -802,16 +807,23 @@ internal class LiveHarnessOrchestrator(
                 if (intentDecision.blocked) {
                     return LiveHarnessStepOutcome(result = buildBlockedIntentResult(intentDecision))
                 }
-                val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
-                    hitLabel = targetLabel,
-                    userIntent = effectiveIntent,
-                    screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
-                    isCoordinateTap = false,
-                    hitIndex = index,
-                )
-                if (accuracyDecision.blocked) {
-                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(accuracyDecision))
-                }
+            }
+            val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                hitLabel = targetLabel,
+                userIntent = effectiveIntent.ifBlank { targetLabel },
+                screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
+                isCoordinateTap = false,
+                hitIndex = index,
+                tapPx = prevSnapshot.px,
+                tapPy = prevSnapshot.py,
+                screenW = prevSnapshot.observedScreenW,
+                screenH = prevSnapshot.observedScreenH,
+                hitZone = prevSnapshot.zone,
+                hitInWebView = prevSnapshot.inWebView,
+                requestedScope = scope,
+            )
+            if (accuracyDecision.blocked) {
+                return LiveHarnessStepOutcome(result = buildBlockedIntentResult(accuracyDecision))
             }
         }
         val firstRes = runCatching { svc.tapNodeByIndex(index) }.getOrElse { err ->
@@ -834,30 +846,45 @@ internal class LiveHarnessOrchestrator(
                 val samePackage = prevSnapshot?.packageName.isNullOrBlank() ||
                     freshDump.optString("package").equals(prevSnapshot?.packageName, ignoreCase = true)
                 if (samePackage) {
-                    val avoidChrome = prevSnapshot?.inWebView == true ||
-                        prevSnapshot?.zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT
+                    val parsedScope = LiveGeometryGuard.parseUiScope(scope)
+                    val avoidChrome = parsedScope == LiveGeometryGuard.UiScope.CONTENT ||
+                        (parsedScope == LiveGeometryGuard.UiScope.AUTO &&
+                            (prevSnapshot?.inWebView == true || prevSnapshot?.zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT))
+                    val preferChrome = parsedScope == LiveGeometryGuard.UiScope.CHROME ||
+                        (parsedScope == LiveGeometryGuard.UiScope.AUTO &&
+                            LiveGeometryGuard.isBrowserChromeOrOmniboxZone(prevSnapshot?.zone.orEmpty()))
                     val recoveredIdx = LiveElementMatcher.findBestRecoveryNodeIndex(
                         targetQuery = labelToFind,
                         nodes = freshNodes,
                         preferredViewId = prevSnapshot?.viewId.orEmpty(),
                         avoidBrowserChrome = avoidChrome,
+                        preferBrowserChrome = preferChrome,
                     )
                     if (recoveredIdx != null) {
                         val recoveredNode = freshNodes.firstOrNull { it.index == recoveredIdx }
-                        if (effectiveIntent.isNotEmpty() && recoveredNode != null && recoveredNode.bestLabel.isNotBlank()) {
-                            val retryDecision = LiveActionIntentGuard.evaluateTapIntent(
-                                targetLabel = recoveredNode.bestLabel,
-                                userIntent = effectiveIntent,
-                            )
-                            if (retryDecision.blocked) {
-                                return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryDecision))
+                        if (recoveredNode != null) {
+                            if (effectiveIntent.isNotEmpty() && recoveredNode.bestLabel.isNotBlank()) {
+                                val retryDecision = LiveActionIntentGuard.evaluateTapIntent(
+                                    targetLabel = recoveredNode.bestLabel,
+                                    userIntent = effectiveIntent,
+                                )
+                                if (retryDecision.blocked) {
+                                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryDecision))
+                                }
                             }
                             val retryAccDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
                                 hitLabel = recoveredNode.bestLabel,
-                                userIntent = effectiveIntent,
+                                userIntent = effectiveIntent.ifBlank { recoveredNode.bestLabel },
                                 screenNodes = freshNodes,
                                 isCoordinateTap = false,
                                 hitIndex = recoveredIdx,
+                                tapPx = recoveredNode.px,
+                                tapPy = recoveredNode.py,
+                                screenW = recoveredNode.observedScreenW,
+                                screenH = recoveredNode.observedScreenH,
+                                hitZone = recoveredNode.zone,
+                                hitInWebView = recoveredNode.inWebView,
+                                requestedScope = scope,
                             )
                             if (retryAccDecision.blocked) {
                                 return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryAccDecision))
@@ -889,14 +916,23 @@ internal class LiveHarnessOrchestrator(
     private suspend fun executeTapElementWithRecovery(
         query: String,
         effectiveIntent: String = "",
+        scope: String = "auto",
     ): LiveHarnessStepOutcome {
         val svc = runtime.accessibilityProvider()
             ?: return LiveHarnessStepOutcome(accessibilityMissingResult())
 
-        if (effectiveIntent.isNotEmpty()) {
-            val previewLabel = runCatching { svc.peekBestMatchingNodeLabel(query) }.getOrDefault("")
-            val labelToCheck = previewLabel.ifBlank { query }
-            if (labelToCheck.isNotBlank()) {
+        val previewInfo = runCatching {
+            svc.peekBestMatchingNodeInfo(query, scope = scope, userIntent = effectiveIntent)
+        }.getOrNull()
+        val labelToCheck = previewInfo?.label.orEmpty()
+            .ifBlank {
+                if (previewInfo == null && svc.javaClass != LiveDeviceControlService::class.java) {
+                    runCatching { svc.peekBestMatchingNodeLabel(query) }.getOrNull().orEmpty()
+                } else ""
+            }
+            .ifBlank { query }
+        if (labelToCheck.isNotBlank()) {
+            if (effectiveIntent.isNotEmpty()) {
                 val intentDecision = LiveActionIntentGuard.evaluateTapIntent(
                     targetLabel = labelToCheck,
                     userIntent = effectiveIntent,
@@ -904,19 +940,26 @@ internal class LiveHarnessOrchestrator(
                 if (intentDecision.blocked) {
                     return LiveHarnessStepOutcome(result = buildBlockedIntentResult(intentDecision))
                 }
-                val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
-                    hitLabel = labelToCheck,
-                    userIntent = effectiveIntent,
-                    screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
-                    isCoordinateTap = false,
-                )
-                if (accuracyDecision.blocked) {
-                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(accuracyDecision))
-                }
+            }
+            val accuracyDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                hitLabel = labelToCheck,
+                userIntent = effectiveIntent.ifBlank { query },
+                screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
+                isCoordinateTap = false,
+                tapPx = previewInfo?.rect?.centerX(),
+                tapPy = previewInfo?.rect?.centerY(),
+                screenW = previewInfo?.screenW ?: 0,
+                screenH = previewInfo?.screenH ?: 0,
+                hitZone = previewInfo?.zone.orEmpty(),
+                hitInWebView = previewInfo?.inWebView == true,
+                requestedScope = scope,
+            )
+            if (accuracyDecision.blocked) {
+                return LiveHarnessStepOutcome(result = buildBlockedIntentResult(accuracyDecision))
             }
         }
 
-        val firstRes = runCatching { svc.tapElementByText(query) }.getOrElse { err ->
+        val firstRes = runCatching { svc.tapElementByText(query, scope = scope, userIntent = effectiveIntent) }.getOrElse { err ->
             JSONObject().put("ok", false).put("error", err.message ?: "Gagal mengetuk elemen.")
         }
         if (firstRes.optBoolean("ok", false)) {
@@ -929,23 +972,39 @@ internal class LiveHarnessOrchestrator(
         // Playing videos / animations often momentarily hide or rebuild controls; retry once after brief settle.
         if (query.trim().isNotEmpty()) {
             runtime.settleDelayFn(180L)
+            val retryInfo = runCatching {
+                svc.peekBestMatchingNodeInfo(query, scope = scope, userIntent = effectiveIntent)
+            }.getOrNull()
+            val retryLabel = retryInfo?.label.orEmpty()
+                .ifBlank {
+                    if (retryInfo == null && svc.javaClass != LiveDeviceControlService::class.java) {
+                        runCatching { svc.peekBestMatchingNodeLabel(query) }.getOrNull().orEmpty()
+                    } else ""
+                }
+                .ifBlank { query }
             if (effectiveIntent.isNotEmpty()) {
-                val retryLabel = runCatching { svc.peekBestMatchingNodeLabel(query) }.getOrDefault("").ifBlank { query }
                 val retryIntentDecision = LiveActionIntentGuard.evaluateTapIntent(retryLabel, effectiveIntent)
                 if (retryIntentDecision.blocked) {
                     return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryIntentDecision))
                 }
-                val retryAccDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
-                    hitLabel = retryLabel,
-                    userIntent = effectiveIntent,
-                    screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
-                    isCoordinateTap = false,
-                )
-                if (retryAccDecision.blocked) {
-                    return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryAccDecision))
-                }
             }
-            val retryRes = runCatching { svc.tapElementByText(query) }.getOrElse { err ->
+            val retryAccDecision = LiveActionIntentGuard.evaluateTargetAccuracy(
+                hitLabel = retryLabel,
+                userIntent = effectiveIntent.ifBlank { query },
+                screenNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList()),
+                isCoordinateTap = false,
+                tapPx = retryInfo?.rect?.centerX(),
+                tapPy = retryInfo?.rect?.centerY(),
+                screenW = retryInfo?.screenW ?: 0,
+                screenH = retryInfo?.screenH ?: 0,
+                hitZone = retryInfo?.zone.orEmpty(),
+                hitInWebView = retryInfo?.inWebView == true,
+                requestedScope = scope,
+            )
+            if (retryAccDecision.blocked) {
+                return LiveHarnessStepOutcome(result = buildBlockedIntentResult(retryAccDecision))
+            }
+            val retryRes = runCatching { svc.tapElementByText(query, scope = scope, userIntent = effectiveIntent) }.getOrElse { err ->
                 JSONObject().put("ok", false).put("error", err.message ?: "Retry tap elemen gagal.")
             }
             if (retryRes.optBoolean("ok", false)) {

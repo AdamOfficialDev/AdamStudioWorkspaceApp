@@ -333,15 +333,20 @@ object LiveFastCommandRouter {
         return null
     }
 
-    private fun matchNavigation(n: String): FastPathMatch? = when (n) {
-        "kembali", "back", "mundur", "balik", "go back" ->
-            FastPathMatch(
+    private fun matchNavigation(n: String): FastPathMatch? {
+        if (LiveBackActionBudget.isPureBackCommand(n)) {
+            if (LiveBackActionBudget.parseRequestedBackCount(n) > 1) {
+                return null
+            }
+            return FastPathMatch(
                 toolName = LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION,
                 argsJson = JSONObject().put("action", "back").toString(),
                 summaryLabel = "Kembali",
                 targetKey = "back",
             )
-        "home", "beranda", "ke home", "ke beranda", "layar utama", "go home" ->
+        }
+        return when (n) {
+            "home", "beranda", "ke home", "ke beranda", "layar utama", "go home" ->
             FastPathMatch(
                 toolName = LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION,
                 argsJson = JSONObject().put("action", "home").toString(),
@@ -370,6 +375,7 @@ object LiveFastCommandRouter {
                 targetKey = "clear_recents",
             )
         else -> null
+        }
     }
 
     private fun matchSystemControl(n: String): FastPathMatch? = when (n) {

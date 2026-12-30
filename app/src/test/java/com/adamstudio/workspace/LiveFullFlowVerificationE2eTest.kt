@@ -222,7 +222,7 @@ class LiveFullFlowVerificationE2eTest {
                 .put("py", n?.py ?: 0)
         }
 
-        override suspend fun tapElementByText(query: String): JSONObject {
+        override suspend fun tapElementByText(query: String, scope: String, userIntent: String): JSONObject {
             tapElementAttempts += 1
             tappedElementQueries.add(query)
             if (failFirstTapElement && tapElementAttempts == 1) {

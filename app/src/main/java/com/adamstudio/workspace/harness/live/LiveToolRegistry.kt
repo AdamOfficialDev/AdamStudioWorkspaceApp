@@ -28,28 +28,31 @@ object LiveToolRegistry {
             description = "Mengetuk elemen secara presisi di titik tengah piksel aslinya memakai nomor index dari observe_screen atau screenAfter terakhir. Langsung eksekusi tanpa konfirmasi. Dilarang untuk membuka/pindah aplikasi (pakai open_app).",
             params = listOf(
                 LiveToolParamSpec("index", "INTEGER", "Nomor index elemen dari snapshot layar terakhir.", required = true),
+                LiveToolParamSpec("scope", "STRING", "Opsional: 'auto' (default Content-First: otomatis memilih 'content' saat di browser), 'content' (isi web/WebView), 'chrome' (toolbar/setting/tab browser), 'overlay' (dialog/menu popup), atau 'any'."),
             ),
         ),
         LiveToolDescriptor(
             name = "tap_element",
             kind = LiveToolKind.UI_MUTATION,
             settleDelayMs = 180L,
-            description = "Mengetuk tombol/elemen dengan pencocokan cerdas dwibahasa (misal 'komentar', 'like', 'cari', 'profil', 'video') terhadap teks, contentDescription, hint, dan viewId — tahan terhadap angka counter bergerak di video TikTok/YouTube. Jangan dipakai untuk pindah aplikasi.",
+            description = "Mengetuk tombol/elemen dengan pencocokan cerdas dwibahasa terhadap teks, contentDescription, hint, dan viewId. Saat browser menampilkan halaman web, default otomatis mengarah ke isi website (scope='content'), BUKAN toolbar browser (set scope='chrome' hanya jika pengguna eksplisit meminta kontrol/setting/tab browser).",
             params = listOf(
                 LiveToolParamSpec("text", "STRING", "Label, deskripsi, atau kata kunci elemen (ID/EN).", required = true),
+                LiveToolParamSpec("scope", "STRING", "Opsional: 'auto' (default Content-First), 'content' (isi web), 'chrome' (toolbar browser), 'overlay' (popup/dialog), atau 'any'."),
             ),
         ),
         LiveToolDescriptor(
             name = "tap_screen",
             kind = LiveToolKind.UI_MUTATION,
             settleDelayMs = 180L,
-            description = "DILARANG dipakai untuk tombol/menu/baris yang ada di observe_screen atau screenAfter (selalu gunakan tap_node(index) atau tap_element(text) agar titik tengah piksel 100% tepat!). Gunakan tap_screen HANYA sebagai pilihan terakhir untuk area kanvas/visual murni tanpa node Aksesibilitas — mendukung koordinat per-piksel asli (px/py atau coord_space='pixel'/'frame_pixel') maupun 0–1000 (x/y).",
+            description = "DILARANG dipakai untuk tombol/menu/baris yang ada di observe_screen atau screenAfter (selalu gunakan tap_node(index) atau tap_element(text) agar titik tengah piksel 100% tepat!). Gunakan tap_screen HANYA sebagai pilihan terakhir untuk area kanvas/visual murni tanpa node Aksesibilitas — mendukung koordinat per-piksel asli (px/py atau coord_space='pixel'/'frame_pixel') maupun 0–1000 (x/y). Otomatis dilindungi Content-First scope saat di browser.",
             params = listOf(
                 LiveToolParamSpec("x", "NUMBER", "Koordinat X kiri-ke-kanan (0–1000 bila normalized, atau piksel jika coord_space='pixel'/'frame_pixel')."),
                 LiveToolParamSpec("y", "NUMBER", "Koordinat Y atas-ke-bawah (0–1000 bila normalized, atau piksel jika coord_space='pixel'/'frame_pixel')."),
                 LiveToolParamSpec("px", "NUMBER", "Opsional: koordinat X per-piksel fisik persis (mengikuti orientasi portrait/landscape aktif)."),
                 LiveToolParamSpec("py", "NUMBER", "Opsional: koordinat Y per-piksel fisik persis (mengikuti orientasi portrait/landscape aktif)."),
                 LiveToolParamSpec("coord_space", "STRING", "Opsional: 'pixel' (piksel layar fisik), 'frame_pixel' (piksel frame gambar), atau 'normalized' (0–1000)."),
+                LiveToolParamSpec("scope", "STRING", "Opsional: 'auto' (default Content-First), 'content' (isi web), 'chrome' (toolbar browser), 'overlay' (popup/dialog), atau 'any'."),
             ),
         ),
         LiveToolDescriptor(
@@ -134,7 +137,7 @@ object LiveToolRegistry {
             name = "global_action",
             kind = LiveToolKind.UI_MUTATION,
             settleDelayMs = 260L,
-            description = "Menjalankan aksi sistem Android asli: back, home, recents, close_app (menutup aplikasi aktif via Recents swipe-dismiss, BUKAN sekadar tombol home), clear_recents (menutup semua aplikasi di Recents / Hapus semua), notifications, quick_settings, split_screen, power_dialog, lock_screen, atau take_screenshot.",
+            description = "Menjalankan aksi sistem Android asli: back (WAJIB TEPAT 1X per perintah pengguna kecuali pengguna eksplisit menyebut angka seperti 'dua kali'/'2x' — DILARANG spam back!), home, recents, close_app (menutup aplikasi aktif via Recents swipe-dismiss, BUKAN sekadar tombol home), clear_recents (menutup semua aplikasi di Recents / Hapus semua), notifications, quick_settings, split_screen, power_dialog, lock_screen, atau take_screenshot.",
             params = listOf(
                 LiveToolParamSpec("action", "STRING", "Nama aksi sistem (termasuk close_app dan clear_recents).", required = true),
             ),

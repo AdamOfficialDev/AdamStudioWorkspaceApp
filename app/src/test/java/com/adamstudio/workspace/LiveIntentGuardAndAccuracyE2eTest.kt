@@ -149,7 +149,7 @@ class LiveIntentGuardAndAccuracyE2eTest {
                 .put("py", n?.py ?: 0)
         }
 
-        override suspend fun tapElementByText(query: String): JSONObject {
+        override suspend fun tapElementByText(query: String, scope: String, userIntent: String): JSONObject {
             tappedElementQueries.add(query)
             return JSONObject()
                 .put("ok", true)

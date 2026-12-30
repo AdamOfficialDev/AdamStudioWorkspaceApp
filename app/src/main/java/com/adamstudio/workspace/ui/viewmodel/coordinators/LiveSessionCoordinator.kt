@@ -252,6 +252,7 @@ internal class LiveSessionCoordinator(
     @Volatile
     private var lastRetainedUserUtteranceAtMs: Long = 0L
     private val fastPathDeduplicator = LiveFastCommandRouter.FastPathDeduplicator()
+    private val backActionBudget = com.adamstudio.workspace.harness.live.LiveBackActionBudget()
     private val fastPathLock = Any()
     private var lastFastPathTranscriptId: String? = null
     private var lastFastPathActionKey: String = ""
@@ -1329,6 +1330,7 @@ internal class LiveSessionCoordinator(
         }
         // Preempt any stale UI mission when the user sends a fresh text instruction.
         cancelActiveUiMissions("Digantikan oleh instruksi teks baru pengguna.")
+        backActionBudget.onUserUtterance(clean, transcriptId = null, isFinal = true)
         lastCompletedUserUtterance = clean
         recordRetainedUserUtterance(clean)
         actionExecutor.activeUserUtterance = resolveEffectiveUtteranceForGuard(
@@ -1398,6 +1400,7 @@ internal class LiveSessionCoordinator(
             lastSingleStepCompletedLabel = ""
         }
         fastPathDeduplicator.clear()
+        backActionBudget.reset()
         suppressModelAudioForTurn = false
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
@@ -1626,6 +1629,11 @@ internal class LiveSessionCoordinator(
                             text
                         }
                         if (currentUtterance.isNotBlank()) {
+                            backActionBudget.onUserUtterance(
+                                utterance = currentUtterance,
+                                transcriptId = resolvedTranscriptId,
+                                isFinal = finished,
+                            )
                             if (!finished &&
                                 _uiState.value.interactionMode == LiveInteractionMode.KENDALI &&
                                 LiveInteractionModePolicy.isPureDeviceCommand(currentUtterance)
@@ -2117,6 +2125,17 @@ internal class LiveSessionCoordinator(
             lastFastPathAtMs = nowMs
         }
 
+        // Enforce hard per-command back budget BEFORE launching fast-path `global_action("back")`.
+        val isFastPathBack = match.toolName == LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION &&
+            match.targetKey.equals("back", ignoreCase = true)
+        val fastPathBackCommandId = if (isFastPathBack) {
+            val budget = backActionBudget.tryConsume(nowMs)
+            if (!budget.allowed) return
+            budget.commandId
+        } else {
+            null
+        }
+
         // Pre-record before launching so any concurrent/delayed cloud ToolCall is deduplicated cleanly.
         fastPathDeduplicator.recordExecution(match.toolName, match.targetKey, nowMs, utterance = utterance)
         if (!LiveInteractionModePolicy.shouldSpeakForUserUtterance(state.interactionMode, utterance)) {
@@ -2135,11 +2154,13 @@ internal class LiveSessionCoordinator(
                 toolExecutionMutex.withLock {
                     if (!_uiState.value.deviceControlEnabled) {
                         fastPathDeduplicator.clearTool(match.toolName)
+                        if (isFastPathBack) backActionBudget.releaseOnFailure(fastPathBackCommandId)
                         return@withLock
                     }
                     val activePkg = svc?.getCurrentForegroundPackage().orEmpty().ifBlank { _uiState.value.foregroundPackage }
                     if (activePkg.isNotBlank() && LivePrivacyGuard.isSensitivePackage(activePkg)) {
                         fastPathDeduplicator.clearTool(match.toolName)
+                        if (isFastPathBack) backActionBudget.releaseOnFailure(fastPathBackCommandId)
                         return@withLock
                     }
                     val directNode = match.directStandbyNode
@@ -2162,13 +2183,15 @@ internal class LiveSessionCoordinator(
                     val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
                     if (!ok) {
                         fastPathDeduplicator.clearTool(match.toolName)
+                        if (isFastPathBack) backActionBudget.releaseOnFailure(fastPathBackCommandId)
                         return@withLock
                     }
                     val normUtterance = LiveFastCommandRouter.normalizeUtterance(utterance)
                     if (
                         normUtterance.isNotEmpty() &&
                         !LiveFastCommandRouter.isCompoundUtterance(normUtterance) &&
-                        (match.toolName == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS ||
+                        (isFastPathBack ||
+                            match.toolName == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS ||
                             (match.toolName == LiveDeviceActionExecutor.TOOL_TAP_ELEMENT &&
                                 !LiveFastCommandRouter.isIntermediateMenuOpenerLabel(summaryLabel)))
                     ) {
@@ -2518,9 +2541,58 @@ internal class LiveSessionCoordinator(
                             retainedAtMs = lastRetainedUserUtteranceAtMs,
                             allowRetainedFallback = isMutatingTapTool,
                         )
+                        val isBackGlobalAction = canonicalTool == LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION &&
+                            parsedArgs.optString("action").trim().equals("back", ignoreCase = true)
+                        val isDismissKeyboardKey = canonicalTool == "press_key" &&
+                            parsedArgs.optString("key").trim().lowercase() in setOf("dismiss_keyboard", "hide_keyboard")
+                        if (isDismissKeyboardKey && backActionBudget.wasBackExecutedRecently()) {
+                            activeTransport.sendToolResponse(
+                                call.id,
+                                call.name,
+                                JSONObject()
+                                    .put("ok", true)
+                                    .put("verified", true)
+                                    .put("skippedExtraBack", true)
+                                    .put("taskState", "COMPLETED")
+                                    .put("speechPolicy", "SILENT_MODE_NO_AUDIO")
+                                    .put("skipReply", true)
+                                    .put("note", "Perintah kembali baru saja dijalankan; dismiss_keyboard dilewati agar tidak menekan back ganda."),
+                            )
+                            return@withLock
+                        }
+                        var cloudBackCommandId: Long? = null
+                        if (isBackGlobalAction) {
+                            val budget = backActionBudget.tryConsume()
+                            if (!budget.allowed) {
+                                activeTransport.sendToolResponse(
+                                    call.id,
+                                    call.name,
+                                    JSONObject()
+                                        .put("ok", true)
+                                        .put("verified", true)
+                                        .put("backBudgetExhausted", true)
+                                        .put("backUsed", budget.used)
+                                        .put("backMax", budget.maxAllowed)
+                                        .put("stoppedAfterSingleStep", true)
+                                        .put("taskState", "COMPLETED")
+                                        .put("speechPolicy", "SILENT_MODE_NO_AUDIO")
+                                        .put("skipReply", true)
+                                        .put(
+                                            "note",
+                                            "WAJIB BERHENTI: Batas back (${budget.used}/${budget.maxAllowed}) untuk perintah pengguna ini sudah tercapai. DILARANG memanggil global_action(action='back') lagi.",
+                                        ),
+                                )
+                                return@withLock
+                            }
+                            cloudBackCommandId = budget.commandId
+                        }
+
                         actionExecutor.activeUserUtterance = effectiveUtterance
                         val result = actionExecutor.execute(call.name, call.argsJson)
                         val ok = result.responseJson.optBoolean("ok", false)
+                        if (isBackGlobalAction && !ok) {
+                            backActionBudget.releaseOnFailure(cloudBackCommandId)
+                        }
                         val actionBlocked = result.responseJson.optBoolean("wrongTargetBlocked", false) ||
                             result.responseJson.optBoolean("blocked", false)
                         val hasActionEffect = if (result.responseJson.has("actionEffectDetected")) {
@@ -2537,10 +2609,13 @@ internal class LiveSessionCoordinator(
                         } else if (isNonCompoundUtterance &&
                             hasActionEffect &&
                             !LiveActionIntentGuard.isComplaintOrMetaFeedbackUtterance(normUtteranceEarly) &&
-                            (isMutatingTapTool || canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS)
+                            (isMutatingTapTool ||
+                                canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS ||
+                                (isBackGlobalAction && backActionBudget.snapshot().maxAllowed <= 1))
                         ) {
                             val resolvedLabel = result.responseJson.optString("matched").ifBlank { result.summaryLabel }
                             if (canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS ||
+                                isBackGlobalAction ||
                                 !LiveFastCommandRouter.isIntermediateMenuOpenerLabel(resolvedLabel)
                             ) {
                                 batchCompletedTargetTap.set(true)
