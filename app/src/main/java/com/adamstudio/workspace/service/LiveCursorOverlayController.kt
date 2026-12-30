@@ -40,8 +40,8 @@ import kotlin.math.roundToLong
  */
 object LiveCursorMotionMath {
 
-    const val MIN_GLIDE_DURATION_MS = 55L
-    const val MAX_GLIDE_DURATION_MS = 145L
+    const val MIN_GLIDE_DURATION_MS = 30L
+    const val MAX_GLIDE_DURATION_MS = 70L
     private const val MIN_MOVE_THRESHOLD_PX = 2.0f
 
     fun distance(x0: Float, y0: Float, x1: Float, y1: Float): Float {
@@ -58,7 +58,7 @@ object LiveCursorMotionMath {
     ): Long {
         val dist = distance(x0, y0, x1, y1)
         if (dist < MIN_MOVE_THRESHOLD_PX) return 0L
-        return (45f + dist * 0.08f).roundToLong().coerceIn(minMs, maxMs.coerceAtLeast(minMs))
+        return (26f + dist * 0.022f).roundToLong().coerceIn(minMs, maxMs.coerceAtLeast(minMs))
     }
 
     fun cubicInOutEase(fraction: Float): Float {
@@ -473,7 +473,7 @@ open class LiveCursorOverlayController(
             return
         }
 
-        withTimeoutOrNull(durationMs + 75L) {
+        withTimeoutOrNull(durationMs + 40L) {
             suspendCancellableCoroutine { cont ->
                 mainHandler.post {
                     val anim = startMoveAnimatorOnMain(
@@ -565,7 +565,9 @@ open class LiveCursorOverlayController(
     ) {
         if (!cursorEnabled) return
         val (clampedX, clampedY) = clampToScreen(px, py)
-        writeCurPos(clampedX, clampedY)
+        if (!isAttached || moveAnimator?.isRunning != true) {
+            writeCurPos(clampedX, clampedY)
+        }
         recordMotionEvent(
             CursorMotionEvent(
                 kind = if (doubleTap) "DOUBLE_TAP_RIPPLE" else "TAP_RIPPLE",

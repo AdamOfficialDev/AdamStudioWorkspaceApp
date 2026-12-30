@@ -173,11 +173,15 @@ internal class LiveHarnessOrchestrator(
                             val peek = runCatching {
                                 svc.peekTapTarget(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
                             }.getOrNull()
-                            if (peek != null && peek.resolved && !peek.orientationMismatch && peek.hitLabel.isNotBlank()) {
-                                val intentDecision = LiveActionIntentGuard.evaluateTapIntent(
-                                    targetLabel = peek.hitLabel,
-                                    userIntent = effectiveIntent,
-                                )
+                            if (peek != null && peek.resolved && !peek.orientationMismatch) {
+                                val intentDecision = if (peek.hitLabel.isNotBlank()) {
+                                    LiveActionIntentGuard.evaluateTapIntent(
+                                        targetLabel = peek.hitLabel,
+                                        userIntent = effectiveIntent,
+                                    )
+                                } else {
+                                    LiveActionIntentGuard.GuardDecision.ALLOW
+                                }
                                 if (intentDecision.blocked) {
                                     buildBlockedIntentResult(intentDecision)
                                 } else {
@@ -187,6 +191,8 @@ internal class LiveHarnessOrchestrator(
                                         userIntent = effectiveIntent,
                                         screenNodes = nodes,
                                         isCoordinateTap = true,
+                                        tapPy = peek.py,
+                                        screenH = peek.screenH,
                                     )
                                     if (accuracyDecision.blocked) buildBlockedIntentResult(accuracyDecision) else null
                                 }

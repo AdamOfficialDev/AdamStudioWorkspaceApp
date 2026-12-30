@@ -1547,7 +1547,7 @@ internal class LiveSessionCoordinator(
 
                 override fun onTextPart(text: String) {
                     if (myGen != transportGeneration.get()) return
-                    if (!usedOutputTranscriptionInTurn) {
+                    if (!usedOutputTranscriptionInTurn && !suppressModelAudioForTurn) {
                         appendAssistantDelta(text, finished = false)
                     }
                 }
@@ -1564,6 +1564,16 @@ internal class LiveSessionCoordinator(
                             text
                         }
                         if (currentUtterance.isNotBlank()) {
+                            if (!finished &&
+                                _uiState.value.interactionMode == LiveInteractionMode.KENDALI &&
+                                LiveInteractionModePolicy.isPureDeviceCommand(currentUtterance)
+                            ) {
+                                suppressModelAudioForTurn = true
+                                activeTransport.setOutputAudioMuted(true)
+                                if (!transport.ownsAudioPipeline) {
+                                    audioEngine.interruptPlayback()
+                                }
+                            }
                             maybeDispatchFastPathCommand(
                                 utterance = currentUtterance,
                                 transcriptId = resolvedTranscriptId,
@@ -1593,7 +1603,7 @@ internal class LiveSessionCoordinator(
                 override fun onOutputTranscription(text: String, finished: Boolean) {
                     if (myGen != transportGeneration.get()) return
                     usedOutputTranscriptionInTurn = true
-                    if (text.isNotEmpty() || finished) {
+                    if (!suppressModelAudioForTurn && (text.isNotEmpty() || finished)) {
                         appendAssistantDelta(text, finished)
                     }
                 }
@@ -2043,6 +2053,13 @@ internal class LiveSessionCoordinator(
 
         // Pre-record before launching so any concurrent/delayed cloud ToolCall is deduplicated cleanly.
         fastPathDeduplicator.recordExecution(match.toolName, match.targetKey, nowMs)
+        if (!LiveInteractionModePolicy.shouldSpeakForUserUtterance(state.interactionMode, utterance)) {
+            suppressModelAudioForTurn = true
+            activeTransport.setOutputAudioMuted(true)
+            if (!activeTransport.ownsAudioPipeline) {
+                audioEngine.interruptPlayback()
+            }
+        }
         cancelActiveUiMissions("Digantikan oleh perintah cepat pengguna.")
 
         host.scope.launch(Dispatchers.IO) {
@@ -2383,6 +2400,7 @@ internal class LiveSessionCoordinator(
                         }
                         if (!allowSpeechAfterTool && !result.responseJson.has("speechPolicy")) {
                             result.responseJson.put("speechPolicy", "SILENT_MODE_NO_AUDIO")
+                            result.responseJson.put("skipReply", true)
                         }
                         activeTransport.sendToolResponse(call.id, call.name, result.responseJson)
                     }

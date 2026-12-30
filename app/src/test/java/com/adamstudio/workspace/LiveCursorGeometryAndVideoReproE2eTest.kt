@@ -513,8 +513,8 @@ class LiveCursorGeometryAndVideoReproE2eTest {
         LiveDeviceControlBridge.fallbackAppContext = ApplicationProvider.getApplicationContext<Application>()
         val minDur = LiveCursorMotionMath.computeGlideDurationMs(100f, 100f, 110f, 110f)
         val maxDur = LiveCursorMotionMath.computeGlideDurationMs(0f, 0f, 1080f, 2400f)
-        assertEquals(55L, minDur)
-        assertEquals(145L, maxDur)
+        assertEquals(30L, minDur)
+        assertEquals(70L, maxDur)
 
         val controller = com.adamstudio.workspace.service.LiveCursorOverlayController(
             ApplicationProvider.getApplicationContext<Application>(),

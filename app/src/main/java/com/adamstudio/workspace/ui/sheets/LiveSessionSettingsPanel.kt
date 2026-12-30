@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -45,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,8 +76,29 @@ import com.adamstudio.workspace.ui.components.LiveUiSubAgentConfigBlock
 import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Brush
+import com.adamstudio.workspace.ui.components.JarvisHudBadge
+import com.adamstudio.workspace.ui.components.StudioGradientHairline
+import com.adamstudio.workspace.ui.components.jarvisCornerBrackets
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+
+private enum class LiveSettingsCategory(
+    val id: String,
+    val label: String,
+) {
+    ALL("all", "Semua"),
+    CORE("core", "Inti"),
+    PERSONA("persona", "Persona & Suara"),
+    STREAM("stream", "Layar"),
+    CONTROL("control", "Kontrol & Kursor"),
+    PRIVACY("privacy", "Privasi & Izin"),
+}
 
 /**
  * Immutable settings-only snapshot isolated from high-frequency audio/frame/timer telemetry
@@ -190,84 +213,197 @@ internal fun LiveSessionSettingsPanel(
         maxEdgePx = snapshot.streamMaxEdgePx,
     )
 
+    var selectedCategory by remember { mutableStateOf(LiveSettingsCategory.ALL) }
+    val showCategory = { cat: LiveSettingsCategory ->
+        selectedCategory == LiveSettingsCategory.ALL || selectedCategory == cat
+    }
+    val caps = snapshot.capabilitiesStatus
+    val grantedSensesCount = listOf(
+        caps.notificationListenerGranted,
+        caps.cameraGranted,
+        caps.contactsGranted,
+        caps.calendarGranted,
+        caps.locationGranted,
+        caps.dndPolicyGranted,
+        caps.writeSettingsGranted,
+    ).count { it }
+    val transportShort = if (snapshot.activeTransportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WS"
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.background),
     ) {
-        // Sticky compact header
-        Row(
+        // Sticky J.A.R.V.I.S. Settings Header
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.card.copy(alpha = 0.92f))
-                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .background(colors.card.copy(alpha = if (colors.isDark) 0.94f else 0.98f)),
         ) {
-            Icon(
-                imageVector = Icons.Filled.Tune,
-                contentDescription = null,
-                tint = statusAccent,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = "Pengaturan Live",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f),
-            )
-            if (snapshot.isLocked) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = colors.amber.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.45f)),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(statusAccent.copy(alpha = if (colors.isDark) 0.18f else 0.12f))
+                        .border(1.dp, statusAccent.copy(alpha = 0.48f), RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
                 ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = null,
+                        tint = statusAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = colors.amber,
-                            modifier = Modifier.size(12.dp),
-                        )
                         Text(
-                            text = "Terkunci",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.amber,
+                            text = "Pengaturan Live",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.foreground,
                         )
+                        JarvisHudBadge(text = "SYS CFG", accent = statusAccent)
+                    }
+                    Text(
+                        text = "${snapshot.activeModelId} · $transportShort · $grantedSensesCount/7 izin",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (snapshot.isLocked) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = colors.amber.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.50f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = colors.amber,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "Terkunci",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.amber,
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("live_settings_close_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Tutup pengaturan Live",
+                        tint = colors.mutedForeground,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // Live Subsystem Summary Strip (real snapshot state only)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                JarvisHudBadge(
+                    text = "$transportShort · ${snapshot.interactionMode.badge}",
+                    accent = if (snapshot.interactionMode == LiveInteractionMode.KENDALI) colors.emerald else colors.primary,
+                    filled = true,
+                )
+                JarvisHudBadge(
+                    text = snapshot.personaStyle.badge,
+                    accent = colors.violet,
+                )
+                JarvisHudBadge(
+                    text = "${snapshot.streamFps} FPS · ${snapshot.streamMaxEdgePx}px · $profileLabel",
+                    accent = colors.primary,
+                )
+            }
+
+            // Quick Category Filter Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("live_settings_filter_bar"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LiveSettingsCategory.entries.forEach { category ->
+                    val selected = selectedCategory == category
+                    StudioInteractiveSurface(
+                        onClick = { selectedCategory = category },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (selected) statusAccent.copy(alpha = if (colors.isDark) 0.20f else 0.14f) else colors.secondary.copy(alpha = 0.50f),
+                        borderColor = if (selected) statusAccent.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("live_settings_filter_${category.id}"),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = category.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) statusAccent else colors.mutedForeground,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier.testTag("live_settings_close_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = "Tutup pengaturan Live",
-                    tint = colors.mutedForeground,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
         }
-        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+        StudioGradientHairline(accent = statusAccent, alpha = 0.45f)
 
+        val settingsListState = rememberLazyListState()
+        LaunchedEffect(selectedCategory) {
+            settingsListState.scrollToItem(0)
+        }
         LazyColumn(
+            state = settingsListState,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .testTag("live_settings_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Card 1: Model & Transport
+            if (showCategory(LiveSettingsCategory.CORE)) {
             item(key = "section_model_transport") {
                 SettingsGroupCard(
                     title = "MODEL & TRANSPORT",
@@ -586,8 +722,10 @@ internal fun LiveSessionSettingsPanel(
                     )
                 }
             }
+            }
 
             // Card 1A: Sub-Agen UI (Navigator) — Always editable & non-hardcoded
+            if (showCategory(LiveSettingsCategory.CORE)) {
             item(key = "section_ui_subagent") {
                 val effectiveSubAgent = ModelCatalog.normalizeModelIdInput(snapshot.uiSubAgentModel)
                     .ifBlank { snapshot.uiSubAgentDefaultModel.ifBlank { ModelCatalog.DEFAULT_FAST_MODEL_ID } }
@@ -608,8 +746,10 @@ internal fun LiveSessionSettingsPanel(
                     )
                 }
             }
+            }
 
             // Card 1A-0: Mode Sesi Live (Mode Obrolan vs Mode Kendali) — Always editable live!
+            if (showCategory(LiveSettingsCategory.CORE)) {
             item(key = "section_interaction_mode") {
                 SettingsGroupCard(
                     title = "MODE SESI LIVE",
@@ -682,8 +822,10 @@ internal fun LiveSessionSettingsPanel(
                     }
                 }
             }
+            }
 
             // Card 1B: Roleplay Persona & Adaptive Free-Will Harness (Adam)
+            if (showCategory(LiveSettingsCategory.PERSONA)) {
             item(key = "section_persona_harness") {
                 SettingsGroupCard(
                     title = "PERSONA & ROLEPLAY HARNESS",
@@ -761,8 +903,10 @@ internal fun LiveSessionSettingsPanel(
                     )
                 }
             }
+            }
 
             // Card 2: Voice & WebRTC Audio Stability
+            if (showCategory(LiveSettingsCategory.PERSONA)) {
             item(key = "section_voice_webrtc") {
                 SettingsGroupCard(
                     title = "SUARA & STABILITAS WEBRTC",
@@ -895,8 +1039,10 @@ internal fun LiveSessionSettingsPanel(
                     )
                 }
             }
+            }
 
             // Card 3: Overlay & Device Control
+            if (showCategory(LiveSettingsCategory.CONTROL)) {
             item(key = "section_overlay_control") {
                 SettingsGroupCard(
                     title = "OVERLAY & KONTROL PERANGKAT",
@@ -1292,8 +1438,10 @@ internal fun LiveSessionSettingsPanel(
                     }
                 }
             }
+            }
 
             // Card 3B: J.A.R.V.I.S. Sub-Agents & Personal Intelligence
+            if (showCategory(LiveSettingsCategory.PRIVACY)) {
             item(key = "section_jarvis_intelligence") {
                 val totalSaved = snapshot.savedMemoriesCount + snapshot.savedRoutinesCount
                 SettingsGroupCard(
@@ -1399,8 +1547,10 @@ internal fun LiveSessionSettingsPanel(
                     )
                 }
             }
+            }
 
             // Card 3C: Android Personal Senses & System Permission Readiness
+            if (showCategory(LiveSettingsCategory.PRIVACY)) {
             item(key = "section_jarvis_permissions") {
                 val caps = snapshot.capabilitiesStatus
                 val readyCount = listOf(
@@ -1476,8 +1626,10 @@ internal fun LiveSessionSettingsPanel(
                     )
                 }
             }
+            }
 
             // Card 4: Screen Stream Quality
+            if (showCategory(LiveSettingsCategory.STREAM)) {
             item(key = "section_stream_quality") {
                 SettingsGroupCard(
                     title = "KUALITAS STREAM LAYAR",
@@ -1540,8 +1692,10 @@ internal fun LiveSessionSettingsPanel(
                     )
                 }
             }
+            }
 
             // Card 5: Custom System Instruction
+            if (showCategory(LiveSettingsCategory.PERSONA)) {
             item(key = "section_system_instruction") {
                 SettingsGroupCard(
                     title = "INSTRUKSI SISTEM KUSTOM (opsional)",
@@ -1612,6 +1766,7 @@ internal fun LiveSessionSettingsPanel(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1627,10 +1782,17 @@ private fun SettingsGroupCard(
 ) {
     val colors = LocalStudioColors.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
-        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.card.copy(alpha = if (colors.isDark) 0.90f else 0.99f),
+        border = BorderStroke(1.dp, accent.copy(alpha = if (colors.isDark) 0.30f else 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .jarvisCornerBrackets(
+                color = accent.copy(alpha = 0.65f),
+                length = 8.dp,
+                strokeWidth = 1.3.dp,
+                inset = 1.dp,
+            ),
     ) {
         Column(
             modifier = Modifier
@@ -1641,29 +1803,38 @@ private fun SettingsGroupCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(15.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(accent.copy(alpha = if (colors.isDark) 0.17f else 0.11f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                    color = colors.mutedForeground,
+                    letterSpacing = 0.85.sp,
+                    color = colors.foreground.copy(alpha = 0.90f),
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!badge.isNullOrBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(50),
-                        color = accent.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(6.dp),
+                        color = accent.copy(alpha = 0.15f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
                     ) {
                         Text(
                             text = badge,
@@ -1672,11 +1843,25 @@ private fun SettingsGroupCard(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = accent,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.45f),
+                                colors.border.copy(alpha = 0.35f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    ),
+            )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
@@ -1760,10 +1945,22 @@ private fun OptionChip48(
     StudioInteractiveSurface(
         onClick = { if (enabled) onClick() },
         enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.42f),
-        borderColor = if (selected) colors.primary.copy(alpha = 0.6f) else colors.border.copy(alpha = 0.55f),
-        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(9.dp),
+        color = if (selected) colors.primary.copy(alpha = if (colors.isDark) 0.19f else 0.13f) else colors.secondary.copy(alpha = 0.45f),
+        borderColor = if (selected) colors.primary.copy(alpha = 0.68f) else colors.border.copy(alpha = 0.55f),
+        modifier = modifier
+            .height(48.dp)
+            .then(
+                if (selected) {
+                    Modifier.jarvisCornerBrackets(
+                        color = colors.primary.copy(alpha = 0.85f),
+                        length = 5.dp,
+                        strokeWidth = 1.1.dp,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
             Text(
@@ -1772,7 +1969,7 @@ private fun OptionChip48(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 11.sp,
                 maxLines = 1,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                 color = if (selected) colors.primary else colors.foreground,
             )
         }
@@ -1825,66 +2022,69 @@ private fun JarvisPermissionRow(
     onRequest: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    Row(
+    val statusColor = if (granted) colors.emerald else colors.amber
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = statusColor.copy(alpha = if (colors.isDark) 0.07f else 0.05f),
+        border = BorderStroke(0.9.dp, statusColor.copy(alpha = if (granted) 0.30f else 0.36f)),
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.foreground,
-                )
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (granted) colors.emerald.copy(alpha = 0.14f) else colors.amber.copy(alpha = 0.14f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (granted) colors.emerald.copy(alpha = 0.45f) else colors.amber.copy(alpha = 0.45f),
-                    ),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(statusColor),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.foreground,
+                    )
+                    JarvisHudBadge(
                         text = if (granted) "Aktif" else "Perlu Izin",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (granted) colors.emerald else colors.amber,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        accent = statusColor,
+                        filled = granted,
                     )
                 }
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedForeground,
+                )
             }
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.mutedForeground,
-            )
-        }
-        if (!granted) {
-            StudioInteractiveSurface(
-                onClick = onRequest,
-                shape = RoundedCornerShape(10.dp),
-                color = colors.primary.copy(alpha = 0.14f),
-                borderColor = colors.primary.copy(alpha = 0.48f),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag(buttonTag),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp),
+            if (!granted) {
+                StudioInteractiveSurface(
+                    onClick = onRequest,
+                    shape = RoundedCornerShape(9.dp),
+                    color = colors.primary.copy(alpha = 0.16f),
+                    borderColor = colors.primary.copy(alpha = 0.52f),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag(buttonTag),
                 ) {
-                    Text(
-                        text = buttonText,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.primary,
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    ) {
+                        Text(
+                            text = buttonText,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                        )
+                    }
                 }
             }
         }

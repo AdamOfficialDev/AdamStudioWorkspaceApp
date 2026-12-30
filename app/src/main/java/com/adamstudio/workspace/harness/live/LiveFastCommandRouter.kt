@@ -150,6 +150,12 @@ object LiveFastCommandRouter {
         "press ",
     )
 
+    private val VISUAL_MEDIA_TARGET_TERMS = setOf(
+        "gambar", "foto", "image", "photo", "picture", "pic", "chart", "grafik",
+        "screenshot", "tangkapan layar", "stiker", "sticker", "gif", "lampiran",
+        "attachment", "thumbnail", "media", "video",
+    )
+
     private val OPEN_APP_PREFIXES = listOf(
         "buka aplikasi ",
         "bukakan aplikasi ",
@@ -539,14 +545,23 @@ object LiveFastCommandRouter {
         val prefix = EXPLICIT_TAP_PREFIXES.firstOrNull { n.startsWith(it) } ?: return null
         val targetQuery = n.removePrefix(prefix).trim()
         if (targetQuery.length < 2) return null
-        val matched = if (isInterim) {
+        val asksForVisualMedia = VISUAL_MEDIA_TARGET_TERMS.any { term ->
+            LiveElementMatcher.containsWholePhrase(targetQuery, term)
+        }
+        val matched = if (isInterim || asksForVisualMedia) {
+            // For interim transcripts OR visual/media references ("klik gambar dari Pak Sadewa"),
+            // allow ONLY exact button/label matches so fuzzy scoring never hijacks a chat bubble
+            // or top-bar header like "Discuss".
             findExactActionableNode(nodes, targetQuery)
         } else {
-            LiveWatchRuleEngine.findMatchingNode(
+            val candidate = LiveWatchRuleEngine.findMatchingNode(
                 rawQuery = targetQuery,
                 nodes = nodes,
                 requireActionable = true,
             )
+            // Extra safety: never let a fuzzy match jump onto a top-bar header unless the query
+            // shares a meaningful word with the header's own label.
+            if (candidate != null && isTopHeaderMismatch(candidate, targetQuery)) null else candidate
         } ?: return null
         val label = matched.bestLabel.ifBlank { targetQuery }
         return FastPathMatch(
@@ -556,6 +571,18 @@ object LiveFastCommandRouter {
             targetKey = normalizeTargetKey(label),
             directStandbyNode = matched,
         )
+    }
+
+    private fun isTopHeaderMismatch(node: IndexedScreenNode, query: String): Boolean {
+        val screenH = node.observedScreenH
+        val inTopBar = node.zone == LiveGeometryGuard.ZONE_TOP_BAR ||
+            (screenH > 0 && node.rect.bottom <= (screenH * 0.16f).toInt())
+        if (!inTopBar) return false
+        val normLabel = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
+        val normQuery = LiveElementMatcher.normalizeDynamicText(query)
+        val queryTokens = normQuery.split(' ').filter { it.length >= 3 }
+        if (queryTokens.isEmpty()) return false
+        return queryTokens.none { LiveElementMatcher.containsWholePhrase(normLabel, it) }
     }
 
     private fun matchOpenApp(

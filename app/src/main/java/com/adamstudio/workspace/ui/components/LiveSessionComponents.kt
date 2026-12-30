@@ -19,9 +19,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,10 +41,12 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.SignalWifiStatusbarConnectedNoInternet4
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -56,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -76,8 +79,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Animated orbital audio-resonance presence indicator for the Gemini Live Command Deck.
- * Shifts smoothly between idle, connecting, speaking, muted, screen-sharing, and violet device-action states.
+ * Mark VII Arc-Reactor inspired presence orb for the J.A.R.V.I.S. Live Command Deck.
+ * Features outer azimuth reticle ticks, counter-rotating segmented telemetry rings,
+ * 32-bar harmonic waveform ring, and a glowing reactive inner core.
  */
 @Composable
 internal fun LivePresenceOrb(
@@ -90,16 +94,17 @@ internal fun LivePresenceOrb(
     isMuted: Boolean,
     isScreenSharing: Boolean,
 ) {
+    val colors = LocalStudioColors.current
     val inf = rememberInfiniteTransition(label = "live_orb")
     val pulse by inf.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.16f,
+        initialValue = 0.90f,
+        targetValue = 1.14f,
         animationSpec = infiniteRepeatable(
             tween(
                 durationMillis = when {
-                    isExecutingAction -> 520
-                    isSpeaking -> 480
-                    else -> 1350
+                    isExecutingAction -> 460
+                    isSpeaking -> 440
+                    else -> 1500
                 },
                 easing = FastOutSlowInEasing,
             ),
@@ -111,7 +116,14 @@ internal fun LivePresenceOrb(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            tween(if (isExecutingAction) 1600 else 3200, easing = LinearEasing),
+            tween(
+                durationMillis = when {
+                    isExecutingAction -> 2200
+                    isActive || isConnecting -> 5200
+                    else -> 18000
+                },
+                easing = LinearEasing,
+            ),
             RepeatMode.Restart,
         ),
         label = "live_orb_spin_outer",
@@ -120,7 +132,14 @@ internal fun LivePresenceOrb(
         initialValue = 360f,
         targetValue = 0f,
         animationSpec = infiniteRepeatable(
-            tween(if (isExecutingAction) 1200 else 4400, easing = LinearEasing),
+            tween(
+                durationMillis = when {
+                    isExecutingAction -> 1400
+                    isActive || isConnecting -> 3800
+                    else -> 12000
+                },
+                easing = LinearEasing,
+            ),
             RepeatMode.Restart,
         ),
         label = "live_orb_spin_inner",
@@ -129,105 +148,163 @@ internal fun LivePresenceOrb(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            tween(if (isSpeaking) 900 else 2200, easing = LinearEasing),
+            tween(if (isSpeaking) 850 else 2100, easing = LinearEasing),
             RepeatMode.Restart,
         ),
         label = "live_orb_wave",
     )
 
     Box(
-        modifier = Modifier.size(124.dp),
+        modifier = Modifier.size(152.dp),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val coreR = size.minDimension * 0.28f
+            val maxR = size.minDimension * 0.49f
+            val coreR = size.minDimension * 0.24f
+            val energized = isActive || isConnecting || isExecutingAction
 
-            // Ambient radial halo
+            // Layered Arc-Reactor ambient radial aura
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        accent.copy(alpha = if (isActive || isExecutingAction) 0.28f else 0.14f),
-                        secondaryAccent.copy(alpha = if (isActive || isExecutingAction) 0.10f else 0.03f),
+                        accent.copy(alpha = if (energized) 0.30f else if (colors.isDark) 0.16f else 0.10f),
+                        secondaryAccent.copy(alpha = if (energized) 0.10f else 0.03f),
                         Color.Transparent,
                     ),
                     center = center,
-                    radius = size.minDimension * 0.50f * (if (isActive || isConnecting) pulse else 1f),
+                    radius = maxR * (if (energized) pulse else 1f),
                 ),
-                radius = size.minDimension * 0.50f,
+                radius = maxR,
                 center = center,
             )
 
-            // Outer harmonic bars when live / speaking / executing
-            if (isActive || isConnecting || isExecutingAction) {
-                val barCount = 24
-                val innerBarR = coreR * 1.24f
-                for (i in 0 until barCount) {
-                    val angle = (i * (2f * PI / barCount)).toFloat()
-                    val energy = when {
-                        isSpeaking -> (0.45f + 0.55f * sin(wavePhase * 2f + i * 0.9f) * sin(wavePhase * 2f + i * 0.9f))
-                        isExecutingAction -> (0.35f + 0.65f * ((sin(wavePhase * 3f + i * 0.6f) + 1f) / 2f))
-                        else -> (0.18f + 0.24f * ((sin(wavePhase + i * 0.7f) + 1f) / 2f))
-                    }
-                    val len = (size.minDimension * 0.085f) * energy
-                    val start = Offset(
-                        center.x + cos(angle) * innerBarR,
-                        center.y + sin(angle) * innerBarR,
-                    )
-                    val end = Offset(
-                        center.x + cos(angle) * (innerBarR + len),
-                        center.y + sin(angle) * (innerBarR + len),
-                    )
-                    drawLine(
-                        color = (if (i % 2 == 0) accent else secondaryAccent).copy(alpha = 0.72f),
-                        start = start,
-                        end = end,
-                        strokeWidth = 2.2.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                }
-
-                // Dual counter-rotating orbital arcs
-                drawArc(
-                    color = accent.copy(alpha = 0.8f),
-                    startAngle = spinOuter,
-                    sweepAngle = 95f,
-                    useCenter = false,
-                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
-                )
-                drawArc(
-                    color = secondaryAccent.copy(alpha = 0.45f),
-                    startAngle = spinInner,
-                    sweepAngle = 60f,
-                    useCenter = false,
-                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
-                )
-            } else {
-                drawCircle(
-                    color = accent.copy(alpha = 0.2f),
-                    radius = coreR * 1.25f,
-                    style = Stroke(width = 1.2.dp.toPx()),
+            // Outer azimuth precision dial ring + 4 cardinal crosshair notches
+            val dialR = maxR * 0.94f
+            drawCircle(
+                color = accent.copy(alpha = if (energized) 0.30f else 0.20f),
+                radius = dialR,
+                center = center,
+                style = Stroke(width = 1.dp.toPx()),
+            )
+            for (i in 0 until 4) {
+                val angle = (i * PI / 2.0).toFloat()
+                val rIn = dialR - 6.dp.toPx()
+                val rOut = dialR + 3.dp.toPx()
+                drawLine(
+                    color = accent.copy(alpha = if (energized) 0.85f else 0.45f),
+                    start = Offset(center.x + cos(angle) * rIn, center.y + sin(angle) * rIn),
+                    end = Offset(center.x + cos(angle) * rOut, center.y + sin(angle) * rOut),
+                    strokeWidth = 1.8.dp.toPx(),
+                    cap = StrokeCap.Square,
                 )
             }
+
+            // Outer counter-rotating segmented reactor arcs
+            val outerArcR = maxR * 0.85f
+            val outerTopLeft = Offset(center.x - outerArcR, center.y - outerArcR)
+            val outerSize = Size(outerArcR * 2f, outerArcR * 2f)
+            val outerSweepList = listOf(58f, 34f, 58f, 34f)
+            outerSweepList.forEachIndexed { idx, sweep ->
+                drawArc(
+                    color = (if (idx % 2 == 0) accent else secondaryAccent)
+                        .copy(alpha = if (energized) 0.85f else 0.34f),
+                    startAngle = spinOuter + idx * 90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = outerTopLeft,
+                    size = outerSize,
+                    style = Stroke(
+                        width = if (idx % 2 == 0) 2.4.dp.toPx() else 1.3.dp.toPx(),
+                        cap = StrokeCap.Butt,
+                    ),
+                )
+            }
+
+            // 32-bar harmonic waveform / precision tick ring
+            val barCount = 32
+            val innerBarR = coreR * 1.24f
+            for (i in 0 until barCount) {
+                val angle = (i * (2f * PI / barCount)).toFloat()
+                val energy = when {
+                    isSpeaking -> 0.35f + 0.65f * (sin(wavePhase * 2f + i * 0.8f) * sin(wavePhase * 2f + i * 0.8f))
+                    isExecutingAction -> 0.35f + 0.65f * ((sin(wavePhase * 3f + i * 0.55f) + 1f) / 2f)
+                    isActive -> 0.16f + 0.28f * ((sin(wavePhase + i * 0.65f) + 1f) / 2f)
+                    isConnecting -> 0.20f + 0.30f * ((sin(wavePhase * 2f + i * 0.45f) + 1f) / 2f)
+                    i % 4 == 0 -> 0.32f
+                    else -> 0.14f
+                }
+                val len = (size.minDimension * 0.088f) * energy
+                val start = Offset(center.x + cos(angle) * innerBarR, center.y + sin(angle) * innerBarR)
+                val end = Offset(center.x + cos(angle) * (innerBarR + len), center.y + sin(angle) * (innerBarR + len))
+                drawLine(
+                    color = (if (i % 2 == 0) accent else secondaryAccent).copy(
+                        alpha = if (energized) 0.78f else if (i % 4 == 0) 0.46f else 0.22f,
+                    ),
+                    start = start,
+                    end = end,
+                    strokeWidth = if (i % 4 == 0) 2.2.dp.toPx() else 1.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            // Inner counter-rotating precision bevel arcs
+            val innerArcR = coreR * 1.13f
+            val innerTopLeft = Offset(center.x - innerArcR, center.y - innerArcR)
+            val innerSize = Size(innerArcR * 2f, innerArcR * 2f)
+            for (seg in 0 until 3) {
+                drawArc(
+                    color = accent.copy(alpha = if (energized) 0.72f else 0.32f),
+                    startAngle = spinInner + seg * 120f,
+                    sweepAngle = 72f,
+                    useCenter = false,
+                    topLeft = innerTopLeft,
+                    size = innerSize,
+                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+
+            // Crisp core halo bevel
+            drawCircle(
+                color = accent.copy(alpha = if (energized) 0.55f else 0.28f),
+                radius = coreR * 1.02f,
+                center = center,
+                style = Stroke(width = 1.dp.toPx()),
+            )
         }
 
+        // Illuminated Arc Reactor core
         Surface(
             shape = CircleShape,
-            color = accent.copy(alpha = if (isActive || isExecutingAction) 0.24f else 0.14f),
-            border = BorderStroke(1.5.dp, accent.copy(alpha = 0.65f)),
+            color = accent.copy(alpha = if (isActive || isExecutingAction) 0.26f else if (colors.isDark) 0.16f else 0.12f),
+            border = BorderStroke(1.6.dp, accent.copy(alpha = if (isActive || isExecutingAction) 0.90f else 0.58f)),
+            shadowElevation = if (isActive || isExecutingAction) 8.dp else 0.dp,
             modifier = Modifier.size(66.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = if (isActive || isExecutingAction) 0.38f else 0.16f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = when {
                         isExecutingAction -> Icons.Filled.TouchApp
                         isMuted && isActive -> Icons.Filled.MicOff
                         isScreenSharing -> Icons.Filled.ScreenShare
-                        else -> Icons.Filled.GraphicEq
+                        isActive -> Icons.Filled.GraphicEq
+                        else -> Icons.Filled.Radar
                     },
                     contentDescription = null,
                     tint = accent,
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier.size(28.dp),
                 )
             }
         }
@@ -235,8 +312,8 @@ internal fun LivePresenceOrb(
 }
 
 /**
- * Compact 42.dp presence orb used inside the slim active-session header once transcripts exist
- * so the conversation stream receives maximum vertical space.
+ * Compact 44.dp Mark VII Arc Reactor ring used inside the active-session compact header
+ * so the real-time transcript stream receives maximum vertical space.
  */
 @Composable
 internal fun LiveCompactPresenceOrb(
@@ -253,35 +330,57 @@ internal fun LiveCompactPresenceOrb(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            tween(if (isSpeaking || isExecutingAction) 1400 else 2800, easing = LinearEasing),
+            tween(if (isSpeaking || isExecutingAction) 1300 else 3400, easing = LinearEasing),
             RepeatMode.Restart,
         ),
         label = "live_compact_orb_spin",
     )
 
     Box(
-        modifier = modifier.size(42.dp),
+        modifier = modifier.size(44.dp),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val r = size.minDimension * 0.45f
             drawCircle(
-                color = accent.copy(alpha = if (isActive || isExecutingAction) 0.22f else 0.12f),
-                radius = size.minDimension * 0.48f,
+                color = accent.copy(alpha = if (isActive || isExecutingAction) 0.22f else 0.10f),
+                radius = r,
+                center = center,
+            )
+            drawCircle(
+                color = accent.copy(alpha = 0.30f),
+                radius = r,
+                center = center,
+                style = Stroke(width = 0.9.dp.toPx()),
             )
             if (isActive || isExecutingAction || isSpeaking) {
+                val topLeft = Offset(center.x - r, center.y - r)
+                val arcSize = Size(r * 2f, r * 2f)
                 drawArc(
-                    color = accent.copy(alpha = 0.85f),
+                    color = accent.copy(alpha = 0.92f),
                     startAngle = spin,
-                    sweepAngle = 110f,
+                    sweepAngle = 95f,
                     useCenter = false,
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Butt),
+                )
+                drawArc(
+                    color = accent.copy(alpha = 0.52f),
+                    startAngle = spin + 180f,
+                    sweepAngle = 70f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Butt),
                 )
             }
         }
         Surface(
             shape = CircleShape,
-            color = accent.copy(alpha = 0.2f),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
+            color = accent.copy(alpha = 0.22f),
+            border = BorderStroke(1.1.dp, accent.copy(alpha = 0.72f)),
             modifier = Modifier.size(30.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -302,8 +401,8 @@ internal fun LiveCompactPresenceOrb(
 }
 
 /**
- * Non-intrusive health banner shown when WebRTC/UDP exhibits packet loss or jitter,
- * offering a 1-tap seamless switch to WebSocket (TCP) without losing transcripts.
+ * Tactical health banner shown when WebRTC/UDP exhibits packet loss or jitter,
+ * offering a manual 1-tap switch to WebSocket (TCP) without losing transcripts.
  */
 @Composable
 internal fun LiveWebRtcQualityBanner(
@@ -322,28 +421,20 @@ internal fun LiveWebRtcQualityBanner(
         if (jitterMs > 0) add("jitter ${jitterMs}ms")
     }.joinToString(" · ").ifBlank { "Kualitas UDP menurun" }
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = accent.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.52f)),
+    JarvisAlertFrame(
+        accent = accent,
+        icon = Icons.Filled.SignalWifiStatusbarConnectedNoInternet4,
         modifier = modifier
-            .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 5.dp)
             .testTag("live_webrtc_quality_banner"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Filled.SignalWifiStatusbarConnectedNoInternet4,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(18.dp),
-            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -364,8 +455,8 @@ internal fun LiveWebRtcQualityBanner(
             StudioInteractiveSurface(
                 onClick = onSwitchToWebSocket,
                 shape = RoundedCornerShape(10.dp),
-                color = accent.copy(alpha = 0.2f),
-                borderColor = accent.copy(alpha = 0.6f),
+                color = accent.copy(alpha = 0.20f),
+                borderColor = accent.copy(alpha = 0.65f),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("live_switch_to_websocket_banner_button"),
@@ -388,8 +479,8 @@ internal fun LiveWebRtcQualityBanner(
 }
 
 /**
- * Compact 3-chip Readiness Strip displaying status for Screen Share, Floating Overlay, and Accessibility Control.
- * Each chip meets >= 48.dp touch target and opens the corresponding setup/action directly.
+ * 3-node tactical diagnostic Readiness Strip for Screen Share, Floating Overlay, and Accessibility Control.
+ * Each node meets >= 48.dp touch target and opens the corresponding setup/action directly.
  */
 @Composable
 internal fun LiveReadinessStrip(
@@ -413,6 +504,7 @@ internal fun LiveReadinessStrip(
     ) {
         ReadinessChip(
             label = if (isScreenSharing) "Layar ON" else "Layar",
+            code = "VIS",
             icon = Icons.Filled.ScreenShare,
             ready = isScreenSharing,
             accent = if (isScreenSharing) colors.emerald else colors.mutedForeground,
@@ -425,6 +517,7 @@ internal fun LiveReadinessStrip(
                 hasOverlayPermission -> "Overlay Siap"
                 else -> "Izin Overlay"
             },
+            code = "HUD",
             icon = Icons.Filled.PictureInPictureAlt,
             ready = hasOverlayPermission,
             accent = if (hasOverlayPermission) colors.emerald else colors.amber,
@@ -438,6 +531,7 @@ internal fun LiveReadinessStrip(
                 isAccessibilitySettingOnButUnbound -> "Re-bind"
                 else -> "Izin Akses"
             },
+            code = "CTL",
             icon = Icons.Filled.AccessibilityNew,
             ready = deviceControlEnabled && isAccessibilityActive,
             accent = when {
@@ -454,6 +548,7 @@ internal fun LiveReadinessStrip(
 @Composable
 private fun ReadinessChip(
     label: String,
+    code: String,
     icon: ImageVector,
     ready: Boolean,
     accent: Color,
@@ -462,35 +557,65 @@ private fun ReadinessChip(
 ) {
     val colors = LocalStudioColors.current
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (ready) accent.copy(alpha = 0.12f) else colors.cardElevated.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(10.dp),
+        color = if (ready) {
+            accent.copy(alpha = if (colors.isDark) 0.13f else 0.08f)
+        } else {
+            colors.cardElevated.copy(alpha = if (colors.isDark) 0.85f else 0.96f)
+        },
         border = BorderStroke(
             width = 1.dp,
-            color = if (ready) accent.copy(alpha = 0.45f) else colors.border.copy(alpha = 0.7f),
+            color = if (ready) accent.copy(alpha = 0.50f) else colors.border.copy(alpha = 0.72f),
         ),
         modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+            .height(50.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .jarvisCornerBrackets(
+                color = if (ready) accent.copy(alpha = 0.82f) else colors.border.copy(alpha = 0.9f),
+                length = 6.dp,
+                strokeWidth = 1.2.dp,
+                inset = 1.dp,
+            ),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(14.dp),
-            )
-            Box(modifier = Modifier.width(5.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(accent),
+                )
+                Text(
+                    text = code,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                    color = accent.copy(alpha = 0.85f),
+                )
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (ready) accent else colors.foreground,
                 maxLines = 1,
@@ -501,8 +626,8 @@ private fun ReadinessChip(
 }
 
 /**
- * Animated pill that displays the live device action being performed (or last completed)
- * together with the detected foreground app package name.
+ * Animated tactical ribbon displaying the active or most recent device action
+ * alongside the detected foreground application package.
  */
 @Composable
 internal fun LiveActionTicker(
@@ -523,15 +648,20 @@ internal fun LiveActionTicker(
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 
         Surface(
-            shape = RoundedCornerShape(50),
-            color = accent.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.52f)),
+            shape = RoundedCornerShape(10.dp),
+            color = accent.copy(alpha = if (colors.isDark) 0.17f else 0.11f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
             modifier = Modifier
-                .widthIn(max = 340.dp)
+                .widthIn(max = 350.dp)
+                .jarvisCornerBrackets(
+                    color = accent.copy(alpha = 0.85f),
+                    length = 6.dp,
+                    strokeWidth = 1.2.dp,
+                )
                 .testTag("live_action_ticker"),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
@@ -552,20 +682,10 @@ internal fun LiveActionTicker(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (shortApp.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = colors.background.copy(alpha = 0.55f),
-                    ) {
-                        Text(
-                            text = shortApp,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.sp,
-                            color = accent,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+                    JarvisHudBadge(
+                        text = shortApp,
+                        accent = accent,
+                    )
                 }
             }
         }
@@ -575,18 +695,18 @@ internal fun LiveActionTicker(
 private data class LiveQuickCommand(
     val id: String,
     val label: String,
+    val category: String,
     val prompt: String,
     val icon: ImageVector,
 )
 
 private val QUICK_COMMANDS = listOf(
-    LiveQuickCommand("observe", "Baca layar ini", "Coba baca layar sekarang dan jelaskan elemen pentingnya.", Icons.Filled.Visibility),
-    LiveQuickCommand("youtube", "Buka YouTube", "Tolong buka aplikasi YouTube.", Icons.Filled.PlayArrow),
-    LiveQuickCommand("battery", "Status HP", "Cek sisa baterai, jaringan, dan volume HP sekarang.", Icons.Filled.BatteryStd),
-    LiveQuickCommand("flash", "Nyalakan senter", "Tolong nyalakan lampu senter HP.", Icons.Filled.FlashlightOn),
+    LiveQuickCommand("observe", "Baca layar ini", "INDEKS UI", "Coba baca layar sekarang dan jelaskan elemen pentingnya.", Icons.Filled.Visibility),
+    LiveQuickCommand("youtube", "Buka YouTube", "PELUNCUR", "Tolong buka aplikasi YouTube.", Icons.Filled.PlayArrow),
+    LiveQuickCommand("battery", "Status HP", "DIAGNOSTIK", "Cek sisa baterai, jaringan, dan volume HP sekarang.", Icons.Filled.BatteryStd),
+    LiveQuickCommand("flash", "Nyalakan senter", "PERANGKAT", "Tolong nyalakan lampu senter HP.", Icons.Filled.FlashlightOn),
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LiveQuickCommandEmptyState(
     modelId: String,
@@ -595,85 +715,137 @@ internal fun LiveQuickCommandEmptyState(
     onCommandSelected: (String) -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val accent = if (isLive) colors.emerald else colors.primary
     Column(
         modifier = Modifier
-            .widthIn(max = 380.dp)
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
             .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(
-            shape = CircleShape,
-            color = colors.primary.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
-            modifier = Modifier.size(48.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-        Text(
-            text = "Baca layar dulu, lalu eksekusi",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = colors.foreground,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            text = if (isLive && !supportsTextInput) {
-                "Sesi $modelId aktif dalam mode suara & layar full-duplex. Bicara langsung untuk memberi perintah."
-            } else {
-                "Gemini Live ($modelId) kini mengindeks seluruh jendela aktif dengan nomor elemen sebelum mengetuk, mengetik, menggulir, atau mengatur sistem — lalu langsung memeriksa ulang hasilnya."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.mutedForeground,
-            textAlign = TextAlign.Center,
-            lineHeight = 18.sp,
+        JarvisArcDivider(
+            accent = accent,
+            label = if (isLive) "MARK VII · ONLINE" else "MARK VII · SIAP EKSEKUSI",
         )
 
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = "Baca layar dulu, lalu eksekusi",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.foreground,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = if (isLive && !supportsTextInput) {
+                    "Sesi $modelId aktif dalam mode suara & layar full-duplex. Bicara langsung untuk memberi perintah."
+                } else {
+                    "Gemini Live ($modelId) mengindeks seluruh jendela aktif sebelum mengetuk, mengetik, menggulir, atau mengatur sistem — lalu langsung memeriksa ulang hasilnya."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+                textAlign = TextAlign.Center,
+                lineHeight = 18.sp,
+            )
+        }
+
         if (!isLive || supportsTextInput) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
                 modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                QUICK_COMMANDS.forEach { cmd ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.cardElevated,
-                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.75f)),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onCommandSelected(cmd.prompt) }
-                            .testTag("live_quick_command_${cmd.id}"),
+                QUICK_COMMANDS.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = cmd.icon,
-                                contentDescription = null,
-                                tint = if (isLive) colors.emerald else colors.primary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = cmd.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.foreground,
-                                maxLines = 1,
+                        pair.forEach { cmd ->
+                            QuickCommandHudTile(
+                                command = cmd,
+                                accent = accent,
+                                onClick = { onCommandSelected(cmd.prompt) },
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickCommandHudTile(
+    command: LiveQuickCommand,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.88f else 0.96f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(62.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .jarvisCornerBrackets(
+                color = accent.copy(alpha = 0.65f),
+                length = 7.dp,
+                strokeWidth = 1.2.dp,
+                inset = 1.dp,
+            )
+            .testTag("live_quick_command_${command.id}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(accent.copy(alpha = if (colors.isDark) 0.16f else 0.11f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = command.icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = command.category,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.7.sp,
+                    color = accent.copy(alpha = 0.82f),
+                    maxLines = 1,
+                )
+                Text(
+                    text = command.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -684,73 +856,129 @@ internal fun LiveTranscriptBubble(entry: LiveTranscriptEntry) {
     val colors = LocalStudioColors.current
     when (entry.role) {
         "system" -> {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(1.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, colors.border.copy(alpha = 0.8f)),
+                            ),
+                        ),
+                )
                 Surface(
-                    shape = RoundedCornerShape(50),
-                    color = colors.secondary.copy(alpha = 0.55f),
-                    border = BorderStroke(0.75.dp, colors.border.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.secondary.copy(alpha = if (colors.isDark) 0.62f else 0.82f),
+                    border = BorderStroke(0.8.dp, colors.border.copy(alpha = 0.62f)),
                 ) {
                     Text(
                         text = entry.text,
                         style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
                         color = colors.mutedForeground,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(1.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(colors.border.copy(alpha = 0.8f), Color.Transparent),
+                            ),
+                        ),
+                )
             }
         }
         "action" -> {
             val isFailure = entry.text.startsWith("Gagal", ignoreCase = true)
             val accent = if (isFailure) colors.destructive else colors.violet
+            val latencyMs = extractActionLatencyMs(entry.text)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Start,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = accent.copy(alpha = if (colors.isDark) 0.14f else 0.09f),
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
-                    modifier = Modifier.widthIn(max = 310.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
+                    modifier = Modifier
+                        .widthIn(max = 326.dp)
+                        .jarvisCornerBrackets(
+                            color = accent.copy(alpha = 0.72f),
+                            length = 6.dp,
+                            strokeWidth = 1.2.dp,
+                        ),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        modifier = Modifier.height(IntrinsicSize.Min),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(accent.copy(alpha = 0.22f)),
-                            contentAlignment = Alignment.Center,
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .background(accent),
+                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Bolt,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = "AKSI",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.7.sp,
-                                color = accent,
-                            )
-                            Text(
-                                text = entry.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.foreground,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(accent.copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isFailure) Icons.Filled.Warning else Icons.Filled.Bolt,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "AKSI",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.8.sp,
+                                        color = accent,
+                                    )
+                                    if (latencyMs != null) {
+                                        val speedColor = if (latencyMs <= 100) colors.emerald else colors.amber
+                                        JarvisHudBadge(
+                                            text = "$latencyMs ms",
+                                            accent = speedColor,
+                                            filled = true,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = entry.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.foreground,
+                                )
+                            }
                         }
                     }
                 }
@@ -762,20 +990,32 @@ internal fun LiveTranscriptBubble(entry: LiveTranscriptEntry) {
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    text = "KAMU",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 9.sp,
-                    letterSpacing = 0.6.sp,
-                    color = colors.primary.copy(alpha = 0.8f),
-                    modifier = Modifier.padding(end = 6.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(end = 4.dp),
+                ) {
+                    Text(
+                        text = "KAMU · CMD",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                        color = colors.primary.copy(alpha = 0.88f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(colors.primary),
+                    )
+                }
                 Surface(
-                    shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
-                    color = colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.13f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f)),
-                    modifier = Modifier.widthIn(max = 300.dp),
+                    shape = RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp),
+                    color = colors.primary.copy(alpha = if (colors.isDark) 0.19f else 0.12f),
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.48f)),
+                    modifier = Modifier.widthIn(max = 304.dp),
                 ) {
                     Text(
                         text = entry.text,
@@ -792,28 +1032,58 @@ internal fun LiveTranscriptBubble(entry: LiveTranscriptEntry) {
                 horizontalAlignment = Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    text = "GEMINI",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 9.sp,
-                    letterSpacing = 0.6.sp,
-                    color = colors.emerald.copy(alpha = 0.88f),
-                    modifier = Modifier.padding(start = 6.dp),
-                )
-                Surface(
-                    shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp),
-                    color = colors.cardElevated,
-                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.72f)),
-                    modifier = Modifier.widthIn(max = 320.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(start = 4.dp),
                 ) {
-                    Text(
-                        text = entry.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.foreground,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = colors.emerald,
+                        modifier = Modifier.size(11.dp),
                     )
+                    Text(
+                        text = "J.A.R.V.I.S.",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                        color = colors.emerald,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp),
+                    color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.90f else 0.98f),
+                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = if (colors.isDark) 0.34f else 0.30f)),
+                    modifier = Modifier
+                        .widthIn(max = 326.dp)
+                        .jarvisCornerBrackets(
+                            color = colors.emerald.copy(alpha = 0.55f),
+                            length = 6.dp,
+                            strokeWidth = 1.1.dp,
+                        ),
+                ) {
+                    Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .fillMaxHeight()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(colors.emerald, colors.primary.copy(alpha = 0.55f)),
+                                    ),
+                                ),
+                        )
+                        Text(
+                            text = entry.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foreground,
+                            lineHeight = 20.sp,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }

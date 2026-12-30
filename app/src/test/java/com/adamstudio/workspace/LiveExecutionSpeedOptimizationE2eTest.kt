@@ -447,13 +447,13 @@ class LiveExecutionSpeedOptimizationE2eTest {
     @Test
     fun `cursor glide stays smooth and fast, fallback screenshot uses lighter quality, and prompt reinforces fast-path`() = runBlocking {
         // 1. Snappy continuous cursor math
-        assertEquals(55L, LiveCursorMotionMath.MIN_GLIDE_DURATION_MS)
-        assertEquals(145L, LiveCursorMotionMath.MAX_GLIDE_DURATION_MS)
+        assertEquals(30L, LiveCursorMotionMath.MIN_GLIDE_DURATION_MS)
+        assertEquals(70L, LiveCursorMotionMath.MAX_GLIDE_DURATION_MS)
         assertEquals(0L, LiveCursorMotionMath.computeGlideDurationMs(50f, 50f, 51f, 51f))
         val shortDur = LiveCursorMotionMath.computeGlideDurationMs(100f, 100f, 120f, 120f)
         val longDur = LiveCursorMotionMath.computeGlideDurationMs(50f, 50f, 1050f, 2200f)
-        assertTrue(shortDur in 55L..80L)
-        assertTrue(longDur in 120L..145L)
+        assertTrue(shortDur in 30L..45L)
+        assertTrue(longDur in 55L..70L)
         assertTrue(longDur > shortDur)
 
         // 2. Fallback screenshot uses lighter jpegQuality = 62 through real LiveDeviceActionExecutor path

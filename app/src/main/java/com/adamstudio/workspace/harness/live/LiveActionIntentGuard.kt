@@ -180,6 +180,25 @@ internal object LiveActionIntentGuard {
         "send", "kirim", "post", "posting", "publish", "publikasikan", "upload", "unggah", "submit", "ajukan",
     )
 
+    private val VISUAL_MEDIA_TERMS = setOf(
+        "gambar", "foto", "image", "photo", "picture", "pic", "chart", "grafik",
+        "screenshot", "tangkapan layar", "stiker", "sticker", "gif", "lampiran",
+        "attachment", "thumbnail", "media",
+    )
+
+    private val HEADER_INTENT_TERMS = setOf(
+        "profil", "profile", "header", "judul", "title", "grup", "group", "info",
+        "kembali", "back", "tutup", "close", "opsi", "menu", "cari", "search",
+        "avatar", "telepon", "call",
+    )
+
+    internal fun isVisualMediaTapIntent(normIntent: String): Boolean {
+        if (normIntent.isEmpty()) return false
+        if (!hasAnyPhrase(normIntent, VISUAL_MEDIA_TERMS)) return false
+        if (hasAnyPhrase(normIntent, HEADER_INTENT_TERMS)) return false
+        return true
+    }
+
     private fun hasAnyPhrase(normalizedText: String, terms: Set<String>): Boolean {
         if (normalizedText.isEmpty()) return false
         return terms.any { term ->
@@ -282,14 +301,52 @@ internal object LiveActionIntentGuard {
         screenNodes: List<IndexedScreenNode>,
         isCoordinateTap: Boolean,
         hitIndex: Int? = null,
+        tapPy: Int? = null,
+        screenH: Int = 0,
     ): GuardDecision {
         val cleanIntent = userIntent.trim()
         val cleanHit = hitLabel.trim()
-        if (cleanIntent.isEmpty() || cleanHit.isEmpty() || screenNodes.isEmpty()) return GuardDecision.ALLOW
+        if (cleanIntent.isEmpty()) return GuardDecision.ALLOW
 
         val normIntent = LiveElementMatcher.normalizeDynamicText(cleanIntent)
+        if (normIntent.isEmpty()) return GuardDecision.ALLOW
+
+        // 0) Media-vs-TopBar/Header guard for raw coordinate taps:
+        //    When the user explicitly asks to tap an image/photo/chart/media item (and did NOT ask
+        //    for group info/header/profile), refuse coordinate taps that land inside the top bar
+        //    header strip (e.g. tapping Telegram "Discuss" header at y ~ 12% twice!).
+        val compoundMarkers = listOf(" terus ", " lalu ", " kemudian ", " habis itu ", " setelah itu ", " then ", " and then ")
+        val isCompound = compoundMarkers.any { " $normIntent ".contains(it) }
+        if (isCoordinateTap && !isCompound && isVisualMediaTapIntent(normIntent)) {
+            val effectiveScreenH = screenH.takeIf { it > 0 }
+                ?: screenNodes.firstOrNull { it.observedScreenH > 0 }?.observedScreenH
+                ?: 0
+            val normHitForMedia = LiveElementMatcher.normalizeDynamicText(cleanHit)
+            val hitMentionsMedia = normHitForMedia.isNotEmpty() && hasAnyPhrase(normHitForMedia, VISUAL_MEDIA_TERMS)
+            val hitNode = if (cleanHit.isNotEmpty()) {
+                screenNodes.firstOrNull { node ->
+                    val lbl = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
+                    lbl.isNotEmpty() && lbl == normHitForMedia
+                }
+            } else null
+            val inTopHeaderStrip = (tapPy != null && effectiveScreenH > 0 && tapPy <= (effectiveScreenH * 0.16f).toInt()) ||
+                hitNode?.zone == LiveGeometryGuard.ZONE_TOP_BAR ||
+                (hitNode != null && effectiveScreenH > 0 && hitNode.rect.bottom > 0 && hitNode.rect.bottom <= (effectiveScreenH * 0.16f).toInt())
+            if (inTopHeaderStrip && !hitMentionsMedia) {
+                val displayHit = cleanHit.ifBlank { "area header atas" }
+                return GuardDecision(
+                    blocked = true,
+                    category = "media_target_header_mismatch",
+                    matchedLabel = displayHit,
+                    wrongTargetBlocked = true,
+                    reason = "WRONG_TARGET_BLOCKED: Pengguna meminta mengetuk gambar/media (\"$cleanIntent\"), bukan header/top bar \"$displayHit\". Panggil observe_screen ulang dan arahkan tap_screen tepat ke area konten tempat gambar berada — jangan klaim gambar sudah diklik.",
+                )
+            }
+        }
+
+        if (cleanHit.isEmpty() || screenNodes.isEmpty()) return GuardDecision.ALLOW
         val normHit = LiveElementMatcher.normalizeDynamicText(cleanHit)
-        if (normIntent.isEmpty() || normHit.isEmpty()) return GuardDecision.ALLOW
+        if (normHit.isEmpty()) return GuardDecision.ALLOW
 
         val intentHasBulkScope = hasAnyPhrase(normIntent, BULK_SCOPE_TERMS)
         val hitHasBulkScope = hasAnyPhrase(normHit, BULK_SCOPE_TERMS)
@@ -335,8 +392,7 @@ internal object LiveActionIntentGuard {
 
         // Skip multi-clause / compound commands where the tap may legitimately target step 1
         // (e.g. "buka profil terus masuk manage app" -> tapping profile avatar first is valid!).
-        val compoundMarkers = listOf(" terus ", " lalu ", " kemudian ", " habis itu ", " setelah itu ", " then ", " and then ")
-        if (compoundMarkers.any { " $normIntent ".contains(it) }) return GuardDecision.ALLOW
+        if (isCompound) return GuardDecision.ALLOW
 
         val targetPhrase = extractFocusedTargetPhrase(normIntent)
         if (targetPhrase.length < 3) return GuardDecision.ALLOW

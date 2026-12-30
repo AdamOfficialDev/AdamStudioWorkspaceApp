@@ -107,6 +107,15 @@ import com.adamstudio.workspace.ui.components.LiveWebRtcQualityBanner
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Security
+import com.adamstudio.workspace.ui.components.JarvisAlertFrame
+import com.adamstudio.workspace.ui.components.JarvisHudBadge
+import com.adamstudio.workspace.ui.components.jarvisCornerBrackets
+import com.adamstudio.workspace.ui.components.jarvisHudBackdrop
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 
@@ -237,35 +246,13 @@ internal fun LiveSessionSheet(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .drawBehind {
-                // Skip full-screen ambient gradient redraws when the settings drawer is open so scrolling stays fluid.
-                if (!showConfigPanel) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                statusAccent.copy(alpha = if (colors.isDark) 0.19f else 0.10f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(size.width * 0.5f, size.height * 0.19f),
-                            radius = size.width * 0.92f,
-                        ),
-                        center = Offset(size.width * 0.5f, size.height * 0.19f),
-                        radius = size.width * 0.92f,
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                secondaryAccent.copy(alpha = if (colors.isDark) 0.08f else 0.04f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(size.width * 0.85f, size.height * 0.72f),
-                            radius = size.width * 0.7f,
-                        ),
-                        center = Offset(size.width * 0.85f, size.height * 0.72f),
-                        radius = size.width * 0.7f,
-                    )
-                }
-            }
+            .jarvisHudBackdrop(
+                statusAccent = statusAccent,
+                secondaryAccent = secondaryAccent,
+                isDark = colors.isDark,
+                // Skip ambient backdrop redraws while the settings drawer is open so scrolling stays fluid.
+                enabled = !showConfigPanel,
+            )
             .testTag("live_session_sheet"),
     ) {
         // Sibling backdrop intercepts stray taps without merging child semantics or blocking nested scroll/fling.
@@ -284,11 +271,12 @@ internal fun LiveSessionSheet(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .imePadding(),
         ) {
-            // Top Bar
+            // J.A.R.V.I.S. Top Command Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .background(colors.card.copy(alpha = if (colors.isDark) 0.52f else 0.72f))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -304,27 +292,32 @@ internal fun LiveSessionSheet(
                     )
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
                             text = "Gemini Live",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.2.sp,
                             color = colors.foreground,
                             maxLines = 1,
                         )
+                        JarvisHudBadge(
+                            text = "J.A.R.V.I.S.",
+                            accent = statusAccent,
+                        )
                         Surface(
-                            shape = RoundedCornerShape(50),
-                            color = statusAccent.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.48f)),
+                            shape = RoundedCornerShape(6.dp),
+                            color = statusAccent.copy(alpha = if (colors.isDark) 0.19f else 0.13f),
+                            border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.55f)),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 PulsingStatusDot(
                                     color = statusAccent,
@@ -340,6 +333,7 @@ internal fun LiveSessionSheet(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
                                     color = statusAccent,
                                 )
                             }
@@ -350,6 +344,7 @@ internal fun LiveSessionSheet(
                         text = "${state.activeModelId} · $transportBadge · suara ${state.voiceName}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
                         color = colors.mutedForeground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -384,16 +379,22 @@ internal fun LiveSessionSheet(
                     }
                 }
 
-                IconButton(
-                    onClick = { showConfigPanel = !showConfigPanel },
-                    modifier = Modifier.testTag("live_config_toggle_button"),
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (showConfigPanel) statusAccent.copy(alpha = 0.20f) else Color.Transparent,
+                    border = if (showConfigPanel) BorderStroke(1.dp, statusAccent.copy(alpha = 0.55f)) else null,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Tune,
-                        contentDescription = "Atur model dan suara Live",
-                        tint = if (showConfigPanel) statusAccent else colors.mutedForeground,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    IconButton(
+                        onClick = { showConfigPanel = !showConfigPanel },
+                        modifier = Modifier.testTag("live_config_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = "Atur model dan suara Live",
+                            tint = if (showConfigPanel) statusAccent else colors.mutedForeground,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -528,31 +529,43 @@ internal fun LiveSessionSheet(
             } else {
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
 
-            // 1-tap Adam Studio Mode Switcher: Mode Obrolan (Suara) vs Mode Kendali (Hening)
+            // Tactical Mode Switcher Rail: Mode Obrolan (Suara) vs Mode Kendali (Hening)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.secondary.copy(alpha = if (colors.isDark) 0.55f else 0.72f))
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.secondary.copy(alpha = if (colors.isDark) 0.58f else 0.78f))
                     .padding(3.dp)
                     .testTag("live_interaction_mode_bar"),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 LiveInteractionMode.entries.forEach { mode ->
                     val selected = state.interactionMode == mode
-                    val accent = if (mode == LiveInteractionMode.KENDALI) colors.emerald else colors.primary
+                    val isKendali = mode == LiveInteractionMode.KENDALI
+                    val accent = if (isKendali) colors.emerald else colors.primary
                     StudioInteractiveSurface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectInteractionMode(mode)
                         },
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (selected) accent.copy(alpha = 0.18f) else Color.Transparent,
-                        borderColor = if (selected) accent.copy(alpha = 0.55f) else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (selected) accent.copy(alpha = if (colors.isDark) 0.20f else 0.13f) else Color.Transparent,
+                        borderColor = if (selected) accent.copy(alpha = 0.62f) else Color.Transparent,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
+                            .then(
+                                if (selected) {
+                                    Modifier.jarvisCornerBrackets(
+                                        color = accent.copy(alpha = 0.85f),
+                                        length = 6.dp,
+                                        strokeWidth = 1.2.dp,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .testTag("live_mode_toggle_${mode.name.lowercase()}"),
                     ) {
                         Row(
@@ -562,6 +575,13 @@ internal fun LiveSessionSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
+                            Icon(
+                                imageVector = if (isKendali) Icons.Filled.Bolt else Icons.Filled.GraphicEq,
+                                contentDescription = null,
+                                tint = if (selected) accent else colors.mutedForeground,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = mode.displayName,
                                 style = MaterialTheme.typography.labelMedium,
@@ -571,20 +591,11 @@ internal fun LiveSessionSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (selected) accent.copy(alpha = 0.22f) else colors.background.copy(alpha = 0.5f),
-                            ) {
-                                Text(
-                                    text = mode.badge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (selected) accent else colors.mutedForeground,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                )
-                            }
+                            JarvisHudBadge(
+                                text = mode.badge,
+                                accent = if (selected) accent else colors.mutedForeground,
+                                filled = selected,
+                            )
                         }
                     }
                 }
@@ -592,57 +603,47 @@ internal fun LiveSessionSheet(
 
             // Missing API Key Warning Banner
             if (!hasApiKey) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.amber.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.42f)),
+                JarvisAlertFrame(
+                    accent = colors.amber,
+                    icon = Icons.Filled.Warning,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { onOpenSettings() }
                         .testTag("live_missing_key_banner"),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(18.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Gemini API Key belum diatur",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.foreground,
-                            )
-                            Text(
-                                text = "Ketuk untuk membuka Pengaturan dan menambahkan API Key.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.mutedForeground,
-                            )
-                        }
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+                        Text(
+                            text = "Gemini API Key belum diatur",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.foreground,
+                        )
+                        Text(
+                            text = "Ketuk untuk membuka Pengaturan dan menambahkan API Key.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground,
+                        )
                     }
                 }
             }
 
             // Session Error Banner with 1-tap instant reconnect
             if (hasApiKey && isError && !state.errorMessage.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.destructive.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
-                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.52f)),
+                JarvisAlertFrame(
+                    accent = colors.destructive,
+                    icon = Icons.Filled.Warning,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(horizontal = 16.dp, vertical = 5.dp)
                         .testTag("live_error_retry_banner"),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                            .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Filled.Warning, null, tint = colors.destructive, modifier = Modifier.size(18.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Sesi Live terputus",
@@ -670,8 +671,8 @@ internal fun LiveSessionSheet(
                                 onStartLive()
                             },
                             shape = RoundedCornerShape(10.dp),
-                            color = colors.destructive.copy(alpha = 0.18f),
-                            borderColor = colors.destructive.copy(alpha = 0.6f),
+                            color = colors.destructive.copy(alpha = 0.20f),
+                            borderColor = colors.destructive.copy(alpha = 0.65f),
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("live_retry_session_button"),
@@ -701,45 +702,59 @@ internal fun LiveSessionSheet(
             }
 
             if (state.isPrivacyPaused) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.amber.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.45f)),
+                JarvisAlertFrame(
+                    accent = colors.amber,
+                    icon = Icons.Filled.Security,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(horizontal = 16.dp, vertical = 5.dp)
                         .testTag("live_privacy_paused_banner"),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = "Berbagi layar dijeda otomatis di aplikasi sensitif demi privasi.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground,
-                        )
-                    }
+                    Text(
+                        text = "Berbagi layar dijeda otomatis di aplikasi sensitif demi privasi.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foreground,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    )
                 }
             }
 
             val pendingApproval = state.pendingActionApproval
             if (pendingApproval != null) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.amber.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.amber.copy(alpha = if (colors.isDark) 0.14f else 0.09f),
+                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.58f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .jarvisCornerBrackets(
+                            color = colors.amber.copy(alpha = 0.85f),
+                            length = 8.dp,
+                            strokeWidth = 1.4.dp,
+                            inset = 1.dp,
+                        )
                         .testTag("live_pending_approval_card"),
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Security,
+                                contentDescription = null,
+                                tint = colors.amber,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            JarvisHudBadge(
+                                text = "OTORISASI DIPERLUKAN",
+                                accent = colors.amber,
+                                filled = true,
+                            )
+                        }
                         Text(
                             text = "Konfirmasi aksi sensitif: ${pendingApproval.summary}",
                             style = MaterialTheme.typography.labelLarge,
@@ -776,8 +791,8 @@ internal fun LiveSessionSheet(
                             StudioInteractiveSurface(
                                 onClick = onApprovePendingAction,
                                 shape = RoundedCornerShape(10.dp),
-                                color = colors.emerald.copy(alpha = 0.18f),
-                                borderColor = colors.emerald.copy(alpha = 0.6f),
+                                color = colors.emerald.copy(alpha = 0.20f),
+                                borderColor = colors.emerald.copy(alpha = 0.65f),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
@@ -787,6 +802,7 @@ internal fun LiveSessionSheet(
                                     Text(
                                         text = "Izinkan",
                                         style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
                                         color = colors.emerald,
                                     )
                                 }
@@ -869,39 +885,54 @@ internal fun LiveSessionSheet(
                         foregroundPackage = state.foregroundPackage,
                     )
                 } else {
-                    Row(
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.72f else 0.94f),
+                        border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.34f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
+                            .jarvisCornerBrackets(
+                                color = statusAccent.copy(alpha = 0.72f),
+                                length = 7.dp,
+                                strokeWidth = 1.2.dp,
+                                inset = 1.dp,
+                            )
                             .testTag("live_compact_header"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        LiveCompactPresenceOrb(
-                            accent = statusAccent,
-                            isActive = isLive,
-                            isSpeaking = state.isModelSpeaking,
-                            isExecutingAction = state.isExecutingAction,
-                            isMuted = state.isMicMuted,
-                            isScreenSharing = state.isScreenSharing,
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = state.statusMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isError) colors.destructive else colors.foreground,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            LiveActionTicker(
+                            LiveCompactPresenceOrb(
+                                accent = statusAccent,
+                                isActive = isLive,
+                                isSpeaking = state.isModelSpeaking,
                                 isExecutingAction = state.isExecutingAction,
-                                lastActionLabel = state.lastDeviceAction,
-                                foregroundPackage = state.foregroundPackage,
+                                isMuted = state.isMicMuted,
+                                isScreenSharing = state.isScreenSharing,
                             )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = state.statusMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isError) colors.destructive else colors.foreground,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                LiveActionTicker(
+                                    isExecutingAction = state.isExecutingAction,
+                                    lastActionLabel = state.lastDeviceAction,
+                                    foregroundPackage = state.foregroundPackage,
+                                )
+                            }
                         }
                     }
                 }
@@ -911,21 +942,21 @@ internal fun LiveSessionSheet(
                         modifier = Modifier
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (state.isScreenSharing) {
                             Surface(
-                                shape = RoundedCornerShape(50),
+                                shape = RoundedCornerShape(8.dp),
                                 color = colors.emerald.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
+                                border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.48f)),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Icon(Icons.Filled.ScreenShare, null, tint = colors.emerald, modifier = Modifier.size(13.dp))
+                                    Icon(Icons.Filled.ScreenShare, null, tint = colors.emerald, modifier = Modifier.size(12.dp))
                                     Text(
                                         text = if (state.screenResolutionLabel.isNotBlank()) {
                                             "Layar ${state.screenResolutionLabel}"
@@ -934,6 +965,7 @@ internal fun LiveSessionSheet(
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
                                         color = colors.emerald,
                                     )
                                 }
@@ -941,24 +973,28 @@ internal fun LiveSessionSheet(
                         }
                         if (state.framesSent > 0) {
                             Surface(
-                                shape = RoundedCornerShape(50),
-                                color = colors.card,
-                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.card.copy(alpha = 0.86f),
+                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.72f)),
                             ) {
                                 Text(
                                     text = "${state.framesSent} frame",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
                                     color = colors.mutedForeground,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
                         }
                         if (isLive || state.audioChunksSent > 0 || state.audioChunksReceived > 0) {
                             Surface(
-                                shape = RoundedCornerShape(50),
-                                color = colors.card,
-                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.card.copy(alpha = 0.86f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (state.audioChunksReceived > 0) colors.emerald.copy(alpha = 0.45f) else colors.border.copy(alpha = 0.72f),
+                                ),
                             ) {
                                 val routePrefix = state.audioOutputLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
                                 val micSegment = if (state.isMicActive) "mic ${state.audioChunksSent}" else "mic off"
@@ -966,41 +1002,44 @@ internal fun LiveSessionSheet(
                                     text = "${routePrefix}$micSegment · suara ${state.audioChunksReceived}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
                                     color = if (state.audioChunksReceived > 0) colors.emerald else colors.mutedForeground,
                                     modifier = Modifier
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
                                         .testTag("live_audio_telemetry_pill"),
                                 )
                             }
                         }
                         if (state.deviceActionsExecuted > 0) {
                             Surface(
-                                shape = RoundedCornerShape(50),
+                                shape = RoundedCornerShape(8.dp),
                                 color = colors.violet.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, colors.violet.copy(alpha = 0.45f)),
+                                border = BorderStroke(1.dp, colors.violet.copy(alpha = 0.48f)),
                             ) {
                                 Text(
                                     text = "${state.deviceActionsExecuted} aksi",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
                                     color = colors.violet,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
                         }
                         if (state.activeWatchRulesCount > 0) {
                             Surface(
-                                shape = RoundedCornerShape(50),
+                                shape = RoundedCornerShape(8.dp),
                                 color = colors.amber.copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.5f)),
+                                border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.52f)),
                                 modifier = Modifier.testTag("live_active_watcher_pill"),
                             ) {
                                 Text(
                                     text = state.activeWatchSummary.ifBlank { "${state.activeWatchRulesCount} pantau" },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
                                     color = colors.amber,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
                         }
@@ -1009,12 +1048,13 @@ internal fun LiveSessionSheet(
 
                 if (state.deviceControlEnabled && !state.isAccessibilityActive) {
                     Surface(
-                        shape = RoundedCornerShape(50),
+                        shape = RoundedCornerShape(10.dp),
                         color = colors.amber.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.42f)),
+                        border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.48f)),
                         modifier = Modifier
+                            .padding(horizontal = 16.dp)
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { onRequestAccessibilityPermission() }
                             .testTag("live_accessibility_status_pill"),
                     ) {
@@ -1026,13 +1066,14 @@ internal fun LiveSessionSheet(
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.amber,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
                 }
             }
 
-            HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+            StudioGradientHairline(accent = statusAccent, alpha = 0.35f)
 
             // Real-time Transcript Area
             Box(
@@ -1072,7 +1113,7 @@ internal fun LiveSessionSheet(
             }
             }
 
-            // Optional Text Steering Input when Live (hidden for Interactions API voice+screen-only models)
+            // Optional Text Command Input when Live (hidden for Interactions API voice+screen-only models)
             AnimatedVisibility(visible = isLive && state.supportsTextInput) {
                 Row(
                     modifier = Modifier
@@ -1082,46 +1123,69 @@ internal fun LiveSessionSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = colors.cardElevated,
-                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.72f)),
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.90f else 0.98f),
+                        border = BorderStroke(1.dp, statusAccent.copy(alpha = if (textDraft.isNotBlank()) 0.62f else 0.30f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .jarvisCornerBrackets(
+                                color = statusAccent.copy(alpha = if (textDraft.isNotBlank()) 0.85f else 0.45f),
+                                length = 7.dp,
+                                strokeWidth = 1.2.dp,
+                            ),
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.CenterStart,
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (textDraft.isEmpty()) {
-                                Text(
-                                    text = "Ketik perintah cepat ke Live…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.mutedForeground.copy(alpha = 0.75f),
+                            Text(
+                                text = ">",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = statusAccent,
+                            )
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (textDraft.isEmpty()) {
+                                    Text(
+                                        text = "Kirim perintah ke J.A.R.V.I.S.…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.mutedForeground.copy(alpha = 0.72f),
+                                    )
+                                }
+                                BasicTextField(
+                                    value = textDraft,
+                                    onValueChange = { textDraft = it },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
+                                    cursorBrush = SolidColor(statusAccent),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(
+                                        onSend = {
+                                            if (onSendText(textDraft)) textDraft = ""
+                                        },
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("live_text_input"),
                                 )
                             }
-                            BasicTextField(
-                                value = textDraft,
-                                onValueChange = { textDraft = it },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
-                                cursorBrush = SolidColor(colors.primary),
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        if (onSendText(textDraft)) textDraft = ""
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("live_text_input"),
-                            )
                         }
                     }
                     Surface(
-                        shape = CircleShape,
-                        color = if (textDraft.isNotBlank()) colors.primary else colors.secondary.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (textDraft.isNotBlank()) colors.primary else colors.secondary.copy(alpha = 0.68f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (textDraft.isNotBlank()) colors.primary else colors.border.copy(alpha = 0.6f),
+                        ),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable(enabled = textDraft.isNotBlank()) {
                                 if (onSendText(textDraft)) textDraft = ""
                             }
@@ -1214,7 +1278,7 @@ internal fun LiveSessionSheet(
                 }
             }
 
-            // Floating Capsule Bottom Dock
+            // Floating Mark VII Command Console Dock
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1222,11 +1286,18 @@ internal fun LiveSessionSheet(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(30.dp),
-                    color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.96f else 0.98f),
-                    border = BorderStroke(1.dp, statusAccent.copy(alpha = if (isLive) 0.42f else 0.25f)),
-                    shadowElevation = 10.dp,
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.94f else 0.98f),
+                    border = BorderStroke(1.dp, statusAccent.copy(alpha = if (isLive) 0.50f else 0.30f)),
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .jarvisCornerBrackets(
+                            color = statusAccent.copy(alpha = if (isLive) 0.85f else 0.55f),
+                            length = 10.dp,
+                            strokeWidth = 1.5.dp,
+                            inset = 1.dp,
+                        ),
                 ) {
                     Row(
                         modifier = Modifier
@@ -1237,15 +1308,15 @@ internal fun LiveSessionSheet(
                     ) {
                         // Mic Mute / Unmute
                         Surface(
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(14.dp),
                             color = if (state.isMicMuted) colors.destructive.copy(alpha = 0.16f) else colors.secondary,
                             border = BorderStroke(
                                 1.dp,
-                                if (state.isMicMuted) colors.destructive.copy(alpha = 0.5f) else colors.border,
+                                if (state.isMicMuted) colors.destructive.copy(alpha = 0.55f) else colors.border,
                             ),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable(enabled = isLive) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onToggleMute()
@@ -1269,16 +1340,16 @@ internal fun LiveSessionSheet(
                             }
                         }
 
-                        // Share Screen / Stop Share hero pill
+                        // Share Screen / Stop Share hero console bar
                         StudioInteractiveSurface(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (state.isScreenSharing) onStopScreenShare() else onRequestScreenShare()
                             },
                             enabled = !isConnecting,
-                            shape = RoundedCornerShape(24.dp),
-                            color = if (state.isScreenSharing) colors.emerald.copy(alpha = 0.18f) else colors.primary.copy(alpha = 0.16f),
-                            borderColor = if (state.isScreenSharing) colors.emerald.copy(alpha = 0.62f) else colors.primary.copy(alpha = 0.52f),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (state.isScreenSharing) colors.emerald.copy(alpha = 0.18f) else colors.primary.copy(alpha = 0.15f),
+                            borderColor = if (state.isScreenSharing) colors.emerald.copy(alpha = 0.65f) else colors.primary.copy(alpha = 0.55f),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -1309,11 +1380,14 @@ internal fun LiveSessionSheet(
                             }
                         }
 
-                        // Start / End Live button
+                        // Arc Reactor Start / End Live button
                         val showEndButton = isLive || isConnecting
+                        val reactorColor = if (showEndButton) colors.destructive else colors.emerald
                         Surface(
                             shape = CircleShape,
-                            color = if (showEndButton) colors.destructive else colors.emerald,
+                            color = reactorColor.copy(alpha = if (colors.isDark) 0.24f else 0.18f),
+                            border = BorderStroke(1.8.dp, reactorColor),
+                            shadowElevation = 6.dp,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
@@ -1324,7 +1398,13 @@ internal fun LiveSessionSheet(
                                 .testTag("live_start_stop_button"),
                         ) {
                             Box(
-                                modifier = Modifier.size(48.dp),
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = listOf(reactorColor, reactorColor.copy(alpha = 0.82f)),
+                                        ),
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (isConnecting) {
@@ -1367,66 +1447,96 @@ internal fun ActiveLiveMiniBanner(
         else -> colors.amber
     }
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = accent.copy(alpha = 0.13f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(12.dp),
+        color = accent.copy(alpha = if (colors.isDark) 0.14f else 0.09f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.52f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable { onOpenSheet() }
+            .jarvisCornerBrackets(
+                color = accent.copy(alpha = 0.85f),
+                length = 7.dp,
+                strokeWidth = 1.2.dp,
+                inset = 1.dp,
+            )
             .testTag("active_live_mini_banner"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PulsingStatusDot(color = accent, active = true, size = 7.dp)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = buildString {
-                        when {
-                            state.isExecutingAction && state.lastDeviceAction.isNotBlank() -> append(state.lastDeviceAction)
-                            state.connectionState == LiveConnectionState.LIVE -> append("Gemini Live Aktif")
-                            else -> append("Menghubungkan Live…")
-                        }
-                        if (state.isScreenSharing && !state.isExecutingAction) {
-                            append(if (state.isScreenMonitoringActive) " · Pantau layar aktif" else " · Layar dibagikan")
-                        } else if (state.isScreenMonitoringActive && !state.isExecutingAction) {
-                            append(" · Pantau aktif")
-                        }
-                        if (state.activeWatchRulesCount > 0) {
-                            append(" · ")
-                            append(state.activeWatchSummary.ifBlank { "${state.activeWatchRulesCount} pantau" })
-                        }
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${state.activeModelId} · ${StudioFormatUtils.formatDuration(state.elapsedSeconds).ifBlank { "0:00" }} · ketuk untuk buka",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    color = colors.mutedForeground,
-                    maxLines = 1,
-                )
-            }
-            IconButton(
-                onClick = onStop,
-                modifier = Modifier.testTag("active_live_mini_stop_button"),
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(accent),
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = "Akhiri sesi Live",
-                    tint = colors.destructive,
-                    modifier = Modifier.size(18.dp),
-                )
+                PulsingStatusDot(color = accent, active = true, size = 8.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = buildString {
+                                when {
+                                    state.isExecutingAction && state.lastDeviceAction.isNotBlank() -> append(state.lastDeviceAction)
+                                    state.connectionState == LiveConnectionState.LIVE -> append("Gemini Live Aktif")
+                                    else -> append("Menghubungkan Live…")
+                                }
+                                if (state.isScreenSharing && !state.isExecutingAction) {
+                                    append(if (state.isScreenMonitoringActive) " · Pantau layar aktif" else " · Layar dibagikan")
+                                } else if (state.isScreenMonitoringActive && !state.isExecutingAction) {
+                                    append(" · Pantau aktif")
+                                }
+                                if (state.activeWatchRulesCount > 0) {
+                                    append(" · ")
+                                    append(state.activeWatchSummary.ifBlank { "${state.activeWatchRulesCount} pantau" })
+                                }
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        JarvisHudBadge(
+                            text = if (state.activeTransportMode == LiveTransportMode.WEBRTC) "RTC" else "WS",
+                            accent = accent,
+                        )
+                    }
+                    Text(
+                        text = "${state.activeModelId} · ${StudioFormatUtils.formatDuration(state.elapsedSeconds).ifBlank { "0:00" }} · ketuk untuk buka",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                    )
+                }
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier.testTag("active_live_mini_stop_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Akhiri sesi Live",
+                        tint = colors.destructive,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
