@@ -30,6 +30,7 @@ import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.LiveSessionTransport
 import com.adamstudio.workspace.data.remote.LiveToolCall
 import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.harness.live.LiveActionIntentGuard
 import com.adamstudio.workspace.harness.live.LiveFastCommandRouter
 import com.adamstudio.workspace.harness.live.LiveInteractionModePolicy
 import com.adamstudio.workspace.harness.live.LivePrivacyGuard
@@ -43,6 +44,7 @@ import com.adamstudio.workspace.service.LiveNotificationBridge
 import com.adamstudio.workspace.service.LiveOverlayController
 import com.adamstudio.workspace.service.LiveOverlayFormatter
 import com.adamstudio.workspace.service.LivePersonalSenseTools
+import com.adamstudio.workspace.service.LiveDisplayGeometry
 import com.adamstudio.workspace.service.LiveScreenShareBridge
 import com.adamstudio.workspace.service.LiveScreenShareService
 import kotlinx.coroutines.CancellationException
@@ -114,6 +116,7 @@ internal class LiveSessionCoordinator(
 ) {
     companion object {
         internal const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
+        internal const val RETAINED_UTTERANCE_TTL_MS = 25_000L
         private val PREEMPTABLE_BLOCKING_TOOLS = setOf(
             "delegate_ui_mission",
             "wait_and_tap",
@@ -244,6 +247,10 @@ internal class LiveSessionCoordinator(
     private var suppressModelAudioForTurn: Boolean = false
     @Volatile
     private var lastCompletedUserUtterance: String = ""
+    @Volatile
+    private var lastRetainedUserUtterance: String = ""
+    @Volatile
+    private var lastRetainedUserUtteranceAtMs: Long = 0L
     private val fastPathDeduplicator = LiveFastCommandRouter.FastPathDeduplicator()
     private val fastPathLock = Any()
     private var lastFastPathTranscriptId: String? = null
@@ -1015,6 +1022,8 @@ internal class LiveSessionCoordinator(
         activeAssistantTranscriptId = null
         lastFinalizedUserTranscript = ""
         lastCompletedUserUtterance = ""
+        lastRetainedUserUtterance = ""
+        lastRetainedUserUtteranceAtMs = 0L
         actionExecutor.activeUserUtterance = ""
         usedOutputTranscriptionInTurn = false
         _uiState.update { it.copy(transcripts = emptyList()) }
@@ -1129,6 +1138,8 @@ internal class LiveSessionCoordinator(
         } else {
             ""
         }
+        val resolvedMaxEdgePx = settings.liveMaxFrameEdgePx.coerceIn(384, 1280)
+        val displayContext = buildDisplayCalibrationContext(resolvedMaxEdgePx)
         val resolvedSystemInstruction = LivePromptCatalog.buildSystemInstruction(
             personaStyle = settings.livePersonaStyle,
             customInstruction = settings.liveSystemInstruction,
@@ -1136,6 +1147,7 @@ internal class LiveSessionCoordinator(
             memoryPromptContext = memContext,
             workspaceTelemetryContext = workspaceTelemetry,
             interactionMode = settings.liveInteractionMode,
+            displayContext = displayContext,
         )
         activeSessionConfig = LiveSessionConfig(
             modelId = modelId,
@@ -1146,7 +1158,7 @@ internal class LiveSessionCoordinator(
             interactionMode = settings.liveInteractionMode,
             fps = settings.liveFps.coerceIn(1, LiveModelCatalog.MAX_FPS),
             jpegQuality = settings.liveJpegQuality.coerceIn(30, 95),
-            maxFrameEdgePx = settings.liveMaxFrameEdgePx.coerceIn(384, 1280),
+            maxFrameEdgePx = resolvedMaxEdgePx,
             enableDeviceControl = settings.liveDeviceControlEnabled,
             cursorEnabled = settings.liveCursorEnabled,
             webRtcAudioMode = settings.liveWebRtcAudioMode,
@@ -1212,6 +1224,7 @@ internal class LiveSessionCoordinator(
                         memoryPromptContext = jarvisMemoryStore.formatPromptContext(freshMem),
                         workspaceTelemetryContext = workspaceTelemetry,
                         interactionMode = settings.liveInteractionMode,
+                        displayContext = displayContext,
                     ),
                 )
             }
@@ -1317,7 +1330,13 @@ internal class LiveSessionCoordinator(
         // Preempt any stale UI mission when the user sends a fresh text instruction.
         cancelActiveUiMissions("Digantikan oleh instruksi teks baru pengguna.")
         lastCompletedUserUtterance = clean
-        actionExecutor.activeUserUtterance = clean
+        recordRetainedUserUtterance(clean)
+        actionExecutor.activeUserUtterance = resolveEffectiveUtteranceForGuard(
+            activeTranscriptText = "",
+            completedUtterance = clean,
+            retainedUtterance = lastRetainedUserUtterance,
+            retainedAtMs = lastRetainedUserUtteranceAtMs,
+        )
         val allowSpeech = LiveInteractionModePolicy.shouldSpeakForUserUtterance(_uiState.value.interactionMode, clean)
         suppressModelAudioForTurn = !allowSpeech
         activeTransport.setOutputAudioMuted(!allowSpeech)
@@ -1367,6 +1386,8 @@ internal class LiveSessionCoordinator(
         activeUserTranscriptId = null
         lastFinalizedUserTranscript = ""
         lastCompletedUserUtterance = ""
+        lastRetainedUserUtterance = ""
+        lastRetainedUserUtteranceAtMs = 0L
         actionExecutor.activeUserUtterance = ""
         synchronized(fastPathLock) {
             lastFastPathTranscriptId = null
@@ -1624,8 +1645,9 @@ internal class LiveSessionCoordinator(
                         if (finished) {
                             val completedText = currentUtterance
                             if (completedText.isNotBlank()) {
-                                lastCompletedUserUtterance = completedText
-                                actionExecutor.activeUserUtterance = completedText
+                                val effectiveCompleted = recordRetainedUserUtterance(completedText)
+                                lastCompletedUserUtterance = effectiveCompleted
+                                actionExecutor.activeUserUtterance = effectiveCompleted
                                 val allowSpeech = LiveInteractionModePolicy.shouldSpeakForUserUtterance(
                                     _uiState.value.interactionMode,
                                     completedText,
@@ -2351,12 +2373,6 @@ internal class LiveSessionCoordinator(
                         val parsedArgs = runCatching {
                             if (call.argsJson.isBlank()) JSONObject() else JSONObject(call.argsJson)
                         }.getOrDefault(JSONObject())
-                        val effectiveUtteranceEarly = activeUserTranscriptId?.let { tid ->
-                            _uiState.value.transcripts.lastOrNull { it.id == tid }?.text
-                        }?.takeIf { it.isNotBlank() } ?: lastCompletedUserUtterance
-                        val normUtteranceEarly = LiveFastCommandRouter.normalizeUtterance(effectiveUtteranceEarly)
-                        val isNonCompoundUtterance = normUtteranceEarly.isNotEmpty() &&
-                            !LiveFastCommandRouter.isCompoundUtterance(normUtteranceEarly)
                         val isMutatingTapTool = canonicalTool in setOf(
                             "tap_node",
                             LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
@@ -2364,6 +2380,21 @@ internal class LiveSessionCoordinator(
                             "double_tap",
                             "long_press",
                         )
+                        val rawActiveTranscriptEarly = activeUserTranscriptId?.let { tid ->
+                            _uiState.value.transcripts.lastOrNull { it.id == tid }?.text
+                        }.orEmpty()
+                        val effectiveUtteranceEarly = resolveEffectiveUtteranceForGuard(
+                            activeTranscriptText = rawActiveTranscriptEarly,
+                            completedUtterance = lastCompletedUserUtterance,
+                            retainedUtterance = lastRetainedUserUtterance,
+                            retainedAtMs = lastRetainedUserUtteranceAtMs,
+                            allowRetainedFallback = isMutatingTapTool,
+                        )
+                        val normUtteranceEarly = LiveFastCommandRouter.normalizeUtterance(effectiveUtteranceEarly)
+                        val isReferentialRetryEarly = isReferentialFollowUpPhrase(rawActiveTranscriptEarly.ifBlank { effectiveUtteranceEarly })
+                        val isNonCompoundUtterance = normUtteranceEarly.isNotEmpty() &&
+                            !LiveFastCommandRouter.isCompoundUtterance(normUtteranceEarly) &&
+                            !isReferentialRetryEarly
                         if (fastPathDeduplicator.shouldDeduplicate(canonicalTool, parsedArgs, activeUtterance = effectiveUtteranceEarly)) {
                             activeTransport.sendToolResponse(
                                 call.id,
@@ -2477,13 +2508,35 @@ internal class LiveSessionCoordinator(
                             )
                         }
                         syncCursorOverlayState()
-                        val effectiveUtterance = activeUserTranscriptId?.let { tid ->
+                        val rawActiveTranscript = activeUserTranscriptId?.let { tid ->
                             _uiState.value.transcripts.lastOrNull { it.id == tid }?.text
-                        }?.takeIf { it.isNotBlank() } ?: lastCompletedUserUtterance
+                        }.orEmpty()
+                        val effectiveUtterance = resolveEffectiveUtteranceForGuard(
+                            activeTranscriptText = rawActiveTranscript,
+                            completedUtterance = lastCompletedUserUtterance,
+                            retainedUtterance = lastRetainedUserUtterance,
+                            retainedAtMs = lastRetainedUserUtteranceAtMs,
+                            allowRetainedFallback = isMutatingTapTool,
+                        )
                         actionExecutor.activeUserUtterance = effectiveUtterance
                         val result = actionExecutor.execute(call.name, call.argsJson)
                         val ok = result.responseJson.optBoolean("ok", false)
-                        if (ok && isNonCompoundUtterance &&
+                        val actionBlocked = result.responseJson.optBoolean("wrongTargetBlocked", false) ||
+                            result.responseJson.optBoolean("blocked", false)
+                        val hasActionEffect = if (result.responseJson.has("actionEffectDetected")) {
+                            result.responseJson.optBoolean("actionEffectDetected", true)
+                        } else {
+                            true
+                        }
+                        if (!ok || actionBlocked) {
+                            synchronized(fastPathLock) {
+                                lastSingleStepCompletedUtterance = ""
+                                lastSingleStepCompletedAtMs = 0L
+                                lastSingleStepCompletedLabel = ""
+                            }
+                        } else if (isNonCompoundUtterance &&
+                            hasActionEffect &&
+                            !LiveActionIntentGuard.isComplaintOrMetaFeedbackUtterance(normUtteranceEarly) &&
                             (isMutatingTapTool || canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS)
                         ) {
                             val resolvedLabel = result.responseJson.optString("matched").ifBlank { result.summaryLabel }
@@ -2795,5 +2848,80 @@ internal class LiveSessionCoordinator(
         } else {
             existing + chunk
         }
+    }
+
+    internal fun buildDisplayCalibrationContext(maxFrameEdgePx: Int): String {
+        val dm = LiveDisplayGeometry.resolveRealDisplayMetrics(host.application)
+        val w = dm.widthPx.coerceAtLeast(320)
+        val h = dm.heightPx.coerceAtLeast(320)
+        val orient = dm.orientation.ifBlank { if (w > h) LiveDisplayGeometry.ORIENTATION_LANDSCAPE else LiveDisplayGeometry.ORIENTATION_PORTRAIT }
+        val rot = dm.rotationDegrees
+        val captureGeo = LiveScreenShareBridge.getActiveCaptureGeometry()
+        val frameHint = if (captureGeo.frameWidthPx > 0 && captureGeo.frameHeightPx > 0) {
+            "Active shared frame size: ${captureGeo.frameWidthPx}x${captureGeo.frameHeightPx}px (maxEdge=${maxFrameEdgePx}px)."
+        } else {
+            "Shared video stream maxFrameEdgePx=${maxFrameEdgePx}px (scaled down from physical screen)."
+        }
+        return "Physical display resolution: ${w}x${h}px (orientation=$orient, rotation=${rot}°). $frameHint " +
+            "ALWAYS prefer `tap_node(index)` or `tap_element(text)` first. " +
+            "For `tap_screen`, DEFAULT to normalized `x`/`y` (0..1000, `coord_space=\"normalized\"`); " +
+            "ONLY use `px`/`py` when copying exact physical pixels returned by `observe_screen`/`screenAfter` — NEVER pass 0..1000 numbers into `px`/`py`."
+    }
+
+    private fun recordRetainedUserUtterance(
+        utterance: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String {
+        val clean = utterance.trim()
+        if (clean.isEmpty()) return lastRetainedUserUtterance
+        val prev = lastRetainedUserUtterance
+        val withinTtl = prev.isNotBlank() && lastRetainedUserUtteranceAtMs > 0L &&
+            (nowMs - lastRetainedUserUtteranceAtMs) <= RETAINED_UTTERANCE_TTL_MS
+        val resolved = if (withinTtl && isReferentialFollowUpPhrase(clean) && !isReferentialFollowUpPhrase(prev)) {
+            "$prev | $clean"
+        } else {
+            clean
+        }
+        lastRetainedUserUtterance = resolved
+        lastRetainedUserUtteranceAtMs = nowMs
+        return resolved
+    }
+
+    internal fun isReferentialFollowUpPhrase(text: String): Boolean {
+        val norm = LiveFastCommandRouter.normalizeUtterance(text)
+        if (norm.isEmpty()) return false
+        val words = norm.split(" ").filter { it.isNotBlank() }
+        if (words.isEmpty() || words.size > 6) return false
+        val referentialTokens = setOf(
+            "klik", "ketuk", "tap", "pencet", "tekan", "click", "pilih",
+            "itu", "ini", "yang", "nya", "ya", "aja", "saja", "dong", "deh",
+            "lagi", "coba", "ulang", "gas", "lanjut", "oke", "ok", "cepet", "cepat",
+        )
+        return words.any { it in setOf("klik", "ketuk", "tap", "pencet", "tekan", "click", "pilih", "lagi", "ulang") } &&
+            words.all { it in referentialTokens }
+    }
+
+    internal fun resolveEffectiveUtteranceForGuard(
+        activeTranscriptText: String,
+        completedUtterance: String,
+        retainedUtterance: String,
+        retainedAtMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        allowRetainedFallback: Boolean = true,
+    ): String {
+        val cleanActive = activeTranscriptText.trim()
+        val cleanCompleted = completedUtterance.trim()
+        val retainedValid = allowRetainedFallback &&
+            retainedUtterance.isNotBlank() && retainedAtMs > 0L &&
+            (nowMs - retainedAtMs) <= RETAINED_UTTERANCE_TTL_MS
+        val candidate = cleanActive.ifBlank { cleanCompleted }
+        if (candidate.isNotBlank()) {
+            return if (retainedValid && isReferentialFollowUpPhrase(candidate) && !isReferentialFollowUpPhrase(retainedUtterance)) {
+                "$retainedUtterance | $candidate"
+            } else {
+                candidate
+            }
+        }
+        return if (retainedValid) retainedUtterance else ""
     }
 }

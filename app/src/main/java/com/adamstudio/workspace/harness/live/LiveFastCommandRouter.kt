@@ -173,12 +173,20 @@ object LiveFastCommandRouter {
 
     private val SAVE_VIDEO_ALIASES = listOf(
         "simpan",
+        "simpan gambar",
+        "simpan foto",
+        "simpan pin",
         "save",
+        "save image",
+        "save photo",
+        "save pin",
         "bookmark",
         "favorit",
         "favorite",
         "add to favorites",
         "tambahkan ke favorit",
+        "download",
+        "unduh",
     )
 
     private val LIKE_ALIASES = listOf(
@@ -453,40 +461,60 @@ object LiveFastCommandRouter {
     }
 
     private fun matchScroll(n: String, isInterim: Boolean = false): FastPathMatch? {
-        if (isInterim && (n == "scroll" || n == "gulir")) {
+        val tokens = n.split(" ").filter { it.isNotBlank() }
+        val smallModifiers = setOf("sedikit", "dikit", "sikit", "tipis", "pelan", "halus", "slightly", "little", "bit")
+        val largeModifiers = setOf("banyak", "jauh", "banget", "penuh", "full", "far", "lot")
+        val fillerTokens = setOf("aja", "saja", "dong", "ya", "deh", "sih", "coba", "tolong", "a", "please")
+        val hasSmall = tokens.any { it in smallModifiers }
+        val hasLarge = tokens.any { it in largeModifiers }
+        val amount = when {
+            hasSmall -> "small"
+            hasLarge -> "large"
+            else -> "medium"
+        }
+        val corePhrase = tokens
+            .filterNot { it in smallModifiers || it in largeModifiers || it in fillerTokens }
+            .joinToString(" ")
+            .trim()
+        if (isInterim && (corePhrase == "scroll" || corePhrase == "gulir")) {
             return null
         }
-        return when (n) {
+        val summarySuffix = when (amount) {
+            "small" -> " (sedikit)"
+            "large" -> " (jauh)"
+            else -> ""
+        }
+        return when (corePhrase) {
             "scroll", "scroll bawah", "scroll ke bawah", "scroll down", "scroll lagi", "gulir", "gulir bawah", "gulir ke bawah",
             "swipe up", "geser ke atas", "geser atas", "lanjut", "next", "next video", "video selanjutnya", "video berikutnya", "berikutnya", "selanjutnya" ->
                 FastPathMatch(
                     toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
-                    argsJson = JSONObject().put("direction", "down").put("amount", "medium").toString(),
-                    summaryLabel = "Scroll bawah",
+                    argsJson = JSONObject().put("direction", "down").put("amount", amount).toString(),
+                    summaryLabel = "Scroll bawah$summarySuffix",
                     targetKey = "down",
                 )
-        "scroll atas", "scroll ke atas", "scroll up", "gulir atas", "gulir ke atas",
-        "swipe down", "geser ke bawah", "geser bawah", "video sebelumnya", "sebelumnya", "prev video", "previous video" ->
-            FastPathMatch(
-                toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
-                argsJson = JSONObject().put("direction", "up").put("amount", "medium").toString(),
-                summaryLabel = "Scroll atas",
-                targetKey = "up",
-            )
-        "geser kiri", "geser ke kiri", "scroll kiri", "scroll ke kiri", "swipe left", "scroll left" ->
-            FastPathMatch(
-                toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
-                argsJson = JSONObject().put("direction", "left").put("amount", "medium").toString(),
-                summaryLabel = "Geser kiri",
-                targetKey = "left",
-            )
-        "geser kanan", "geser ke kanan", "scroll kanan", "scroll ke kanan", "swipe right", "scroll right" ->
-            FastPathMatch(
-                toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
-                argsJson = JSONObject().put("direction", "right").put("amount", "medium").toString(),
-                summaryLabel = "Geser kanan",
-                targetKey = "right",
-            )
+            "scroll atas", "scroll ke atas", "scroll up", "gulir atas", "gulir ke atas",
+            "swipe down", "geser ke bawah", "geser bawah", "video sebelumnya", "sebelumnya", "prev video", "previous video" ->
+                FastPathMatch(
+                    toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
+                    argsJson = JSONObject().put("direction", "up").put("amount", amount).toString(),
+                    summaryLabel = "Scroll atas$summarySuffix",
+                    targetKey = "up",
+                )
+            "geser kiri", "geser ke kiri", "scroll kiri", "scroll ke kiri", "swipe left", "scroll left" ->
+                FastPathMatch(
+                    toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
+                    argsJson = JSONObject().put("direction", "left").put("amount", amount).toString(),
+                    summaryLabel = "Geser kiri$summarySuffix",
+                    targetKey = "left",
+                )
+            "geser kanan", "geser ke kanan", "scroll kanan", "scroll ke kanan", "swipe right", "scroll right" ->
+                FastPathMatch(
+                    toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
+                    argsJson = JSONObject().put("direction", "right").put("amount", amount).toString(),
+                    summaryLabel = "Geser kanan$summarySuffix",
+                    targetKey = "right",
+                )
             else -> null
         }
     }
@@ -496,9 +524,20 @@ object LiveFastCommandRouter {
         nodes: List<IndexedScreenNode>,
     ): FastPathMatch? {
         if (nodes.isEmpty()) return null
-        val cleaned = n.removeSuffix(" ini").removeSuffix(" itu").trim()
+        val cleaned = n
+            .removePrefix("klik ")
+            .removePrefix("ketuk ")
+            .removePrefix("tap ")
+            .removePrefix("pencet ")
+            .removePrefix("tekan ")
+            .removePrefix("tombol ")
+            .removeSuffix(" ini")
+            .removeSuffix(" itu")
+            .trim()
         val (queries, label) = when (cleaned) {
-            "simpan", "simpan video", "save", "save video", "bookmark", "favorit", "favoritkan", "save post" ->
+            "simpan", "simpan video", "simpan gambar", "simpan foto", "simpan pin",
+            "save", "save video", "save image", "save photo", "save pin",
+            "bookmark", "favorit", "favoritkan", "save post", "download gambar", "unduh gambar" ->
                 SAVE_VIDEO_ALIASES to "Simpan"
             "like", "suka", "like video", "suka video", "pencet like", "kasih like", "tekan like" ->
                 LIKE_ALIASES to "Suka"

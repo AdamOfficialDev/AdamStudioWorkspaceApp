@@ -117,8 +117,8 @@ object LiveModelCatalog {
     const val DEFAULT_VOICE_NAME = "Zephyr"
     const val DEFAULT_FPS = 2
     const val MAX_FPS = 5
-    const val DEFAULT_JPEG_QUALITY = 60
-    const val DEFAULT_MAX_FRAME_EDGE_PX = 768
+    const val DEFAULT_JPEG_QUALITY = 75
+    const val DEFAULT_MAX_FRAME_EDGE_PX = 1024
     const val DEFAULT_MIN_CHANGE_INTERVAL_MS = 220L
     const val DEFAULT_KEEPALIVE_INTERVAL_MS = 900L
 

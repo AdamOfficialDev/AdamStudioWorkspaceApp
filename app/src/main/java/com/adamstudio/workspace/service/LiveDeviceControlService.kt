@@ -1345,10 +1345,20 @@ open class LiveDeviceControlService : AccessibilityService() {
                             !isFullScreen &&
                             clampedRect.width() <= (screenW * 0.35f).toInt() &&
                             clampedRect.height() <= (screenH * 0.16f).toInt()
+                        val labelForPriority = text.ifBlank { desc }.trim()
+                        val normPriorityLabel = LiveElementMatcher.normalizeDynamicText(labelForPriority)
+                        val isActionCta = normPriorityLabel.isNotEmpty() && listOf(
+                            "simpan", "save", "download", "unduh", "share", "bagikan",
+                            "bookmark", "favorit", "like", "suka", "ikuti", "follow",
+                            "kirim", "send", "tutup", "close", "ok", "allow", "izinkan",
+                        ).any { kw -> LiveElementMatcher.containsWholePhrase(normPriorityLabel, kw) }
                         val priority = when {
                             curInDialog && (hasSemantics || isInteractive) && !isFullScreen -> -1
-                            hasSemantics && !isFullScreen -> 0
+                            isActionCta && isInteractive && !isFullScreen -> -1
+                            hasSemantics && !isFullScreen && isCompactActionControl -> 0
+                            hasSemantics && !isFullScreen && labelForPriority.length <= 32 -> 0
                             isCompactActionControl -> 0
+                            hasSemantics && !isFullScreen -> 1
                             (clickable || editable || longClickable || effectiveCheckable) && !isFullScreen -> 1
                             scrollable -> 1
                             else -> 3
@@ -1467,7 +1477,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             }
             val rootRect = Rect().also { root.getBoundsInScreen(it) }
             val winArea = rootRect.width().coerceAtLeast(0).toLong() * rootRect.height().coerceAtLeast(0).toLong()
-            val isPopupOrDialog = winType == "app" && totalRoots > 1 && winArea in 1L..((screenArea * 78L) / 100L)
+            val isPopupOrDialog = winType == "app" && totalRoots > 1 && winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L)
             val windowPriority = totalRoots - idx
             if (isPopupOrDialog) {
                 layerBoxes.add(
@@ -2755,7 +2765,14 @@ open class LiveDeviceControlService : AccessibilityService() {
                 r.width() >= (screenW * 0.14f) && r.height() >= (screenH * 0.10f)
             }
         }
-        val hasDominantChild = targetScrollable != null && hasSingleDominantVisibleChild(targetScrollable, rawRect)
+        val isWebViewScrollable = targetScrollable != null && (
+            isNodeInsideWebView(targetScrollable) ||
+                LiveGeometryGuard.isWebViewContainerClass(targetScrollable.className?.toString().orEmpty()) ||
+                hasSingleWebViewDescendant(targetScrollable)
+            )
+        val hasDominantChild = !isWebViewScrollable &&
+            targetScrollable != null &&
+            hasSingleDominantVisibleChild(targetScrollable, rawRect)
         val collectionRowCount = targetScrollable?.let {
             runCatching { it.collectionInfo?.rowCount ?: -1 }.getOrDefault(-1)
         } ?: -1
@@ -2768,6 +2785,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             scrollAxis = detectedAxis,
             hasDominantChild = hasDominantChild,
             collectionRowCount = collectionRowCount,
+            inWebView = isWebViewScrollable,
         )
         val containerKind = when {
             isWheelPicker -> LiveGeometryGuard.ScrollContainerKind.WHEEL_PICKER
@@ -3654,23 +3672,134 @@ open class LiveDeviceControlService : AccessibilityService() {
     ): List<LiveGeometryGuard.ClickableCandidate> {
         val candidates = mutableListOf<LiveGeometryGuard.ClickableCandidate>()
         val roots = collectCandidateRoots()
+        val statusBarMinY = (screenH * 0.045f).toInt().coerceAtLeast(36)
+        val screenArea = screenW.toLong().coerceAtLeast(1L) * screenH.toLong().coerceAtLeast(1L)
+        val hasAppRoot = roots.any { it.second == "app" }
+        val layerBoxes = mutableListOf<LiveGeometryGuard.ZOrderLayerBox>()
+        data class ScannedClickable(
+            val rect: Rect,
+            val label: String,
+            val domOrder: Int,
+            val inDialogOrDrawer: Boolean,
+            val windowPriority: Int,
+        )
+        val scanned = mutableListOf<ScannedClickable>()
+        var domCounter = 0
+
         if (roots.isNotEmpty()) {
-            fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            fun scan(
+                node: AccessibilityNodeInfo?,
+                depth: Int,
+                winType: String,
+                windowIsPopupOrDialog: Boolean,
+                ancestorInDialog: Boolean,
+                windowPriority: Int,
+            ) {
                 if (node == null || depth > MAX_TREE_DEPTH) return
                 if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) return
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
-                if (node.isClickable && rect.width() > 0 && rect.height() > 0) {
+                val myDomOrder = ++domCounter
+                val rawClass = node.className?.toString().orEmpty()
+                val shortId = node.viewIdResourceName?.toString().orEmpty()
+                    .substringAfter(":id/", "")
+                val roleHint = runCatching {
+                    node.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString().orEmpty()
+                }.getOrDefault("")
+                val paneTitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    runCatching { node.paneTitle?.toString().orEmpty() }.getOrDefault("")
+                } else {
+                    ""
+                }
+                val isOwnDialog = LiveGeometryGuard.isModalOrDrawerContainer(
+                    className = rawClass,
+                    viewId = shortId,
+                    roleHint = roleHint,
+                    paneTitle = paneTitle,
+                )
+                val curInDialog = ancestorInDialog || windowIsPopupOrDialog || isOwnDialog
+                val nodeArea = rect.width().coerceAtLeast(0).toLong() * rect.height().coerceAtLeast(0).toLong()
+                if (isOwnDialog && winType == "app" && depth > 0 && nodeArea in ((screenArea * 2L) / 100L)..screenArea) {
+                    layerBoxes.add(
+                        LiveGeometryGuard.ZOrderLayerBox(
+                            rect = Rect(rect),
+                            domOrder = myDomOrder,
+                            inDialogOrDrawer = true,
+                            blocksClicks = true,
+                            windowPriority = windowPriority,
+                        ),
+                    )
+                }
+                val inStatusBar = winType == "system" && hasAppRoot &&
+                    LiveGeometryGuard.isInsideStatusBarStrip(rect, statusBarMinY)
+                if (!inStatusBar && node.isClickable && rect.width() > 0 && rect.height() > 0) {
                     val label = collectConciseNodeLabel(node)
-                    candidates.add(LiveGeometryGuard.ClickableCandidate(rect = rect, label = label))
+                    scanned.add(
+                        ScannedClickable(
+                            rect = Rect(rect),
+                            label = label,
+                            domOrder = myDomOrder,
+                            inDialogOrDrawer = curInDialog,
+                            windowPriority = windowPriority,
+                        ),
+                    )
                 }
                 for (i in 0 until node.childCount) {
-                    scan(node.getChild(i), depth + 1)
+                    scan(
+                        node = node.getChild(i),
+                        depth = depth + 1,
+                        winType = winType,
+                        windowIsPopupOrDialog = windowIsPopupOrDialog,
+                        ancestorInDialog = curInDialog,
+                        windowPriority = windowPriority,
+                    )
                 }
             }
-            for ((root, _) in roots) {
-                scan(root, 0)
+            val totalRoots = roots.size
+            for ((idx, pair) in roots.withIndex()) {
+                val (root, winType) = pair
+                val rootRect = Rect().also { root.getBoundsInScreen(it) }
+                val winArea = rootRect.width().coerceAtLeast(0).toLong() * rootRect.height().coerceAtLeast(0).toLong()
+                val isPopup = winType == "app" && totalRoots > 1 && winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L)
+                val windowPriority = totalRoots - idx
+                if (isPopup) {
+                    layerBoxes.add(
+                        LiveGeometryGuard.ZOrderLayerBox(
+                            rect = rootRect,
+                            domOrder = Int.MAX_VALUE / 2 + windowPriority,
+                            inDialogOrDrawer = true,
+                            blocksClicks = true,
+                            windowPriority = windowPriority,
+                            isWindowBackdrop = true,
+                        ),
+                    )
+                }
+                scan(
+                    node = root,
+                    depth = 0,
+                    winType = winType,
+                    windowIsPopupOrDialog = isPopup,
+                    ancestorInDialog = isPopup,
+                    windowPriority = windowPriority,
+                )
             }
+        }
+        val visibleCandidates = if (layerBoxes.isNotEmpty()) {
+            scanned.filterNot { item ->
+                LiveGeometryGuard.isPointOccludedByHigherLayer(
+                    px = item.rect.centerX(),
+                    py = item.rect.centerY(),
+                    candidateDomOrder = item.domOrder,
+                    candidateInDialog = item.inDialogOrDrawer,
+                    candidateWindowPriority = item.windowPriority,
+                    layers = layerBoxes,
+                )
+            }.ifEmpty { scanned }
+        } else {
+            scanned
+        }
+        visibleCandidates.forEach {
+            candidates.add(LiveGeometryGuard.ClickableCandidate(rect = it.rect, label = it.label))
         }
         if (candidates.isEmpty() && lastIndexedNodes.isNotEmpty()) {
             val currentPkg = currentPrimaryAppPackage()
@@ -3906,7 +4035,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             val (root, winType) = pair
             val rootRect = Rect().also { root.getBoundsInScreen(it) }
             val winArea = rootRect.width().coerceAtLeast(0).toLong() * rootRect.height().coerceAtLeast(0).toLong()
-            val isPopup = winType == "app" && totalRoots > 1 && winArea in 1L..((screenArea * 78L) / 100L)
+            val isPopup = winType == "app" && totalRoots > 1 && winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L)
             val windowPriority = totalRoots - idx
             if (isPopup) {
                 layerBoxes.add(
@@ -3932,13 +4061,21 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
 
         val qLower = cleanQuery.trim().lowercase()
+        val normQuery = LiveElementMatcher.normalizeDynamicText(qLower)
         val isSearchLikeQuery = listOf("search", "cari", "telusuri", "find", "pencarian").any { tok ->
-            LiveElementMatcher.containsWholePhrase(LiveElementMatcher.normalizeDynamicText(qLower), tok)
+            LiveElementMatcher.containsWholePhrase(normQuery, tok)
+        }
+        val isInPageContentActionQuery = listOf(
+            "simpan", "save", "download", "unduh", "bookmark", "favorit", "favorite",
+            "like", "suka", "share", "bagikan", "komentar", "comment", "pin",
+            "gambar", "foto", "image", "photo",
+        ).any { tok ->
+            LiveElementMatcher.containsWholePhrase(normQuery, tok)
         }
         val queryExplicitlyBrowserBar = listOf("url", "address", "omnibox", "alamat web", "bar browser").any { qLower.contains(it) }
         val avoidChrome = hasOmniboxInTree &&
             (hasWebContentInTree || activePageHost.isNotEmpty()) &&
-            isSearchLikeQuery &&
+            (isSearchLikeQuery || isInPageContentActionQuery) &&
             !queryExplicitlyBrowserBar
 
         data class MatchCandidate(
@@ -4065,6 +4202,23 @@ open class LiveDeviceControlService : AccessibilityService() {
         return firstPreferred ?: firstVisible
     }
 
+    private fun hasSingleWebViewDescendant(
+        container: AccessibilityNodeInfo,
+        maxDepth: Int = 3,
+    ): Boolean {
+        fun visit(node: AccessibilityNodeInfo?, depth: Int): Boolean {
+            if (node == null || depth > maxDepth) return false
+            val cls = node.className?.toString().orEmpty()
+            if (LiveGeometryGuard.isWebViewContainerClass(cls)) return true
+            val limit = minOf(node.childCount, 4)
+            for (i in 0 until limit) {
+                if (visit(node.getChild(i), depth + 1)) return true
+            }
+            return false
+        }
+        return visit(container, 0)
+    }
+
     private fun hasSingleDominantVisibleChild(
         container: AccessibilityNodeInfo,
         containerRect: Rect?,
@@ -4080,6 +4234,9 @@ open class LiveDeviceControlService : AccessibilityService() {
         for (i in 0 until limit) {
             val child = container.getChild(i) ?: continue
             if (!runCatching { child.isVisibleToUser }.getOrDefault(true)) continue
+            if (LiveGeometryGuard.isWebViewContainerClass(child.className?.toString().orEmpty())) {
+                return false
+            }
             child.getBoundsInScreen(temp)
             if (temp.height() >= (cHeight * 0.58f).toInt() && temp.width() >= (cRect.width() * 0.72f).toInt()) {
                 dominantCount += 1

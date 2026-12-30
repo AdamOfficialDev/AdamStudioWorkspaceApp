@@ -61,7 +61,7 @@ object LiveGeometryGuard {
         val v = viewId.trim().lowercase()
         val r = roleHint.trim().lowercase()
         val p = paneTitle.trim().lowercase()
-        if (r.contains("dialog") || r.contains("alertdialog") || r == "menu" || r.contains("drawer") || r.contains("navigation")) return true
+        if (r.contains("dialog") || r.contains("alertdialog") || r == "menu" || r.contains("drawer") || r.contains("navigation drawer")) return true
         if (c.contains("dialog") || c.contains("popupwindow") || c.contains("drawerlayout") || c.contains("bottomsheet")) return true
         val tokenMatch = listOf(
             "drawer", "modal", "dialog", "popover", "dropdown", "overlay_panel",
@@ -71,6 +71,27 @@ object LiveGeometryGuard {
         )
         if (tokenMatch.any { v.contains(it) || p.contains(it) }) return true
         return hasHeadingOrMenuSignals && (v.contains("menu") || v.contains("nav"))
+    }
+
+    /** Returns true when a node zone belongs to browser chrome or the URL/address omnibox. */
+    fun isBrowserChromeOrOmniboxZone(zone: String): Boolean {
+        val clean = zone.trim().lowercase()
+        return clean == ZONE_OMNIBOX || clean == ZONE_BROWSER_CHROME
+    }
+
+    /**
+     * Checks whether a raw pixel point inside a visual/media tap request is suspiciously
+     * compatible with normalized 0..1000 coordinates sent by mistake into px/py
+     * (e.g., y=449 on a 2400px tall screen lands in the 18.7% search bar while 44.9% is mid-feed).
+     */
+    fun isLikelyNormalizedCoordPassedAsPixel(
+        px: Int,
+        py: Int,
+        screenW: Int,
+        screenH: Int,
+    ): Boolean {
+        if (screenW <= 1050 && screenH <= 1050) return false
+        return px in 0..1000 && py in 0..1000 && (screenH >= 1400 && py < (screenH * 0.25f).toInt())
     }
 
     /**
@@ -770,6 +791,7 @@ object LiveGeometryGuard {
         scrollAxis: String = "",
         hasDominantChild: Boolean = false,
         collectionRowCount: Int = -1,
+        inWebView: Boolean = false,
     ): Boolean {
         if (scrollAxis == SCROLL_AXIS_HORIZONTAL) return false
         if (rect == null || screenW <= 0 || screenH <= 0) return false
@@ -791,6 +813,10 @@ object LiveGeometryGuard {
             lowerId.contains("story_pager") ||
             lowerId.contains("feed_pager")
         if (semanticPager) return true
+
+        // Browser/WebView containers wrap an entire webpage inside a single giant child view,
+        // so structural single-dominant-child must NOT turn web feeds into fast pager flicks.
+        if (inWebView || isWebViewContainerClass(className)) return false
 
         // Pure structural check: full-viewport vertical scroller holding a single dominant page/card.
         if (hasDominantChild) return true
@@ -878,9 +904,9 @@ object LiveGeometryGuard {
                 if (esc == 0) {
                     val timing = computeScrollGestureTiming(cleanAmt)
                     val frac = when (cleanAmt) {
-                        "small" -> 0.28f
+                        "small" -> 0.18f
                         "large" -> 0.64f
-                        else -> 0.44f
+                        else -> 0.42f
                     }
                     AdaptiveScrollProfile(
                         containerKind = ScrollContainerKind.LIST,

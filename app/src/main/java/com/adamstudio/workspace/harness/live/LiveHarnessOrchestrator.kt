@@ -1803,23 +1803,64 @@ internal class LiveHarnessOrchestrator(
          * keeping header metadata, scrollContainers, and as many complete interactive elements
          * (including bottom-right FABs / action buttons) as fit inside the budget.
          */
-        fun compactSnapshotSafe(full: JSONObject, maxChars: Int = 10_000): JSONObject {
+        fun compactSnapshotSafe(full: JSONObject, maxChars: Int = 12_000): JSONObject {
             val base = compactSnapshot(full)
             val elements = base.optJSONArray("elements") ?: return base
             if (base.toString().length <= maxChars) return base
 
-            val trimmed = JSONArray()
-            val wrapper = JSONObject(base.toString()).put("elements", trimmed)
-            var currentLen = wrapper.toString().length
+            // Rank complete elements so actionable controls (especially short CTA buttons like "Simpan"/"Save")
+            // survive truncation ahead of long passive pin alt-text/caption nodes.
+            val indexed = ArrayList<Pair<Int, JSONObject>>(elements.length())
             for (i in 0 until elements.length()) {
                 val el = elements.optJSONObject(i) ?: continue
-                val elLen = el.toString().length + 1
+                indexed.add(i to el)
+            }
+            val prioritized = indexed.sortedWith(
+                compareBy<Pair<Int, JSONObject>> { (_, el) ->
+                    val label = el.optString("text").ifBlank { el.optString("desc") }.trim()
+                    val normLabel = LiveElementMatcher.normalizeDynamicText(label)
+                    val isCtaKeyword = normLabel.isNotEmpty() && listOf(
+                        "simpan", "save", "download", "unduh", "share", "bagikan",
+                        "bookmark", "favorit", "like", "suka", "ikuti", "follow",
+                        "kirim", "send", "tutup", "close", "izinkan", "allow",
+                    ).any { kw -> LiveElementMatcher.containsWholePhrase(normLabel, kw) }
+                    val isActionable = el.optBoolean("clickable", false) ||
+                        el.optBoolean("editable", false) ||
+                        el.optBoolean("longClickable", false) ||
+                        el.has("checked")
+                    val zone = el.optString("zone")
+                    when {
+                        zone == LiveGeometryGuard.ZONE_MENU_POPUP || zone == LiveGeometryGuard.ZONE_DIALOG -> 0
+                        isCtaKeyword && isActionable -> 0
+                        isCtaKeyword -> 1
+                        isActionable && label.length in 1..28 -> 1
+                        isActionable -> 2
+                        el.optBoolean("scrollable", false) -> 2
+                        else -> 3
+                    }
+                }.thenBy { (origIdx, _) -> origIdx },
+            )
+
+            val selected = ArrayList<Pair<Int, JSONObject>>()
+            val trimmed = JSONArray()
+            val wrapper = JSONObject(base.toString()).put("elements", trimmed)
+            // Reserve space for `"elementsTruncated":true` so final length respects maxChars.
+            var currentLen = wrapper.toString().length + 28
+            var truncated = false
+            for (pair in prioritized) {
+                val elLen = pair.second.toString().length + 1
                 if (currentLen + elLen > maxChars) {
-                    wrapper.put("elementsTruncated", true)
-                    break
+                    truncated = true
+                    continue
                 }
-                trimmed.put(el)
+                selected.add(pair)
                 currentLen += elLen
+            }
+            // Restore original DOM/priority index order for the surviving elements.
+            selected.sortBy { it.first }
+            selected.forEach { trimmed.put(it.second) }
+            if (truncated || trimmed.length() < elements.length()) {
+                wrapper.put("elementsTruncated", true)
             }
             return wrapper
         }

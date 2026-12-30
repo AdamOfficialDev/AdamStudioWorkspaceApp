@@ -206,9 +206,23 @@ internal object LiveActionIntentGuard {
         "dislike", "subscribe", "watch", "visit site",
     )
 
+    private fun hasAnyMediaPhrase(normalizedText: String, terms: Set<String>): Boolean {
+        if (normalizedText.isEmpty()) return false
+        if (hasAnyPhrase(normalizedText, terms)) return true
+        val tokens = normalizedText.split(' ').filter { it.isNotEmpty() }
+        return tokens.any { tok ->
+            val stem = when {
+                tok.endsWith("nya") && tok.length > 5 -> tok.removeSuffix("nya")
+                tok.endsWith("s") && tok.length > 4 -> tok.dropLast(1)
+                else -> tok
+            }
+            stem in terms
+        }
+    }
+
     internal fun isVisualMediaTapIntent(normIntent: String): Boolean {
         if (normIntent.isEmpty()) return false
-        if (!hasAnyPhrase(normIntent, VISUAL_MEDIA_TERMS)) return false
+        if (!hasAnyMediaPhrase(normIntent, VISUAL_MEDIA_TERMS)) return false
         if (hasAnyPhrase(normIntent, HEADER_INTENT_TERMS)) return false
         return true
     }
@@ -407,31 +421,58 @@ internal object LiveActionIntentGuard {
         //    header strip (e.g. tapping Telegram "Discuss" header at y ~ 12% twice!).
         val compoundMarkers = listOf(" terus ", " lalu ", " kemudian ", " habis itu ", " setelah itu ", " then ", " and then ")
         val isCompound = compoundMarkers.any { " $normIntent ".contains(it) }
+        val explicitBrowserBarIntent = hasAnyPhrase(
+            normIntent,
+            setOf("url", "address", "alamat web", "omnibox", "link", "situs baru", "bar browser", "address bar"),
+        )
+        val hasBrowserChromeOnScreen = screenNodes.any {
+            LiveGeometryGuard.isBrowserChromeOrOmniboxZone(it.zone)
+        }
+        val normHitForMedia = LiveElementMatcher.normalizeDynamicText(cleanHit)
+        val hitNode = if (cleanHit.isNotEmpty()) {
+            screenNodes.firstOrNull { node ->
+                val lbl = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
+                lbl.isNotEmpty() && lbl == normHitForMedia
+            }
+        } else null
+        val hitZoneIsBrowserBar = hitNode != null && LiveGeometryGuard.isBrowserChromeOrOmniboxZone(hitNode.zone)
+
         if (isCoordinateTap && !isCompound && isVisualMediaTapIntent(normIntent)) {
             val effectiveScreenH = screenH.takeIf { it > 0 }
                 ?: screenNodes.firstOrNull { it.observedScreenH > 0 }?.observedScreenH
                 ?: 0
-            val normHitForMedia = LiveElementMatcher.normalizeDynamicText(cleanHit)
             val hitMentionsMedia = normHitForMedia.isNotEmpty() && hasAnyPhrase(normHitForMedia, VISUAL_MEDIA_TERMS)
-            val hitNode = if (cleanHit.isNotEmpty()) {
-                screenNodes.firstOrNull { node ->
-                    val lbl = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
-                    lbl.isNotEmpty() && lbl == normHitForMedia
-                }
-            } else null
-            val inTopHeaderStrip = (tapPy != null && effectiveScreenH > 0 && tapPy <= (effectiveScreenH * 0.16f).toInt()) ||
+            // In browsers (Chrome + site header/search bar stacked underneath), top controls reach ~22% of viewport height.
+            val topHeaderRatio = if (hasBrowserChromeOnScreen) 0.22f else 0.16f
+            val inTopHeaderStrip = (tapPy != null && effectiveScreenH > 0 && tapPy <= (effectiveScreenH * topHeaderRatio).toInt()) ||
                 hitNode?.zone == LiveGeometryGuard.ZONE_TOP_BAR ||
-                (hitNode != null && effectiveScreenH > 0 && hitNode.rect.bottom > 0 && hitNode.rect.bottom <= (effectiveScreenH * 0.16f).toInt())
-            if (inTopHeaderStrip && !hitMentionsMedia) {
-                val displayHit = cleanHit.ifBlank { "area header atas" }
+                hitZoneIsBrowserBar ||
+                (hitNode != null && effectiveScreenH > 0 && hitNode.rect.bottom > 0 && hitNode.rect.bottom <= (effectiveScreenH * topHeaderRatio).toInt())
+            if ((inTopHeaderStrip || hitZoneIsBrowserBar) && !hitMentionsMedia && !explicitBrowserBarIntent) {
+                val displayHit = cleanHit.ifBlank { if (hitZoneIsBrowserBar) "address bar browser" else "area header atas" }
                 return GuardDecision(
                     blocked = true,
                     category = "media_target_header_mismatch",
                     matchedLabel = displayHit,
                     wrongTargetBlocked = true,
-                    reason = "WRONG_TARGET_BLOCKED: Pengguna meminta mengetuk gambar/media (\"$cleanIntent\"), bukan header/top bar \"$displayHit\". Panggil observe_screen ulang dan arahkan tap_screen tepat ke area konten tempat gambar berada — jangan klaim gambar sudah diklik.",
+                    reason = "WRONG_TARGET_BLOCKED: Pengguna meminta mengetuk gambar/media (\"$cleanIntent\"), bukan header/address bar/kolom pencarian \"$displayHit\". Gunakan koordinat normalized x/y (0..1000) atau observe_screen ulang dan arahkan tap_screen tepat ke area konten gambar — jangan klaim gambar sudah diklik.",
                 )
             }
+        }
+
+        // 0b) Protect against accidental taps on the browser omnibox when user asks for in-page actions (Simpan/Save/Like/Share/etc.).
+        val asksInPageAction = hasAnyPhrase(
+            normIntent,
+            setOf("simpan", "save", "download", "unduh", "like", "suka", "share", "bagikan", "bookmark", "favorit", "komentar", "comment", "pin"),
+        )
+        if (!isCompound && !explicitBrowserBarIntent && asksInPageAction && hitZoneIsBrowserBar && hitNode.zone == LiveGeometryGuard.ZONE_OMNIBOX) {
+            return GuardDecision(
+                blocked = true,
+                category = "inpage_action_omnibox_mismatch",
+                matchedLabel = cleanHit.ifBlank { "address bar browser" },
+                wrongTargetBlocked = true,
+                reason = "WRONG_TARGET_BLOCKED: Pengguna meminta aksi dalam halaman (\"$cleanIntent\"), bukan mengetuk address bar browser \"$cleanHit\". Periksa elemen WebView / frame terbaru untuk menemukan tombol tersebut.",
+            )
         }
 
         if (cleanHit.isEmpty() || screenNodes.isEmpty()) return GuardDecision.ALLOW

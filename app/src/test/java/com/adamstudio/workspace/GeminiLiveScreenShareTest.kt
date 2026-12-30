@@ -1644,10 +1644,10 @@ class GeminiLiveScreenShareTest {
     }
 
     @Test
-    fun `low-latency frame gating signature detection default 768px and queueSize backpressure work accurately`() {
-        assertEquals(768, LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX)
+    fun `low-latency frame gating signature detection default 1024px and queueSize backpressure work accurately`() {
+        assertEquals(1024, LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX)
         val scaled = LiveScreenFrameEncoder.calculateScaledSize(1080, 2400, LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX)
-        assertEquals(768, scaled.height)
+        assertEquals(1024, scaled.height)
         assertEquals(0, scaled.width % 2)
 
         assertTrue(LiveScreenFrameEncoder.shouldSendFrame(1000L, 0L, 450L, 2000L, forced = false, signatureChanged = false))
