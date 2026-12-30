@@ -97,6 +97,7 @@ object LiveFastCommandRouter {
         "pengaturan",
         "settings",
         "setting",
+        "settingan",
         "video settings",
         "pengaturan video",
         "player settings",
@@ -552,11 +553,21 @@ object LiveFastCommandRouter {
             "setelan",
             "pengaturan",
             "setting",
+            "settingan",
             "settings",
+            "menu setting",
+            "menu settingan",
             "menu setelan",
             "menu pengaturan",
+            "halaman setting",
+            "halaman settingan",
             "halaman setelan",
             "halaman pengaturan",
+            "setelan aplikasi",
+            "pengaturan aplikasi",
+            "app settings",
+            "account settings",
+            "pengaturan akun",
             "gerigi",
             "gear",
             "icon gerigi",
@@ -689,7 +700,7 @@ object LiveFastCommandRouter {
             return null
         }
         // Avoid hijacking generic system phrases already handled above.
-        if (rawTarget in setOf("setelan", "pengaturan", "setting", "settings", "komentar", "comment", "profil", "profile", "menu")) {
+        if (rawTarget in setOf("setelan", "pengaturan", "setting", "settingan", "settings", "komentar", "comment", "profil", "profile", "menu")) {
             return null
         }
         val explicitAppPhrase = prefix.contains("aplikasi") || prefix.contains("app")
@@ -931,7 +942,7 @@ object LiveFastCommandRouter {
                 setOf("fb", "facebook"),
                 setOf("tg", "telegram", "tele"),
                 setOf("gm", "gmail"),
-                setOf("pengaturan", "setelan", "setting", "settings"),
+                setOf("pengaturan", "setelan", "setting", "settingan", "settings"),
                 setOf("peta", "maps", "google maps"),
                 setOf("kamera", "camera"),
                 setOf("galeri", "gallery", "photos", "foto"),

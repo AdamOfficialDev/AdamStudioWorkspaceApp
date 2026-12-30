@@ -61,11 +61,33 @@ object LiveGeometryGuard {
         val v = viewId.trim().lowercase()
         val r = roleHint.trim().lowercase()
         val p = paneTitle.trim().lowercase()
-        if (r.contains("dialog") || r.contains("alertdialog") || r == "menu" || r.contains("navigation")) return true
+        if (r.contains("dialog") || r.contains("alertdialog") || r == "menu" || r.contains("drawer") || r.contains("navigation")) return true
         if (c.contains("dialog") || c.contains("popupwindow") || c.contains("drawerlayout") || c.contains("bottomsheet")) return true
-        val tokenMatch = listOf("drawer", "modal", "dialog", "popover", "dropdown", "overlay_panel", "side_panel", "bottom_sheet", "action_sheet", "context_menu")
+        val tokenMatch = listOf(
+            "drawer", "modal", "dialog", "popover", "dropdown", "overlay_panel",
+            "side_panel", "bottom_sheet", "action_sheet", "context_menu",
+            "popup_menu", "profile_menu", "user_menu", "side_nav", "overlay-panel",
+            "anchored_menu",
+        )
         if (tokenMatch.any { v.contains(it) || p.contains(it) }) return true
         return hasHeadingOrMenuSignals && (v.contains("menu") || v.contains("nav"))
+    }
+
+    /**
+     * Computes deterministic descending Z-order sort score for accessibility windows, combining
+     * active/focused flags, window type, and real Android [windowLayer] (`AccessibilityWindowInfo.layer`).
+     * Passive system bars stay below interactive app windows even when their OS overlay layer is higher.
+     */
+    fun computeWindowSortScore(
+        isActive: Boolean,
+        isFocused: Boolean,
+        typeScore: Int,
+        windowLayer: Int,
+    ): Long {
+        val activeBoost = if (isActive) 1_000_000L else 0L
+        val focusBoost = if (isFocused) 500_000L else 0L
+        val clampedLayer = windowLayer.coerceIn(0, 9_999).toLong()
+        return activeBoost + focusBoost + (typeScore.toLong() * 10_000L) + clampedLayer
     }
 
     data class ZOrderLayerBox(
@@ -74,6 +96,8 @@ object LiveGeometryGuard {
         val inDialogOrDrawer: Boolean,
         val blocksClicks: Boolean,
         val windowPriority: Int = 0,
+        /** True only for a multi-window popup/dialog root backdrop box so it occludes lower windows without self-occluding its own children. */
+        val isWindowBackdrop: Boolean = false,
     )
 
     /**
@@ -95,6 +119,7 @@ object LiveGeometryGuard {
             if (!layer.rect.contains(px, py)) continue
             if (layer.windowPriority > candidateWindowPriority) return true
             if (layer.windowPriority == candidateWindowPriority) {
+                if (layer.isWindowBackdrop) continue
                 if (layer.inDialogOrDrawer && !candidateInDialog) return true
                 if (layer.inDialogOrDrawer == candidateInDialog && layer.domOrder > candidateDomOrder) return true
             }

@@ -2289,13 +2289,18 @@ internal class LiveSessionCoordinator(
             cancelActiveUiMissions("Digantikan oleh perintah baru pengguna.")
         }
         val batchCompletedTargetTap = java.util.concurrent.atomic.AtomicBoolean(false)
+        var predecessorJob: Job? = null
         for (call in calls) {
             val canonicalIncoming = LiveToolRegistry.resolve(call.name)?.name ?: call.name.trim()
             val jobKey = call.id.ifBlank { "${call.name}_${UUID.randomUUID()}" }
             activeToolNames[jobKey] = canonicalIncoming
+            val waitBeforeRun = predecessorJob
             val job = host.scope.launch(Dispatchers.IO) {
                 activeToolCount.incrementAndGet()
                 try {
+                    // Enforce strict FIFO order within a tool batch before acquiring toolExecutionMutex
+                    // so sibling calls cannot overtake earlier calls on Dispatchers.IO.
+                    waitBeforeRun?.join()
                     // Category A.1 fix: serialize batched UI/device tool execution so concurrent calls
                     // cannot race on Accessibility gestures or lastIndexedNodes.clear().
                     toolExecutionMutex.withLock {
@@ -2553,6 +2558,7 @@ internal class LiveSessionCoordinator(
                 }
             }
             activeToolJobs[jobKey] = job
+            predecessorJob = job
         }
     }
 

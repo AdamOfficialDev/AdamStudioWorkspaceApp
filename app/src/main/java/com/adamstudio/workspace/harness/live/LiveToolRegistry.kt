@@ -18,7 +18,7 @@ object LiveToolRegistry {
             aliases = setOf("get_screen_elements"),
             description = "WAJIB dibaca sebelum mengetuk/mengetik/menggulir layar. Memindai seluruh jendela aktif (aplikasi, dialog, popup, keyboard) dalam koordinat fisik per-piksel (px, py, pixelBounds, screenWidthPx x screenHeightPx, orientation portrait/landscape, rotationDegrees) sekaligus 0–1000 (real_display_0_1000), beserta scrollContainers (scrollAxis: vertical/horizontal/both).",
             params = listOf(
-                LiveToolParamSpec("max_elements", "INTEGER", "Maksimal jumlah elemen (10–120, default 90)."),
+                LiveToolParamSpec("max_elements", "INTEGER", "Maksimal jumlah elemen (10–160, default 90)."),
             ),
         ),
         LiveToolDescriptor(

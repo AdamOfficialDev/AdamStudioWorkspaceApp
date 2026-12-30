@@ -128,7 +128,10 @@ internal class LiveHarnessOrchestrator(
 
         var result = when (canonical) {
             "observe_screen" -> withAccessibility("Membaca layar…") { svc ->
-                svc.dumpScreenElements(args.optInt("max_elements", LiveDeviceControlService.DEFAULT_MAX_ELEMENTS).coerceIn(10, 120))
+                svc.dumpScreenElements(
+                    args.optInt("max_elements", LiveDeviceControlService.DEFAULT_MAX_ELEMENTS)
+                        .coerceIn(10, LiveDeviceControlService.HARD_MAX_ELEMENTS),
+                )
             }
             "tap_node" -> {
                 if (!args.has("index") || args.isNull("index")) {
@@ -238,21 +241,34 @@ internal class LiveHarnessOrchestrator(
                 }
             }
             "double_tap" -> {
-                val x = if (args.has("x") && !args.isNull("x")) args.optDouble("x", Double.NaN).takeIf { !it.isNaN() } else null
-                val y = if (args.has("y") && !args.isNull("y")) args.optDouble("y", Double.NaN).takeIf { !it.isNaN() } else null
-                val px = if (args.has("px") && !args.isNull("px")) args.optDouble("px", Double.NaN).takeIf { !it.isNaN() } else null
-                val py = if (args.has("py") && !args.isNull("py")) args.optDouble("py", Double.NaN).takeIf { !it.isNaN() } else null
-                val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
-                if ((px == null || py == null) && (x == null || y == null)) {
+                if (effectiveIntent.isNotBlank() && !LiveActionIntentGuard.hasExplicitDoubleTapIntent(effectiveIntent)) {
                     LiveActionExecutionResult(
-                        summaryLabel = "Double tap gagal",
-                        responseJson = JSONObject().put("ok", false).put("error", "Koordinat px/py atau x/y wajib diisi."),
+                        summaryLabel = "Double tap diblokir",
+                        responseJson = JSONObject()
+                            .put("ok", false)
+                            .put("blockedByIntentGuard", true)
+                            .put(
+                                "error",
+                                "BLOCKED_BY_INTENT_GUARD: Aksi double_tap diblokir karena pengguna tidak meminta ketuk dua kali (perintah pengguna: \"$effectiveIntent\"). Gunakan single tap (tap_node / tap_element) atau berhenti di posisi kursor saat ini.",
+                            ),
                     )
                 } else {
-                    val labelX = (px ?: x!!).roundToInt()
-                    val labelY = (py ?: y!!).roundToInt()
-                    withAccessibility("Ketuk 2× ($labelX, $labelY)") { svc ->
-                        svc.doubleTapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                    val x = if (args.has("x") && !args.isNull("x")) args.optDouble("x", Double.NaN).takeIf { !it.isNaN() } else null
+                    val y = if (args.has("y") && !args.isNull("y")) args.optDouble("y", Double.NaN).takeIf { !it.isNaN() } else null
+                    val px = if (args.has("px") && !args.isNull("px")) args.optDouble("px", Double.NaN).takeIf { !it.isNaN() } else null
+                    val py = if (args.has("py") && !args.isNull("py")) args.optDouble("py", Double.NaN).takeIf { !it.isNaN() } else null
+                    val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
+                    if ((px == null || py == null) && (x == null || y == null)) {
+                        LiveActionExecutionResult(
+                            summaryLabel = "Double tap gagal",
+                            responseJson = JSONObject().put("ok", false).put("error", "Koordinat px/py atau x/y wajib diisi."),
+                        )
+                    } else {
+                        val labelX = (px ?: x!!).roundToInt()
+                        val labelY = (py ?: y!!).roundToInt()
+                        withAccessibility("Ketuk 2× ($labelX, $labelY)") { svc ->
+                            svc.doubleTapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                        }
                     }
                 }
             }
@@ -1406,12 +1422,16 @@ internal class LiveHarnessOrchestrator(
             ),
     )
 
-    private fun maybeBlockAmbiguousSettingsExit(
+    internal fun maybeBlockAmbiguousSettingsExit(
         requestedTarget: String,
         isSettingsTool: Boolean,
         explicitSystem: Boolean,
     ): LiveActionExecutionResult? {
-        if (explicitSystem) return null
+        val liveUtterance = runtime.activeUserUtteranceProvider?.invoke().orEmpty().trim()
+        val effectiveExplicitSystem = explicitSystem && (
+            liveUtterance.isBlank() || hasExplicitSystemSettingsIntent(liveUtterance)
+        )
+        if (effectiveExplicitSystem) return null
         val ambiguous = if (isSettingsTool) {
             isAmbiguousSettingsPage(requestedTarget)
         } else {
@@ -1449,6 +1469,7 @@ internal class LiveHarnessOrchestrator(
     companion object {
         private val AMBIGUOUS_SETTINGS_NAMES = setOf(
             "setting",
+            "settingan",
             "settings",
             "pengaturan",
             "setelan",
@@ -1458,19 +1479,49 @@ internal class LiveHarnessOrchestrator(
             "account settings",
             "pengaturan akun",
             "buka setting",
+            "buka settingan",
             "buka setelan",
             "buka pengaturan",
+            "klik setting",
+            "klik settingan",
+            "klik setelan",
+            "klik pengaturan",
+            "menu setting",
+            "menu settingan",
+            "halaman setting",
+            "halaman settingan",
         )
         private val AMBIGUOUS_SETTINGS_PAGES = setOf(
             "",
             "main",
             "setting",
+            "settingan",
             "settings",
             "pengaturan",
             "setelan",
             "umum",
             "general",
         )
+
+        private val SYSTEM_SETTINGS_INTENT_MARKERS = listOf(
+            "pengaturan hp", "pengaturan android", "pengaturan sistem", "pengaturan ponsel", "pengaturan perangkat",
+            "setelan hp", "setelan android", "setelan sistem", "setelan ponsel", "setelan perangkat",
+            "setting hp", "setting android", "setting sistem", "settingan hp", "settingan android", "settingan sistem",
+            "settings hp", "settings android", "android settings", "system settings", "phone settings", "device settings",
+            "hp", "android", "sistem", "system", "ponsel", "device", "phone",
+        )
+
+        /**
+         * Verifies whether a live user utterance genuinely asked for Android OS/system Settings
+         * (preventing LLM-hallucinated `is_system_explicit=true` from escaping WhatsApp/TikTok/etc.).
+         */
+        fun hasExplicitSystemSettingsIntent(userUtterance: String): Boolean {
+            val norm = LiveElementMatcher.normalizeDynamicText(userUtterance)
+            if (norm.isEmpty()) return false
+            return SYSTEM_SETTINGS_INTENT_MARKERS.any { marker ->
+                LiveElementMatcher.containsWholePhrase(norm, marker)
+            }
+        }
         private val SYSTEM_SETTINGS_PACKAGES = setOf(
             "com.android.settings",
             "com.samsung.android.settings",

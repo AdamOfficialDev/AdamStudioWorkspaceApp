@@ -233,6 +233,61 @@ internal object LiveActionIntentGuard {
             normIntent.contains("go to ")
     }
 
+    private val COMPLAINT_OR_META_PATTERNS = listOf(
+        "dua kali ngeklik", "ngeklik dua kali", "ngapain dua kali", "lu dua kali", "kamu dua kali",
+        "kenapa dua kali", "kok dua kali", "tadi dua kali", "malah dua kali",
+        "ngeklik terus", "klik terus", "setiap gerak", "ketuk terus", "mati lagi", "malah mati",
+        "salah klik", "kok ke sini", "bukan itu", "jangan ngeklik", "jangan klik", "jangan gerak",
+        "jangan double tap", "jangan double click",
+    )
+
+    private val COMPLAINT_CUE_TOKENS = setOf(
+        "kenapa", "kok", "kan", "ngapain", "malah", "tadi", "jangan", "bukan", "salah",
+    )
+
+    private val EXPLICIT_IMPERATIVE_ACTION_WORDS = setOf(
+        "buka", "bukain", "masuk", "klik", "ketuk", "tap", "double", "pencet", "tekan", "aktifkan",
+        "aktifin", "nyalakan", "matikan", "nonaktifkan", "scroll", "geser", "kembali", "back",
+        "open", "go", "click", "press", "enable", "disable", "turn", "toggle", "ulangi", "ulang", "retry",
+    )
+
+    internal fun isComplaintOrMetaFeedbackUtterance(normIntent: String): Boolean {
+        if (normIntent.isEmpty()) return false
+        val tokens = normIntent.split(' ').filter { it.isNotEmpty() }
+        val mentionsNegatedAction = normIntent.contains("jangan klik") ||
+            normIntent.contains("jangan ngeklik") ||
+            normIntent.contains("jangan gerak") ||
+            normIntent.contains("jangan double tap") ||
+            normIntent.contains("jangan double click")
+        if (mentionsNegatedAction) return true
+        val hasComplaintPhrase = COMPLAINT_OR_META_PATTERNS.any { normIntent.contains(it) }
+        val hasComplainedDoubleTap = (
+            normIntent.contains("double tap") ||
+                normIntent.contains("double click") ||
+                normIntent.contains("klik dua kali") ||
+                normIntent.contains("ketuk dua kali")
+            ) && tokens.any { it in COMPLAINT_CUE_TOKENS }
+        if (!hasComplaintPhrase && !hasComplainedDoubleTap) return false
+        // Allow genuine imperative commands that happen to mention a phrase (e.g. "buka setting bukan itu", "ulangi klik read receipt").
+        val startsWithImperative = tokens.firstOrNull() in EXPLICIT_IMPERATIVE_ACTION_WORDS
+        val hasRetryVerb = tokens.any { it in setOf("ulangi", "ulang", "retry", "perbaiki", "betulkan") }
+        if (hasRetryVerb) return false
+        return !startsWithImperative || hasComplainedDoubleTap
+    }
+
+    private val EXPLICIT_DOUBLE_TAP_MARKERS = listOf(
+        "double tap", "double click", "ketuk dua kali", "klik dua kali", "tap dua kali",
+        "pencet dua kali", "tekan dua kali", "ketuk 2 kali", "klik 2 kali", "tap 2 kali",
+        "2x", "2 kali", "perbesar", "zoom in", "zoom",
+    )
+
+    internal fun hasExplicitDoubleTapIntent(userIntent: String): Boolean {
+        val norm = LiveElementMatcher.normalizeDynamicText(userIntent)
+        if (norm.isEmpty()) return false
+        if (isComplaintOrMetaFeedbackUtterance(norm)) return false
+        return EXPLICIT_DOUBLE_TAP_MARKERS.any { LiveElementMatcher.containsWholePhrase(norm, it) }
+    }
+
     /**
      * Checks whether tapping a UI element labeled [targetLabel] is explicitly authorized by
      * [userIntent]. When [userIntent] is blank (e.g., direct low-level unit test or routine with
@@ -249,6 +304,17 @@ internal object LiveActionIntentGuard {
         val normLabel = LiveElementMatcher.normalizeDynamicText(cleanLabel)
         val normIntent = LiveElementMatcher.normalizeDynamicText(cleanIntent)
         if (normLabel.isEmpty() || normIntent.isEmpty()) return GuardDecision.ALLOW
+
+        // 0) Pure complaint / meta-feedback guard (e.g. "kan lu dua kali ngekliknya",
+        //    "lu ngapain dua kali sih", "ngeklik terus setiap gerak") must NEVER trigger stray taps.
+        if (isComplaintOrMetaFeedbackUtterance(normIntent)) {
+            return GuardDecision(
+                blocked = true,
+                category = "complaint_no_unsolicited_tap",
+                matchedLabel = cleanLabel,
+                reason = "BLOCKED_BY_INTENT_GUARD: Pengguna sedang mengoreksi/mengeluh (\"$cleanIntent\") dan tidak meminta mengetuk \"$cleanLabel\". BERHENTI di posisi kursor saat ini dan jawab singkat dengan jujur tanpa mengetuk layar.",
+            )
+        }
 
         val intentHasBulkScope = hasAnyPhrase(normIntent, BULK_SCOPE_TERMS)
         val labelHasBulkScope = hasAnyPhrase(normLabel, BULK_SCOPE_TERMS)
@@ -324,6 +390,16 @@ internal object LiveActionIntentGuard {
 
         val normIntent = LiveElementMatcher.normalizeDynamicText(cleanIntent)
         if (normIntent.isEmpty()) return GuardDecision.ALLOW
+
+        if (isComplaintOrMetaFeedbackUtterance(normIntent)) {
+            return GuardDecision(
+                blocked = true,
+                category = "complaint_no_unsolicited_tap",
+                matchedLabel = cleanHit.ifBlank { "layar" },
+                wrongTargetBlocked = true,
+                reason = "BLOCKED_BY_INTENT_GUARD: Pengguna sedang mengoreksi/mengeluh (\"$cleanIntent\") dan tidak meminta mengetuk layar. BERHENTI dan biarkan kursor diam di posisi terakhir.",
+            )
+        }
 
         // 0) Media-vs-TopBar/Header guard for raw coordinate taps:
         //    When the user explicitly asks to tap an image/photo/chart/media item (and did NOT ask

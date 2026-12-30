@@ -178,7 +178,14 @@ internal open class LiveDeviceActionExecutor(
             val args = runCatching {
                 if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
             }.getOrDefault(JSONObject())
-            return handleOpenAppFast(args.optString("app_name"))
+            val appName = args.optString("app_name")
+            val explicitSystem = args.optBoolean("is_system_explicit", false)
+            orchestrator.maybeBlockAmbiguousSettingsExit(
+                requestedTarget = appName,
+                isSettingsTool = false,
+                explicitSystem = explicitSystem,
+            )?.let { return it }
+            return handleOpenAppFast(appName)
         }
         return orchestrator.executeStepFast(name, argsJson).result
     }

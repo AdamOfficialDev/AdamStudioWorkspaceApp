@@ -779,17 +779,21 @@ open class LiveDeviceControlService : AccessibilityService() {
         val (_, screenH) = screenDimensions()
 
         if (winList.isNotEmpty()) {
-            // Order: active/focused app windows & dialogs first, then other visible app/system windows.
+            // Order: active/focused app windows & higher Android Z-order layers first.
             val sorted = winList.sortedByDescending { win ->
-                val activeBoost = if (win.isActive) 100 else 0
-                val focusBoost = if (win.isFocused) 50 else 0
                 val typeScore = when (win.type) {
                     AccessibilityWindowInfo.TYPE_APPLICATION -> 30
                     AccessibilityWindowInfo.TYPE_INPUT_METHOD -> 20
                     AccessibilityWindowInfo.TYPE_SYSTEM -> 10
                     else -> 5
                 }
-                activeBoost + focusBoost + typeScore
+                val layer = runCatching { win.layer }.getOrDefault(0)
+                LiveGeometryGuard.computeWindowSortScore(
+                    isActive = win.isActive,
+                    isFocused = win.isFocused,
+                    typeScore = typeScore,
+                    windowLayer = layer,
+                )
             }
             val hasAppWindow = winList.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             val statusBarH = resolveStatusBarHeightPx()
@@ -860,16 +864,30 @@ open class LiveDeviceControlService : AccessibilityService() {
         if (roots.isEmpty()) return ""
         val sb = StringBuilder(256)
         var count = 0
-        val maxSamples = 24
+        val maxSamples = 32
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 14 || count >= maxSamples) return
+            if (node == null || depth > 18 || count >= maxSamples) return
             if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) return
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
-            if (t.isNotEmpty() || d.isNotEmpty() || node.isClickable) {
+            val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { node.stateDescription?.toString()?.trim().orEmpty() }.getOrDefault("")
+            } else {
+                ""
+            }
+            val cls = node.className?.toString().orEmpty()
+            val isProgress = cls.contains("ProgressBar", ignoreCase = true) || cls.contains("Spinner", ignoreCase = true)
+            val checkable = runCatching { node.isCheckable }.getOrDefault(false)
+            val checked = if (checkable) runCatching { node.isChecked }.getOrDefault(false) else false
+            val selected = runCatching { node.isSelected }.getOrDefault(false)
+            if (t.isNotEmpty() || d.isNotEmpty() || stateDesc.isNotEmpty() || node.isClickable || checkable || isProgress) {
                 val r = Rect().also { node.getBoundsInScreen(it) }
-                sb.append(t.take(18)).append(':').append(d.take(14)).append('@')
-                    .append(r.left / 16).append(',').append(r.top / 16).append('|')
+                sb.append(t.take(18)).append(':').append(d.take(14))
+                    .append(':').append(stateDesc.take(10))
+                    .append(':').append(if (checkable) (if (checked) '1' else '0') else '-')
+                    .append(if (selected) 's' else '-')
+                    .append(if (isProgress) 'p' else '-')
+                    .append('@').append(r.left / 16).append(',').append(r.top / 16).append('|')
                 count += 1
             }
             for (i in 0 until node.childCount) {
@@ -882,6 +900,78 @@ open class LiveDeviceControlService : AccessibilityService() {
             walk(first.first, 0)
         }
         return sb.toString()
+    }
+
+    private fun hasVisibleProgressIndicatorNear(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        val rootToScan = runCatching { node.parent }.getOrNull() ?: node
+        var found = false
+        var visited = 0
+        fun walk(cur: AccessibilityNodeInfo?, depth: Int) {
+            if (cur == null || found || depth > 4 || visited >= 32) return
+            visited += 1
+            if (!runCatching { cur.isVisibleToUser }.getOrDefault(true)) return
+            val cls = cur.className?.toString().orEmpty()
+            if (cls.contains("ProgressBar", ignoreCase = true) || cls.contains("Spinner", ignoreCase = true)) {
+                found = true
+                return
+            }
+            for (i in 0 until cur.childCount) {
+                walk(cur.getChild(i), depth + 1)
+                if (found) return
+            }
+        }
+        walk(rootToScan, 0)
+        return found
+    }
+
+    private fun isAsyncToggleTarget(target: AccessibilityNodeInfo?, snapshot: IndexedScreenNode?): Boolean {
+        if (snapshot?.checkable == true) return true
+        if (target == null) return false
+        if (runCatching { target.isCheckable }.getOrDefault(false)) return true
+        return findSingleDescendantCheckableState(target) != null
+    }
+
+    /**
+     * Waits briefly after `ACTION_CLICK` returns `false` before deciding whether the tap failed
+     * silently vs already triggered a UI transition or async network toggle spinner.
+     * Prevents double-tapping switches (e.g. WhatsApp Read receipts turning ON then OFF).
+     */
+    private suspend fun verifyFalseActionClickAlreadyTookEffect(
+        beforeSig: String,
+        clickedNode: AccessibilityNodeInfo?,
+        snapshot: IndexedScreenNode?,
+        beforeCheckedState: Boolean?,
+    ): Boolean {
+        val isToggle = isAsyncToggleTarget(clickedNode, snapshot)
+        val totalWaitMs = if (isToggle) 360L else 280L
+        val sliceMs = 70L
+        var waited = 0L
+        while (waited < totalWaitMs) {
+            if (waited > 0L) {
+                delay(sliceMs)
+            }
+            val afterSig = captureQuickScreenSignature()
+            if (beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig) {
+                return true
+            }
+            if (clickedNode != null) {
+                runCatching { clickedNode.refresh() }
+                if (beforeCheckedState != null) {
+                    val nowChecked = if (runCatching { clickedNode.isCheckable }.getOrDefault(false)) {
+                        runCatching { clickedNode.isChecked }.getOrDefault(beforeCheckedState)
+                    } else {
+                        findSingleDescendantCheckableState(clickedNode) ?: beforeCheckedState
+                    }
+                    if (nowChecked != beforeCheckedState) return true
+                }
+                if (hasVisibleProgressIndicatorNear(clickedNode)) {
+                    return true
+                }
+            }
+            waited += sliceMs
+        }
+        return false
     }
 
     private fun recordUnifiedTapDiagnostics(
@@ -1015,13 +1105,18 @@ open class LiveDeviceControlService : AccessibilityService() {
             val priority: Int,
             val snapshot: IndexedScreenNode,
             val json: JSONObject,
+            val domOrder: Int = 0,
+            val inDialogOrDrawer: Boolean = false,
+            val windowPriority: Int = 0,
         )
 
         val displayMetrics = resolveActiveDisplayMetrics()
         val screenW = displayMetrics.widthPx.coerceAtLeast(320)
         val screenH = displayMetrics.heightPx.coerceAtLeast(320)
+        val screenArea = screenW.toLong() * screenH.toLong()
         val (frameW, frameH) = activeFrameDimensions()
         val drafts = mutableListOf<DraftEntry>()
+        val layerBoxes = mutableListOf<LiveGeometryGuard.ZOrderLayerBox>()
         val seenKeys = HashSet<String>()
         val activeWindowTitles = mutableListOf<String>()
         val digestLines = if (includeDigest) LinkedHashSet<String>() else null
@@ -1032,6 +1127,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         var hasOmniboxInTree = false
         var hasWebContentInTree = false
         var activePageHost = ""
+        var domCounter = 0
         val totalRoots = roots.size
 
         fun visit(
@@ -1041,6 +1137,8 @@ open class LiveDeviceControlService : AccessibilityService() {
             winPkg: String,
             ancestorInWebView: Boolean,
             windowIsPopupOrDialog: Boolean,
+            ancestorInDialog: Boolean,
+            windowPriority: Int,
         ) {
             if (node == null || depth > MAX_TREE_DEPTH || drafts.size >= INTERNAL_SCAN_LIMIT) return
             val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
@@ -1102,11 +1200,39 @@ open class LiveDeviceControlService : AccessibilityService() {
             }
 
             val shortViewId = rawViewId.substringAfter(":id/", rawViewId.substringAfterLast('/'))
-            val className = node.className?.toString()?.substringAfterLast('.').orEmpty()
+            val rawClassName = node.className?.toString().orEmpty()
+            val className = rawClassName.substringAfterLast('.')
             val curInWebView = ancestorInWebView ||
-                LiveGeometryGuard.isWebViewContainerClass(node.className?.toString().orEmpty())
+                LiveGeometryGuard.isWebViewContainerClass(rawClassName)
             if (curInWebView) {
                 hasWebContentInTree = true
+            }
+            val roleHint = runCatching {
+                node.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString().orEmpty()
+            }.getOrDefault("")
+            val myDomOrder = ++domCounter
+            val isOwnDialogContainer = LiveGeometryGuard.isModalOrDrawerContainer(
+                className = rawClassName,
+                viewId = shortViewId,
+                roleHint = roleHint,
+                paneTitle = paneTitle,
+            )
+            val curInDialog = ancestorInDialog || windowIsPopupOrDialog || isOwnDialogContainer
+            if (isOwnDialogContainer && winType == "app" && depth > 0) {
+                val containerRect = Rect().also { node.getBoundsInScreen(it) }
+                val containerArea = containerRect.width().coerceAtLeast(0).toLong() *
+                    containerRect.height().coerceAtLeast(0).toLong()
+                if (containerArea in ((screenArea * 2L) / 100L)..screenArea) {
+                    layerBoxes.add(
+                        LiveGeometryGuard.ZOrderLayerBox(
+                            rect = containerRect,
+                            domOrder = myDomOrder,
+                            inDialogOrDrawer = true,
+                            blocksClicks = true,
+                            windowPriority = windowPriority,
+                        ),
+                    )
+                }
             }
             val inputType = runCatching { node.inputType }.getOrDefault(0)
             val isUriInput = (inputType and android.text.InputType.TYPE_MASK_VARIATION) ==
@@ -1188,8 +1314,8 @@ open class LiveDeviceControlService : AccessibilityService() {
                     }
                     val nodeZone = when {
                         isOmnibox -> LiveGeometryGuard.ZONE_OMNIBOX
+                        curInDialog -> LiveGeometryGuard.ZONE_MENU_POPUP
                         curInWebView -> LiveGeometryGuard.ZONE_WEBVIEW_CONTENT
-                        windowIsPopupOrDialog -> LiveGeometryGuard.ZONE_MENU_POPUP
                         LiveGeometryGuard.isBrowserChromeNode(
                             viewId = shortViewId,
                             rect = clampedRect,
@@ -1220,6 +1346,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                             clampedRect.width() <= (screenW * 0.35f).toInt() &&
                             clampedRect.height() <= (screenH * 0.16f).toInt()
                         val priority = when {
+                            curInDialog && (hasSemantics || isInteractive) && !isFullScreen -> -1
                             hasSemantics && !isFullScreen -> 0
                             isCompactActionControl -> 0
                             (clickable || editable || longClickable || effectiveCheckable) && !isFullScreen -> 1
@@ -1301,7 +1428,16 @@ open class LiveDeviceControlService : AccessibilityService() {
                             obj.put("zone", nodeZone)
                         }
                         if (winType != "app") obj.put("window", winType)
-                        drafts.add(DraftEntry(priority = priority, snapshot = nodeSnapshot, json = obj))
+                        drafts.add(
+                            DraftEntry(
+                                priority = priority,
+                                snapshot = nodeSnapshot,
+                                json = obj,
+                                domOrder = myDomOrder,
+                                inDialogOrDrawer = curInDialog,
+                                windowPriority = windowPriority,
+                            ),
+                        )
                     }
                 }
             }
@@ -1309,11 +1445,21 @@ open class LiveDeviceControlService : AccessibilityService() {
             val count = node.childCount
             for (i in 0 until count) {
                 if (drafts.size >= INTERNAL_SCAN_LIMIT) break
-                visit(node.getChild(i), depth + 1, winType, winPkg, curInWebView, windowIsPopupOrDialog)
+                visit(
+                    node = node.getChild(i),
+                    depth = depth + 1,
+                    winType = winType,
+                    winPkg = winPkg,
+                    ancestorInWebView = curInWebView,
+                    windowIsPopupOrDialog = windowIsPopupOrDialog,
+                    ancestorInDialog = curInDialog,
+                    windowPriority = windowPriority,
+                )
             }
         }
 
-        for ((root, winType) in roots) {
+        for ((idx, pair) in roots.withIndex()) {
+            val (root, winType) = pair
             if (drafts.size >= INTERNAL_SCAN_LIMIT) break
             val pkg = root.packageName?.toString().orEmpty()
             if (primaryPackage.isEmpty() && winType == "app" && pkg.isNotBlank()) {
@@ -1321,9 +1467,30 @@ open class LiveDeviceControlService : AccessibilityService() {
             }
             val rootRect = Rect().also { root.getBoundsInScreen(it) }
             val winArea = rootRect.width().coerceAtLeast(0).toLong() * rootRect.height().coerceAtLeast(0).toLong()
-            val screenArea = screenW.toLong() * screenH.toLong()
             val isPopupOrDialog = winType == "app" && totalRoots > 1 && winArea in 1L..((screenArea * 78L) / 100L)
-            visit(root, 0, winType, pkg, ancestorInWebView = false, windowIsPopupOrDialog = isPopupOrDialog)
+            val windowPriority = totalRoots - idx
+            if (isPopupOrDialog) {
+                layerBoxes.add(
+                    LiveGeometryGuard.ZOrderLayerBox(
+                        rect = rootRect,
+                        domOrder = Int.MAX_VALUE / 2 + windowPriority,
+                        inDialogOrDrawer = true,
+                        blocksClicks = true,
+                        windowPriority = windowPriority,
+                        isWindowBackdrop = true,
+                    ),
+                )
+            }
+            visit(
+                node = root,
+                depth = 0,
+                winType = winType,
+                winPkg = pkg,
+                ancestorInWebView = false,
+                windowIsPopupOrDialog = isPopupOrDialog,
+                ancestorInDialog = isPopupOrDialog,
+                windowPriority = windowPriority,
+            )
         }
         if (primaryPackage.isEmpty()) {
             primaryPackage = roots.firstOrNull()?.first?.packageName?.toString().orEmpty()
@@ -1358,10 +1525,28 @@ open class LiveDeviceControlService : AccessibilityService() {
             }
         }
 
-        // Prioritize labeled & compact interactive controls over unlabeled/full-screen wrappers so
-        // fast-moving feeds (TikTok/Reels/Shorts) never crowd out right-rail or bottom-bar buttons.
-        val prioritized = drafts
-            .sortedBy { it.priority }
+        // Drop background nodes physically covered by a higher-layer popup/dialog/drawer so the
+        // model strictly sees the topmost interactive layer first (never hidden background tabs/links).
+        val unoccludedDrafts = if (layerBoxes.isNotEmpty()) {
+            drafts.filterNot { entry ->
+                val s = entry.snapshot
+                LiveGeometryGuard.isPointOccludedByHigherLayer(
+                    px = s.px,
+                    py = s.py,
+                    candidateDomOrder = entry.domOrder,
+                    candidateInDialog = entry.inDialogOrDrawer,
+                    candidateWindowPriority = entry.windowPriority,
+                    layers = layerBoxes,
+                )
+            }.ifEmpty { drafts }
+        } else {
+            drafts
+        }
+
+        // Prioritize foreground drawers/popups (-1), then labeled & compact interactive controls so
+        // fast-moving feeds or dense WebView pages (GitHub) never crowd out visible controls.
+        val prioritized = unoccludedDrafts
+            .sortedWith(compareBy<DraftEntry> { it.priority }.thenByDescending { it.inDialogOrDrawer })
             .take(cappedMax)
 
         val collectedNodes = ArrayList<IndexedScreenNode>(prioritized.size)
@@ -1502,13 +1687,13 @@ open class LiveDeviceControlService : AccessibilityService() {
         val boundedDuration = durationMs.coerceIn(40L, 2_000L)
         val isLongPress = boundedDuration >= 450L
         val actionLabel = if (isLongPress) "Tahan" else "Ketuk"
-        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = actionLabel)
-        cursorOverlayController?.moveToAndAwait(safePx.toFloat(), safePy.toFloat(), awaitArrival = true, actionLabel = actionLabel)
+        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+        cursorOverlayController?.moveToAndAwait(safePx.toFloat(), safePy.toFloat(), awaitArrival = true, actionLabel = "")
         if (isLongPress) {
             cursorOverlayController?.startLongPressHalo(safePx.toFloat(), safePy.toFloat(), boundedDuration, actionLabel = "Tahan")
         } else {
             // Fire tap ripple right as touch dispatches so visual feedback stays locked to real touch timing.
-            cursorOverlayController?.triggerTapRipple(safePx.toFloat(), safePy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
+            cursorOverlayController?.triggerTapRipple(safePx.toFloat(), safePy.toFloat(), doubleTap = false, actionLabel = actionLabel)
         }
         val ok = try {
             dispatchTapWithSingleRetry(safePx.toFloat(), safePy.toFloat(), boundedDuration)
@@ -1717,8 +1902,16 @@ open class LiveDeviceControlService : AccessibilityService() {
 
             if (firstClickable != null) {
                 val beforeSig = captureQuickScreenSignature()
-                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Ketuk")
-                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "Ketuk")
+                val beforeChecked = when {
+                    runCatching { firstClickable.isCheckable }.getOrDefault(false) ->
+                        runCatching { firstClickable.isChecked }.getOrDefault(false)
+                    findSingleDescendantCheckableState(firstClickable) != null ->
+                        findSingleDescendantCheckableState(firstClickable)
+                    snapshot.checkable -> snapshot.checked
+                    else -> null
+                }
+                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
                 val actionOk = firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 if (actionOk) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
@@ -1733,14 +1926,9 @@ open class LiveDeviceControlService : AccessibilityService() {
                         .put("px", cx)
                         .put("py", cy)
                 }
-                // Guard against double-click: give opening sheets/activities a brief settle window
-                // before deciding whether ACTION_CLICK failed silently vs already transitioned the UI.
-                var afterSig = captureQuickScreenSignature()
-                if (beforeSig.isNotEmpty() && afterSig == beforeSig) {
-                    delay(120L)
-                    afterSig = captureQuickScreenSignature()
-                }
-                if (beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig) {
+                // Guard against double-click: wait for async UI transitions/spinners/toggle updates
+                // before deciding whether ACTION_CLICK failed silently vs already took effect.
+                if (verifyFalseActionClickAlreadyTookEffect(beforeSig, firstClickable, snapshot, beforeChecked)) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                     val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
                     return JSONObject()
@@ -1859,8 +2047,13 @@ open class LiveDeviceControlService : AccessibilityService() {
 
         if (firstClickable != null) {
             val beforeSig = captureQuickScreenSignature()
-            cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Ketuk")
-            cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "Ketuk")
+            val beforeChecked = when {
+                runCatching { firstClickable.isCheckable }.getOrDefault(false) ->
+                    runCatching { firstClickable.isChecked }.getOrDefault(false)
+                else -> findSingleDescendantCheckableState(firstClickable)
+            }
+            cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+            cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
             val actionOk = firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             if (actionOk) {
                 cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
@@ -1874,12 +2067,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     .put("px", cx)
                     .put("py", cy)
             }
-            var afterSig = captureQuickScreenSignature()
-            if (beforeSig.isNotEmpty() && afterSig == beforeSig) {
-                delay(120L)
-                afterSig = captureQuickScreenSignature()
-            }
-            if (beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig) {
+            if (verifyFalseActionClickAlreadyTookEffect(beforeSig, firstClickable, null, beforeChecked)) {
                 cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                 val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
                 return JSONObject()
@@ -2010,8 +2198,17 @@ open class LiveDeviceControlService : AccessibilityService() {
             val cx = safePt.first
             val cy = safePt.second
             if (!snapshot.inWebView && !isNodeInsideWebView(liveMatch) && firstClickable != null) {
-                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Ketuk")
-                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "Ketuk")
+                val beforeSig = captureQuickScreenSignature()
+                val beforeChecked = when {
+                    runCatching { firstClickable.isCheckable }.getOrDefault(false) ->
+                        runCatching { firstClickable.isChecked }.getOrDefault(false)
+                    findSingleDescendantCheckableState(firstClickable) != null ->
+                        findSingleDescendantCheckableState(firstClickable)
+                    snapshot.checkable -> snapshot.checked
+                    else -> null
+                }
+                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
                 if (firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                     val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
@@ -2019,6 +2216,19 @@ open class LiveDeviceControlService : AccessibilityService() {
                         .put("ok", true)
                         .put("matched", snapshot.bestLabel)
                         .put("method", "fast_action_click")
+                        .put("x", lx)
+                        .put("y", ly)
+                        .put("px", cx)
+                        .put("py", cy)
+                }
+                if (verifyFalseActionClickAlreadyTookEffect(beforeSig, firstClickable, snapshot, beforeChecked)) {
+                    cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
+                    val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("matched", snapshot.bestLabel)
+                        .put("method", "fast_action_click_verified_change")
+                        .put("screenChanged", true)
                         .put("x", lx)
                         .put("y", ly)
                         .put("px", cx)
@@ -2101,8 +2311,16 @@ open class LiveDeviceControlService : AccessibilityService() {
             }
             if (firstClickable != null) {
                 val beforeSig = captureQuickScreenSignature()
-                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Ketuk")
-                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "Ketuk")
+                val beforeChecked = when {
+                    runCatching { firstClickable.isCheckable }.getOrDefault(false) ->
+                        runCatching { firstClickable.isChecked }.getOrDefault(false)
+                    findSingleDescendantCheckableState(firstClickable) != null ->
+                        findSingleDescendantCheckableState(firstClickable)
+                    snapshot.checkable -> snapshot.checked
+                    else -> null
+                }
+                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
                 if (firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                     val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
@@ -2115,14 +2333,14 @@ open class LiveDeviceControlService : AccessibilityService() {
                         .put("px", cx)
                         .put("py", cy)
                 }
-                val afterSig = captureQuickScreenSignature()
-                if (beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig) {
+                if (verifyFalseActionClickAlreadyTookEffect(beforeSig, firstClickable, snapshot, beforeChecked)) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                     val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
                     return JSONObject()
                         .put("ok", true)
                         .put("matched", snapshot.bestLabel)
                         .put("method", "action_click_verified_change")
+                        .put("screenChanged", true)
                         .put("x", lx)
                         .put("y", ly)
                         .put("px", cx)
@@ -2198,8 +2416,8 @@ open class LiveDeviceControlService : AccessibilityService() {
                         val targetRect = if (candRect.width() > 0 && candRect.height() > 0) candRect else snapshot.rect
                         val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
                         val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
-                        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Tahan")
-                        cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "Tahan")
+                        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+                        cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
                         cursorOverlayController?.startLongPressHalo(cx.toFloat(), cy.toFloat(), bounded, actionLabel = "Tahan")
                         val actionOk = target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
                         cursorOverlayController?.finishLongPressHalo()
@@ -2263,8 +2481,8 @@ open class LiveDeviceControlService : AccessibilityService() {
                 val targetRect = if (candRect.width() > 0 && candRect.height() > 0) candRect else Rect().also { best.getBoundsInScreen(it) }
                 val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
                 val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
-                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Tahan")
-                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "Tahan")
+                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
                 cursorOverlayController?.startLongPressHalo(cx.toFloat(), cy.toFloat(), bounded, actionLabel = "Tahan")
                 val actionOk = target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
                 cursorOverlayController?.finishLongPressHalo()
@@ -2334,8 +2552,8 @@ open class LiveDeviceControlService : AccessibilityService() {
             targetRect = null,
             label = "2× ${resolved.px},${resolved.py}",
         )
-        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "2× Ketuk")
-        cursorOverlayController?.moveToAndAwait(resolved.px.toFloat(), resolved.py.toFloat(), awaitArrival = true, actionLabel = "2× Ketuk")
+        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+        cursorOverlayController?.moveToAndAwait(resolved.px.toFloat(), resolved.py.toFloat(), awaitArrival = true, actionLabel = "")
         val path1 = Path().apply { moveTo(resolved.px.toFloat(), resolved.py.toFloat()) }
         val path2 = Path().apply { moveTo(resolved.px.toFloat(), resolved.py.toFloat()) }
         val stroke1 = GestureDescription.StrokeDescription(path1, 0L, 60L)
@@ -2467,8 +2685,8 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
 
         val boundedMs = durationMs.coerceIn(120L, 1_500L)
-        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Geser")
-        cursorOverlayController?.moveToAndAwait(resolvedStart.px.toFloat(), resolvedStart.py.toFloat(), awaitArrival = true, actionLabel = "Geser")
+        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+        cursorOverlayController?.moveToAndAwait(resolvedStart.px.toFloat(), resolvedStart.py.toFloat(), awaitArrival = true, actionLabel = "")
         cursorOverlayController?.animateDragAlong(
             startPx = resolvedStart.px.toFloat(),
             startPy = resolvedStart.py.toFloat(),
@@ -2587,8 +2805,8 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("error", "Arah tidak valid: gunakan up, down, left, atau right.")
 
         val timing = profile.timing
-        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Gulir")
-        cursorOverlayController?.moveToAndAwait(coords[0], coords[1], awaitArrival = true, actionLabel = "Gulir")
+        cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+        cursorOverlayController?.moveToAndAwait(coords[0], coords[1], awaitArrival = true, actionLabel = "")
         cursorOverlayController?.animateDragAlong(
             startPx = coords[0],
             startPy = coords[1],
@@ -2931,12 +3149,12 @@ open class LiveDeviceControlService : AccessibilityService() {
 
         val fieldRect = Rect().also { target.getBoundsInScreen(it) }
         if (fieldRect.width() > 0 && fieldRect.height() > 0) {
-            cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Ketik")
+            cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
             cursorOverlayController?.moveToAndAwait(
                 fieldRect.centerX().toFloat(),
                 fieldRect.centerY().toFloat(),
                 awaitArrival = true,
-                actionLabel = "Ketik",
+                actionLabel = "",
             )
         }
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
@@ -3594,15 +3812,16 @@ open class LiveDeviceControlService : AccessibilityService() {
             val nodeRect = Rect().also { node.getBoundsInScreen(it) }
             val nodeArea = nodeRect.width().coerceAtLeast(0).toLong() * nodeRect.height().coerceAtLeast(0).toLong()
             val myDomOrder = ++domCounter
-            val isDialogContainer = windowIsPopupOrDialog || LiveGeometryGuard.isModalOrDrawerContainer(
+            val isOwnDialogContainer = LiveGeometryGuard.isModalOrDrawerContainer(
                 className = nodeClassRaw,
                 viewId = shortId,
                 roleHint = roleHint,
                 paneTitle = paneTitle,
             )
-            val curInDialog = ancestorInDialog || isDialogContainer
-            if (isDialogContainer && !isSystemWindow && depth > 0 && nodeArea in ((screenArea * 8L) / 100L)..((screenArea * 98L) / 100L)) {
-                // Record foreground drawer/dialog/modal box so background nodes covered by it are marked occluded.
+            val curInDialog = ancestorInDialog || windowIsPopupOrDialog || isOwnDialogContainer
+            if (isOwnDialogContainer && !isSystemWindow && depth > 0 && nodeArea in ((screenArea * 2L) / 100L)..screenArea) {
+                // Record foreground drawer/dialog/modal box so background nodes covered by it are marked occluded
+                // without letting every child inside a popup window occlude its own siblings.
                 layerBoxes.add(
                     LiveGeometryGuard.ZOrderLayerBox(
                         rect = nodeRect,
@@ -3697,6 +3916,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                         inDialogOrDrawer = true,
                         blocksClicks = true,
                         windowPriority = windowPriority,
+                        isWindowBackdrop = true,
                     ),
                 )
             }
@@ -4087,8 +4307,8 @@ open class LiveDeviceControlService : AccessibilityService() {
             return true
         }
         // Only retry once after a cancel if the screen signature did NOT change (prevents accidental double-tap
-        // when the OS already delivered ACTION_DOWN during a redraw/navigation transition).
-        delay(80L)
+        // when the OS already delivered ACTION_DOWN during a redraw/navigation transition or async spinner).
+        delay(140L)
         val afterSig = captureQuickScreenSignature()
         if (beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig) {
             return true
@@ -4245,9 +4465,9 @@ open class LiveDeviceControlService : AccessibilityService() {
 
     companion object {
         const val DEFAULT_MAX_ELEMENTS = 90
-        const val HARD_MAX_ELEMENTS = 120
-        private const val INTERNAL_SCAN_LIMIT = 400
-        private const val MAX_TREE_DEPTH = 24
+        const val HARD_MAX_ELEMENTS = 160
+        private const val INTERNAL_SCAN_LIMIT = 900
+        private const val MAX_TREE_DEPTH = 40
 
         fun isSnapshotStale(
             snapshot: IndexedScreenNode,

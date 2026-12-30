@@ -1815,7 +1815,7 @@ open class LiveCursorOverlayController(
         internal const val IDLE_DIM_DELAY_MS = 4_500L
         internal const val IDLE_DIM_ALPHA = 0.78f
         internal const val FALLBACK_OVERLAY_ALPHA = 0.78f
-        private const val ACTION_LABEL_TIMEOUT_MS = 1_150L
+        private const val ACTION_LABEL_TIMEOUT_MS = 450L
         private const val MAX_HISTORY_EVENTS = 48
         private const val MAX_ACTIVE_ANNOTATIONS = 6
     }
