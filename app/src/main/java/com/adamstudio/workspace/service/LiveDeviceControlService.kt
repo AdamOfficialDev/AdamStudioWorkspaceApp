@@ -595,6 +595,26 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
         val cleanTarget = target?.trim()?.lowercase().orEmpty()
         if (cleanTarget in setOf("cursor", "kursor", "pointer", "live_cursor")) {
+            val metrics = resolveActiveDisplayMetrics()
+            val (frameW, frameH) = activeFrameDimensions()
+            val explicitSpace = LiveGeometryGuard.parseCoordSpace(coordSpace)
+            val (resolvedEndPx, resolvedEndPy) = if (endPx != null && endPy != null) {
+                if (explicitSpace == LiveGeometryGuard.CoordSpace.FRAME_PIXEL && frameW > 0 && frameH > 0) {
+                    LiveGeometryGuard.resolvePointToPixel(
+                        px = endPx,
+                        py = endPy,
+                        coordSpaceRaw = coordSpace,
+                        screenW = metrics.widthPx,
+                        screenH = metrics.heightPx,
+                        frameW = frameW,
+                        frameH = frameH,
+                    )?.let { it.px.toFloat() to it.py.toFloat() } ?: (endPx.toFloat() to endPy.toFloat())
+                } else {
+                    endPx.toFloat() to endPy.toFloat()
+                }
+            } else {
+                Float.NaN to Float.NaN
+            }
             val (cx, cy) = controller.getCurrentCursorPositionPx()
             val ann = controller.showAnnotation(
                 styleRaw = cleanStyle,
@@ -602,8 +622,8 @@ open class LiveDeviceControlService : AccessibilityService() {
                 py = cy.toFloat(),
                 widthPx = (widthPx ?: 160.0).toFloat(),
                 heightPx = (heightPx ?: widthPx ?: 160.0).toFloat(),
-                endPx = endPx?.toFloat() ?: Float.NaN,
-                endPy = endPy?.toFloat() ?: Float.NaN,
+                endPx = resolvedEndPx,
+                endPy = resolvedEndPy,
                 label = label,
                 colorKey = colorKey,
                 durationMs = durationMs,
@@ -616,6 +636,12 @@ open class LiveDeviceControlService : AccessibilityService() {
                 .put("style", ann.style)
                 .put("px", ann.px.roundToInt())
                 .put("py", ann.py.roundToInt())
+                .apply {
+                    if (!resolvedEndPx.isNaN() && !resolvedEndPy.isNaN()) {
+                        put("endPx", resolvedEndPx.roundToInt())
+                        put("endPy", resolvedEndPy.roundToInt())
+                    }
+                }
                 .put("targetResolved", "cursor")
                 .put("label", ann.label)
                 .put("color", ann.colorKey)
@@ -963,12 +989,25 @@ open class LiveDeviceControlService : AccessibilityService() {
         val cappedMax = maxElements.coerceIn(10, HARD_MAX_ELEMENTS)
         val roots = collectCandidateRoots()
         if (roots.isEmpty()) {
+            val emptyJson = JSONObject()
+                .put("ok", false)
+                .put("error", "Layar aktif tidak bisa dibaca saat ini.")
+            cursorOverlayController?.let { ctrl ->
+                val dm = resolveActiveDisplayMetrics()
+                val sw = dm.widthPx.coerceAtLeast(1)
+                val sh = dm.heightPx.coerceAtLeast(1)
+                val (cpx, cpy) = ctrl.getCurrentCursorPositionPx()
+                val (cxNorm, cyNorm) = LiveDisplayGeometry.pixelToNormalizedRounded(cpx, cpy, sw, sh)
+                emptyJson
+                    .put("cursorPx", cpx)
+                    .put("cursorPy", cpy)
+                    .put("cursorX", cxNorm)
+                    .put("cursorY", cyNorm)
+            }
             return ScannedTreeResult(
                 primaryPackage = "",
                 nodes = emptyList(),
-                json = JSONObject()
-                    .put("ok", false)
-                    .put("error", "Layar aktif tidak bisa dibaca saat ini."),
+                json = emptyJson,
             )
         }
 
@@ -1694,8 +1733,13 @@ open class LiveDeviceControlService : AccessibilityService() {
                         .put("px", cx)
                         .put("py", cy)
                 }
-                // Guard against double-click: if UI already changed even though ACTION_CLICK returned false, STOP!
-                val afterSig = captureQuickScreenSignature()
+                // Guard against double-click: give opening sheets/activities a brief settle window
+                // before deciding whether ACTION_CLICK failed silently vs already transitioned the UI.
+                var afterSig = captureQuickScreenSignature()
+                if (beforeSig.isNotEmpty() && afterSig == beforeSig) {
+                    delay(120L)
+                    afterSig = captureQuickScreenSignature()
+                }
                 if (beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                     val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
@@ -1830,7 +1874,11 @@ open class LiveDeviceControlService : AccessibilityService() {
                     .put("px", cx)
                     .put("py", cy)
             }
-            val afterSig = captureQuickScreenSignature()
+            var afterSig = captureQuickScreenSignature()
+            if (beforeSig.isNotEmpty() && afterSig == beforeSig) {
+                delay(120L)
+                afterSig = captureQuickScreenSignature()
+            }
             if (beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig) {
                 cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                 val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
@@ -2549,6 +2597,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             durationMs = timing.moveDurationMs.coerceAtLeast(120L),
             actionLabel = "Gulir",
         )
+        val beforeScrollSig = captureQuickScreenSignature()
         val gestureOk = try {
             dispatchHumanScrollGesture(coords, timing, useSingleStroke = profile.useSingleStroke)
         } finally {
@@ -2572,6 +2621,30 @@ open class LiveDeviceControlService : AccessibilityService() {
                         put("axisWarning", "Container aktif bersumbu '$detectedAxis'; disarankan arah $expectedDirs.")
                     }
                 }
+        }
+
+        // Before falling back to ACTION_SCROLL after a timed-out/cancelled gesture callback,
+        // verify whether the screen actually scrolled already so we never double-scroll.
+        if (beforeScrollSig.isNotEmpty()) {
+            var afterScrollSig = captureQuickScreenSignature()
+            if (afterScrollSig == beforeScrollSig) {
+                delay(120L)
+                afterScrollSig = captureQuickScreenSignature()
+            }
+            if (afterScrollSig.isNotEmpty() && afterScrollSig != beforeScrollSig) {
+                return JSONObject()
+                    .put("ok", true)
+                    .put("direction", cleanDir)
+                    .put("amount", cleanAmt)
+                    .put("escalationLevel", escalationLevel)
+                    .put("containerKind", containerKind.name.lowercase())
+                    .put("durationMs", timing.totalDurationMs)
+                    .put("containerScoped", targetRect != null && axisMatched)
+                    .put("orientation", metrics.orientation)
+                    .put("screenChanged", true)
+                    .put("method", "human_gesture_scroll_verified_change")
+                    .apply { if (detectedAxis.isNotBlank()) put("detectedContainerAxis", detectedAxis) }
+            }
         }
 
         // Fallback: invoke native Accessibility scroll action matching requested direction.

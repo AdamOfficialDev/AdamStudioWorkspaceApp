@@ -248,6 +248,9 @@ internal class LiveSessionCoordinator(
     private var lastFastPathTranscriptId: String? = null
     private var lastFastPathActionKey: String = ""
     private var lastFastPathAtMs: Long = 0L
+    private var lastSingleStepCompletedUtterance: String = ""
+    private var lastSingleStepCompletedAtMs: Long = 0L
+    private var lastSingleStepCompletedLabel: String = ""
 
     init {
         LiveDeviceControlBridge.fallbackAppContext =
@@ -1348,6 +1351,9 @@ internal class LiveSessionCoordinator(
             lastFastPathTranscriptId = null
             lastFastPathActionKey = ""
             lastFastPathAtMs = 0L
+            lastSingleStepCompletedUtterance = ""
+            lastSingleStepCompletedAtMs = 0L
+            lastSingleStepCompletedLabel = ""
         }
         fastPathDeduplicator.clear()
         suppressModelAudioForTurn = false
@@ -1689,8 +1695,9 @@ internal class LiveSessionCoordinator(
                     lastCompletedUserUtterance = ""
                     actionExecutor.activeUserUtterance = ""
                     synchronized(fastPathLock) {
+                        // Only clear the bubble ID on turn complete; keep lastFastPathActionKey + lastFastPathAtMs
+                        // so trailing/duplicate split transcripts within the cooldown never re-fire scroll/tap.
                         lastFastPathTranscriptId = null
-                        lastFastPathActionKey = ""
                     }
                     usedOutputTranscriptionInTurn = false
                     _uiState.update { cur ->
@@ -2060,7 +2067,7 @@ internal class LiveSessionCoordinator(
         val nowMs = System.currentTimeMillis()
         synchronized(fastPathLock) {
             val sameBubble = transcriptId != null && transcriptId == lastFastPathTranscriptId && actionKey == lastFastPathActionKey
-            val tooSoonSameAction = actionKey == lastFastPathActionKey && (nowMs - lastFastPathAtMs) < 1_200L
+            val tooSoonSameAction = actionKey == lastFastPathActionKey && (nowMs - lastFastPathAtMs) < 2_800L
             if (sameBubble || tooSoonSameAction) return
             lastFastPathTranscriptId = transcriptId
             lastFastPathActionKey = actionKey
@@ -2068,7 +2075,7 @@ internal class LiveSessionCoordinator(
         }
 
         // Pre-record before launching so any concurrent/delayed cloud ToolCall is deduplicated cleanly.
-        fastPathDeduplicator.recordExecution(match.toolName, match.targetKey, nowMs)
+        fastPathDeduplicator.recordExecution(match.toolName, match.targetKey, nowMs, utterance = utterance)
         if (!LiveInteractionModePolicy.shouldSpeakForUserUtterance(state.interactionMode, utterance)) {
             suppressModelAudioForTurn = true
             activeTransport.setOutputAudioMuted(true)
@@ -2113,6 +2120,20 @@ internal class LiveSessionCoordinator(
                     if (!ok) {
                         fastPathDeduplicator.clearTool(match.toolName)
                         return@withLock
+                    }
+                    val normUtterance = LiveFastCommandRouter.normalizeUtterance(utterance)
+                    if (
+                        normUtterance.isNotEmpty() &&
+                        !LiveFastCommandRouter.isCompoundUtterance(normUtterance) &&
+                        (match.toolName == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS ||
+                            (match.toolName == LiveDeviceActionExecutor.TOOL_TAP_ELEMENT &&
+                                !LiveFastCommandRouter.isIntermediateMenuOpenerLabel(summaryLabel)))
+                    ) {
+                        synchronized(fastPathLock) {
+                            lastSingleStepCompletedUtterance = normUtterance
+                            lastSingleStepCompletedAtMs = System.currentTimeMillis()
+                            lastSingleStepCompletedLabel = summaryLabel
+                        }
                     }
                     val labelWithLatency = "$summaryLabel (${elapsedMs} ms)"
                     _uiState.update { cur ->
@@ -2267,6 +2288,7 @@ internal class LiveSessionCoordinator(
         if (shouldPreemptPrevious) {
             cancelActiveUiMissions("Digantikan oleh perintah baru pengguna.")
         }
+        val batchCompletedTargetTap = java.util.concurrent.atomic.AtomicBoolean(false)
         for (call in calls) {
             val canonicalIncoming = LiveToolRegistry.resolve(call.name)?.name ?: call.name.trim()
             val jobKey = call.id.ifBlank { "${call.name}_${UUID.randomUUID()}" }
@@ -2303,7 +2325,20 @@ internal class LiveSessionCoordinator(
                         val parsedArgs = runCatching {
                             if (call.argsJson.isBlank()) JSONObject() else JSONObject(call.argsJson)
                         }.getOrDefault(JSONObject())
-                        if (fastPathDeduplicator.shouldDeduplicate(canonicalTool, parsedArgs)) {
+                        val effectiveUtteranceEarly = activeUserTranscriptId?.let { tid ->
+                            _uiState.value.transcripts.lastOrNull { it.id == tid }?.text
+                        }?.takeIf { it.isNotBlank() } ?: lastCompletedUserUtterance
+                        val normUtteranceEarly = LiveFastCommandRouter.normalizeUtterance(effectiveUtteranceEarly)
+                        val isNonCompoundUtterance = normUtteranceEarly.isNotEmpty() &&
+                            !LiveFastCommandRouter.isCompoundUtterance(normUtteranceEarly)
+                        val isMutatingTapTool = canonicalTool in setOf(
+                            "tap_node",
+                            LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
+                            "tap_screen",
+                            "double_tap",
+                            "long_press",
+                        )
+                        if (fastPathDeduplicator.shouldDeduplicate(canonicalTool, parsedArgs, activeUtterance = effectiveUtteranceEarly)) {
                             activeTransport.sendToolResponse(
                                 call.id,
                                 call.name,
@@ -2312,9 +2347,44 @@ internal class LiveSessionCoordinator(
                                     .put("verified", true)
                                     .put("deduplicatedByFastPath", true)
                                     .put("taskState", "COMPLETED")
+                                    .put("speechPolicy", "SILENT_MODE_NO_AUDIO")
+                                    .put("skipReply", true)
                                     .put("note", "Aksi sudah dieksekusi langsung secara lokal (<100 ms); tidak dijalankan ulang."),
                             )
                             return@withLock
+                        }
+                        if (isMutatingTapTool && isNonCompoundUtterance) {
+                            val nowLockMs = System.currentTimeMillis()
+                            val completedPreviouslyForSameUtterance = synchronized(fastPathLock) {
+                                val withinWindow = lastSingleStepCompletedAtMs > 0L && (nowLockMs - lastSingleStepCompletedAtMs) <= 8_000L
+                                if (!withinWindow) {
+                                    lastSingleStepCompletedUtterance = ""
+                                    lastSingleStepCompletedLabel = ""
+                                    false
+                                } else {
+                                    lastSingleStepCompletedUtterance.isNotEmpty() &&
+                                        lastSingleStepCompletedUtterance == normUtteranceEarly &&
+                                        !LiveFastCommandRouter.isIntermediateMenuOpenerLabel(lastSingleStepCompletedLabel)
+                                }
+                            }
+                            if (batchCompletedTargetTap.get() || completedPreviouslyForSameUtterance) {
+                                activeTransport.sendToolResponse(
+                                    call.id,
+                                    call.name,
+                                    JSONObject()
+                                        .put("ok", true)
+                                        .put("verified", true)
+                                        .put("stoppedAfterSingleStep", true)
+                                        .put("taskState", "COMPLETED")
+                                        .put("speechPolicy", "SILENT_MODE_NO_AUDIO")
+                                        .put("skipReply", true)
+                                        .put(
+                                            "note",
+                                            "Perintah tunggal pengguna sudah selesai dieksekusi; klik tambahan di luar perintah dihentikan.",
+                                        ),
+                                )
+                                return@withLock
+                            }
                         }
                         val activePkg = LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage()
                             ?.takeIf { it.isNotBlank() }
@@ -2387,6 +2457,21 @@ internal class LiveSessionCoordinator(
                         actionExecutor.activeUserUtterance = effectiveUtterance
                         val result = actionExecutor.execute(call.name, call.argsJson)
                         val ok = result.responseJson.optBoolean("ok", false)
+                        if (ok && isNonCompoundUtterance &&
+                            (isMutatingTapTool || canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS)
+                        ) {
+                            val resolvedLabel = result.responseJson.optString("matched").ifBlank { result.summaryLabel }
+                            if (canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS ||
+                                !LiveFastCommandRouter.isIntermediateMenuOpenerLabel(resolvedLabel)
+                            ) {
+                                batchCompletedTargetTap.set(true)
+                                synchronized(fastPathLock) {
+                                    lastSingleStepCompletedUtterance = normUtteranceEarly
+                                    lastSingleStepCompletedAtMs = System.currentTimeMillis()
+                                    lastSingleStepCompletedLabel = resolvedLabel
+                                }
+                            }
+                        }
                         val openedFormOnly = result.responseJson.optBoolean("openedFormOnly", false)
                         val taskState = result.responseJson.optString("taskState")
                         val countsAsCompletedExecution = ok &&
@@ -2667,11 +2752,18 @@ internal class LiveSessionCoordinator(
     private fun mergeTranscriptText(existing: String, chunk: String): String {
         if (chunk.isEmpty()) return existing
         if (existing.isEmpty()) return chunk.trimStart()
-        val needsSpace = !existing.endsWith(' ') && !chunk.startsWith(' ') &&
-            !chunk.first().let { it == '.' || it == ',' || it == '!' || it == '?' || it == ':' || it == ';' }
-        return if (existing.endsWith(' ') || chunk.startsWith(' ')) {
-            existing + chunk
-        } else if (needsSpace && chunk.length > 2 && existing.length > 2 && !existing.last().isLetterOrDigit()) {
+        val startsWithPunct = chunk.first().let { it == '.' || it == ',' || it == '!' || it == '?' || it == ':' || it == ';' }
+        if (existing.endsWith(' ') || chunk.startsWith(' ')) {
+            return existing + chunk
+        }
+        val prevWord = existing.substringAfterLast(' ').lowercase()
+        val nextWord = chunk.substringBefore(' ').lowercase()
+        val isCommandVerbBoundary = !startsWithPunct &&
+            prevWord in setOf("scroll", "geser", "klik", "ketuk", "tap", "buka", "tutup", "cari", "lihat", "cek", "mute", "unmute") &&
+            nextWord in setOf("ke", "bawah", "atas", "kiri", "kanan", "setting", "settings", "pengaturan", "setelan", "kualitas", "quality", "volume")
+        return if (isCommandVerbBoundary) {
+            "$existing $chunk"
+        } else if (!startsWithPunct && chunk.length > 2 && existing.length > 2 && !existing.last().isLetterOrDigit()) {
             "$existing $chunk"
         } else {
             existing + chunk

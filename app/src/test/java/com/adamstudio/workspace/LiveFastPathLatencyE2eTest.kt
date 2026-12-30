@@ -436,16 +436,21 @@ class LiveFastPathLatencyE2eTest {
             cb.onSetupComplete()
             awaitCondition { coordinator.uiState.value.connectionState == LiveConnectionState.LIVE }
 
-            // A. Interim transcript "scroll" triggers local executeFast immediately.
+            // A. Bare interim "scroll" waits for direction so "scroll" + "ke kanan" never fires "down" prematurely.
             cb.onInputTranscription("scroll", finished = false)
+            Thread.sleep(60L)
+            assertEquals("Bare interim 'scroll' must wait for direction", 0, fastExecCalls.size)
+
+            // B. Directional interim chunk " bawah" triggers local executeFast immediately.
+            cb.onInputTranscription(" bawah", finished = false)
             awaitCondition {
                 fastExecCalls.size == 1 && coordinator.uiState.value.lastDeviceAction.contains("ms)")
             }
             assertEquals("swipe_scroll", fastExecCalls[0].first)
             assertTrue(coordinator.uiState.value.lastDeviceAction.contains("ms)"))
 
-            // B. Final transcript " bawah" in the SAME bubble does NOT double-scroll.
-            cb.onInputTranscription(" bawah", finished = true)
+            // C. Final transcript confirmation in the SAME bubble does NOT double-scroll.
+            cb.onInputTranscription("scroll bawah", finished = true)
             Thread.sleep(50L)
             assertEquals(1, fastExecCalls.size)
 
@@ -534,9 +539,16 @@ class LiveFastPathLatencyE2eTest {
             cb.onInputTranscription("scroll", finished = true)
             awaitCondition { fastCalls.size == 1 }
 
-            // Turn finishes -> next "scroll" after rapid-window executes cleanly.
+            // Turn finishes -> trailing duplicate "scroll" within 2.8s cooldown is suppressed
+            // (prevents single utterance from firing 2-3x).
             cb.onTurnComplete()
             Thread.sleep(1_250L)
+            cb.onInputTranscription("scroll", finished = true)
+            Thread.sleep(80L)
+            assertEquals("Duplicate scroll within cooldown must NOT re-fire", 1, fastCalls.size)
+
+            // After 2.8s cooldown elapses, an intentional repeat "scroll" executes cleanly.
+            Thread.sleep(1_700L)
             cb.onInputTranscription("scroll", finished = true)
             awaitCondition { fastCalls.size == 2 }
             assertEquals(2, coordinator.uiState.value.deviceActionsExecuted)

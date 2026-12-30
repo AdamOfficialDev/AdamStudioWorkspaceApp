@@ -35,7 +35,7 @@ sealed interface LiveServerEvent {
 object GeminiLiveProtocol {
     const val INPUT_AUDIO_SAMPLE_RATE = 16_000
     const val DEFAULT_OUTPUT_AUDIO_SAMPLE_RATE = 24_000
-    const val DEFAULT_VAD_PREFIX_PADDING_MS = 100
+    const val DEFAULT_VAD_PREFIX_PADDING_MS = 250
     const val DEFAULT_VAD_SILENCE_DURATION_MS = 500
     private const val BIDI_PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     private val RATE_REGEX = Regex("""rate=(\d+)""", RegexOption.IGNORE_CASE)
@@ -107,7 +107,13 @@ object GeminiLiveProtocol {
             .put("model", "models/$modelId")
             .put("generationConfig", generationConfig)
             .put("realtimeInputConfig", realtimeInputConfig)
-            .put("inputAudioTranscription", JSONObject())
+            .put(
+                "inputAudioTranscription",
+                JSONObject().put(
+                    "languageCodes",
+                    JSONArray().put("id-ID").put("en-US"),
+                ),
+            )
             .put("outputAudioTranscription", JSONObject())
 
         val instruction = config.systemInstruction.trim()

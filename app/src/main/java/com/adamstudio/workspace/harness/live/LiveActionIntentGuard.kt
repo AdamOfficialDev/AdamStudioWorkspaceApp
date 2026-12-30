@@ -192,6 +192,20 @@ internal object LiveActionIntentGuard {
         "avatar", "telepon", "call",
     )
 
+    private val SETTINGS_INTENT_TERMS = setOf(
+        "pengaturan", "setelan", "setting", "settings", "gerigi", "gear",
+    )
+
+    private val QUALITY_INTENT_TERMS = setOf(
+        "kualitas", "quality", "resolusi", "resolution",
+    )
+
+    private val UNRELATED_MEDIA_CONTROL_TERMS = setOf(
+        "pause", "jeda", "play", "putar", "cast", "connect to a device", "select a device",
+        "captions", "subtitles", "cc", "autoplay", "share", "bagikan", "like", "suka",
+        "dislike", "subscribe", "watch", "visit site",
+    )
+
     internal fun isVisualMediaTapIntent(normIntent: String): Boolean {
         if (normIntent.isEmpty()) return false
         if (!hasAnyPhrase(normIntent, VISUAL_MEDIA_TERMS)) return false
@@ -382,6 +396,46 @@ internal object LiveActionIntentGuard {
                     suggestedLabel = bulkCancelNode.bestLabel,
                     reason = "WRONG_TARGET_BLOCKED: Pengguna meminta membatalkan SEMUA, tetapi target \"$cleanHit\" hanya tombol per-item. Gunakan tap_node(index=${bulkCancelNode.index}) untuk \"${bulkCancelNode.bestLabel}\".",
                 )
+            }
+        }
+
+        // A2) Explicit Settings / Gear / Quality wrong-control guard (applies to BOTH tap_node/tap_element AND tap_screen!).
+        //     Prevents tapping Pause / Cast / Ad buttons when the user specifically asked for Settings/Gerigi or Quality.
+        if (!isCompound) {
+            val asksForSettings = hasAnyPhrase(normIntent, SETTINGS_INTENT_TERMS)
+            val asksForQuality = hasAnyPhrase(normIntent, QUALITY_INTENT_TERMS)
+            val hitIsUnrelatedMediaControl = hasAnyPhrase(normHit, UNRELATED_MEDIA_CONTROL_TERMS)
+            if ((asksForSettings || asksForQuality) && hitIsUnrelatedMediaControl) {
+                val targetTerms = if (asksForSettings) SETTINGS_INTENT_TERMS else QUALITY_INTENT_TERMS
+                val userAlsoMentionedHit = hasAnyPhrase(normIntent, setOf(normHit))
+                if (!userAlsoMentionedHit) {
+                    val betterNode = screenNodes
+                        .filter { node ->
+                            node.index != hitIndex &&
+                                node.enabled &&
+                                node.bestLabel.isNotBlank() &&
+                                !LiveGeometryGuard.isFullScreenContainer(
+                                    node.rect,
+                                    node.observedScreenW.coerceAtLeast(360),
+                                    node.observedScreenH.coerceAtLeast(640),
+                                ) &&
+                                hasAnyPhrase(LiveElementMatcher.normalizeDynamicText(node.bestLabel), targetTerms)
+                        }
+                        .maxByOrNull { node -> (if (node.clickable) 2 else 0) + (if (node.zone == LiveGeometryGuard.ZONE_MENU_POPUP) 1 else 0) }
+                    return GuardDecision(
+                        blocked = true,
+                        category = if (asksForSettings) "settings_target_mismatch" else "quality_target_mismatch",
+                        matchedLabel = cleanHit,
+                        wrongTargetBlocked = true,
+                        suggestedNodeIndex = betterNode?.index,
+                        suggestedLabel = betterNode?.bestLabel.orEmpty(),
+                        reason = if (betterNode != null) {
+                            "WRONG_TARGET_BLOCKED: Pengguna meminta \"${if (asksForSettings) "Pengaturan/Gerigi" else "Kualitas"}\", bukan \"$cleanHit\". Gunakan tap_node(index=${betterNode.index}) untuk \"${betterNode.bestLabel}\"."
+                        } else {
+                            "WRONG_TARGET_BLOCKED: Pengguna meminta \"${if (asksForSettings) "Pengaturan/Gerigi" else "Kualitas"}\", bukan kontrol media \"$cleanHit\". Panggil observe_screen ulang dan cari tombol yang benar."
+                        },
+                    )
+                }
             }
         }
 

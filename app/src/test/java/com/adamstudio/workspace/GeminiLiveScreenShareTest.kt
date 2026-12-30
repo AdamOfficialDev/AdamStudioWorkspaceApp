@@ -143,6 +143,9 @@ class GeminiLiveScreenShareTest {
         // Critical contract: speechConfig MUST NOT sit directly under setup (WS 1007 error)
         assertFalse(setup.has("speechConfig"))
         assertTrue(setup.has("inputAudioTranscription"))
+        val inputLangs = setup.getJSONObject("inputAudioTranscription").getJSONArray("languageCodes")
+        assertEquals("id-ID", inputLangs.getString(0))
+        assertEquals("en-US", inputLangs.getString(1))
         assertTrue(setup.has("outputAudioTranscription"))
         val genCfg = setup.getJSONObject("generationConfig")
         assertEquals("AUDIO", genCfg.getJSONArray("responseModalities").getString(0))
@@ -161,7 +164,7 @@ class GeminiLiveScreenShareTest {
         assertEquals("START_OF_ACTIVITY_INTERRUPTS", realtimeCfg.getString("activityHandling"))
         val vad = realtimeCfg.getJSONObject("automaticActivityDetection")
         assertFalse(vad.getBoolean("disabled"))
-        assertEquals(100, vad.getInt("prefixPaddingMs"))
+        assertEquals(250, vad.getInt("prefixPaddingMs"))
         assertEquals(500, vad.getInt("silenceDurationMs"))
     }
 
@@ -1901,7 +1904,7 @@ class GeminiLiveScreenShareTest {
         val realtimeCfg = setupObj.getJSONObject("realtimeInputConfig")
         assertEquals("START_OF_ACTIVITY_INTERRUPTS", realtimeCfg.getString("activityHandling"))
         assertEquals(500, realtimeCfg.getJSONObject("automaticActivityDetection").getInt("silenceDurationMs"))
-        assertEquals(100, realtimeCfg.getJSONObject("automaticActivityDetection").getInt("prefixPaddingMs"))
+        assertEquals(250, realtimeCfg.getJSONObject("automaticActivityDetection").getInt("prefixPaddingMs"))
 
         bidiWs.listener.onMessage(bidiWs.socket, """{"setupComplete":{}}""")
         assertTrue(client.sendTextMessage("cek layar"))

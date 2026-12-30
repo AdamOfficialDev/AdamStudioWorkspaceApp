@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 object LiveFastCommandRouter {
 
     const val DEFAULT_STANDBY_MAX_AGE_MS = 10_000L
-    const val DEFAULT_DEDUP_WINDOW_MS = 2_500L
+    const val DEFAULT_DEDUP_WINDOW_MS = 6_500L
 
     data class FastPathMatch(
         val toolName: String,
@@ -97,11 +97,31 @@ object LiveFastCommandRouter {
         "pengaturan",
         "settings",
         "setting",
+        "video settings",
+        "pengaturan video",
+        "player settings",
+    )
+
+    private val UNRELATED_SETTINGS_LABELS = setOf(
+        "pause",
+        "play",
+        "cast",
+        "connect to a device",
+        "select a device",
+        "captions",
+        "subtitles",
+        "autoplay",
+        "share",
+        "like",
+        "dislike",
+        "subscribe",
     )
 
     private val OVERFLOW_MENU_QUERIES = listOf(
         "opsi lainnya",
         "more options",
+        "open navigation drawer",
+        "navigation drawer",
         "lainnya",
         "more",
         "menu",
@@ -111,6 +131,44 @@ object LiveFastCommandRouter {
         "account",
         "saya",
     )
+
+    private val INTERMEDIATE_MENU_OPENER_TERMS = listOf(
+        "opsi lainnya",
+        "more options",
+        "open navigation drawer",
+        "navigation drawer",
+        "drawer",
+        "lainnya",
+        "more",
+        "menu",
+        "profil",
+        "profile",
+        "akun",
+        "account",
+        "saya",
+    )
+
+    fun isCompoundUtterance(rawTranscript: String): Boolean {
+        val normalized = normalizeUtterance(rawTranscript)
+        if (normalized.isEmpty()) return false
+        val padded = " $normalized "
+        return COMPOUND_MARKERS.any { padded.contains(it) }
+    }
+
+    fun isIntermediateMenuOpenerLabel(label: String): Boolean {
+        val norm = normalizeTargetKey(label)
+        if (norm.isEmpty()) return false
+        if (
+            listOf("settings", "setting", "pengaturan", "setelan", "quality", "kualitas", "resolusi", "resolution").any { kw ->
+                norm == kw || LiveElementMatcher.containsWholePhrase(norm, kw)
+            }
+        ) {
+            return false
+        }
+        return INTERMEDIATE_MENU_OPENER_TERMS.any { term ->
+            norm == term || LiveElementMatcher.containsWholePhrase(norm, term)
+        }
+    }
 
     private val SAVE_VIDEO_ALIASES = listOf(
         "simpan",
@@ -243,13 +301,13 @@ object LiveFastCommandRouter {
         matchSystemControl(normalized)?.let { return it }
 
         // 3) Scroll / Swipe / Next-Previous video
-        matchScroll(normalized)?.let { return it }
+        matchScroll(normalized, isInterim = isInterim)?.let { return it }
 
         // 4) Quick in-app video/feed actions (TikTok, Reels, YouTube, etc.)
         matchQuickFeedAction(normalized, freshNodes)?.let { return it }
 
-        // 5) Explicit system Android settings vs in-app settings ("buka setelan" inside WhatsApp / any 3rd-party app)
-        matchSettingsCommand(normalized, activePkg, freshNodes, appExistsCheck)?.let { return it }
+        // 5) Explicit system Android settings vs in-app settings ("buka setelan" / "klik pengaturan" inside WhatsApp/Telegram/YouTube)
+        matchSettingsCommand(normalized, activePkg, freshNodes, isInterim = isInterim, appExistsCheck = appExistsCheck)?.let { return it }
 
         // 6) Explicit visible button tap ("klik <label>", "ketuk <label>", "tap <label>", "pencet <label>")
         matchExplicitTap(normalized, freshNodes, isInterim = isInterim)?.let { return it }
@@ -393,15 +451,19 @@ object LiveFastCommandRouter {
         else -> null
     }
 
-    private fun matchScroll(n: String): FastPathMatch? = when (n) {
-        "scroll", "scroll bawah", "scroll ke bawah", "scroll down", "scroll lagi", "gulir", "gulir bawah", "gulir ke bawah",
-        "swipe up", "geser ke atas", "geser atas", "lanjut", "next", "next video", "video selanjutnya", "video berikutnya", "berikutnya", "selanjutnya" ->
-            FastPathMatch(
-                toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
-                argsJson = JSONObject().put("direction", "down").put("amount", "medium").toString(),
-                summaryLabel = "Scroll bawah",
-                targetKey = "down",
-            )
+    private fun matchScroll(n: String, isInterim: Boolean = false): FastPathMatch? {
+        if (isInterim && (n == "scroll" || n == "gulir")) {
+            return null
+        }
+        return when (n) {
+            "scroll", "scroll bawah", "scroll ke bawah", "scroll down", "scroll lagi", "gulir", "gulir bawah", "gulir ke bawah",
+            "swipe up", "geser ke atas", "geser atas", "lanjut", "next", "next video", "video selanjutnya", "video berikutnya", "berikutnya", "selanjutnya" ->
+                FastPathMatch(
+                    toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
+                    argsJson = JSONObject().put("direction", "down").put("amount", "medium").toString(),
+                    summaryLabel = "Scroll bawah",
+                    targetKey = "down",
+                )
         "scroll atas", "scroll ke atas", "scroll up", "gulir atas", "gulir ke atas",
         "swipe down", "geser ke bawah", "geser bawah", "video sebelumnya", "sebelumnya", "prev video", "previous video" ->
             FastPathMatch(
@@ -424,7 +486,8 @@ object LiveFastCommandRouter {
                 summaryLabel = "Geser kanan",
                 targetKey = "right",
             )
-        else -> null
+            else -> null
+        }
     }
 
     private fun matchQuickFeedAction(
@@ -459,6 +522,7 @@ object LiveFastCommandRouter {
         n: String,
         activePkg: String,
         nodes: List<IndexedScreenNode>,
+        isInterim: Boolean = false,
         appExistsCheck: ((String) -> Boolean)?,
     ): FastPathMatch? {
         val isExplicitSystem = EXPLICIT_SYSTEM_SETTINGS_PHRASES.any { n == it || n == "buka $it" || n == "open $it" }
@@ -477,6 +541,12 @@ object LiveFastCommandRouter {
             .removePrefix("masuk ke ")
             .removePrefix("masuk ")
             .removePrefix("open ")
+            .removePrefix("klik ")
+            .removePrefix("ketuk ")
+            .removePrefix("tap ")
+            .removePrefix("pencet ")
+            .removePrefix("tekan ")
+            .removePrefix("click ")
             .trim()
         val isGenericSettingsPhrase = stripped in setOf(
             "setelan",
@@ -487,15 +557,32 @@ object LiveFastCommandRouter {
             "menu pengaturan",
             "halaman setelan",
             "halaman pengaturan",
+            "gerigi",
+            "gear",
+            "icon gerigi",
+            "ikon gerigi",
+            "tombol gerigi",
+            "icon pengaturan",
+            "ikon pengaturan",
+            "pengaturan video",
+            "video settings",
         )
         if (!isGenericSettingsPhrase) return null
 
-        // If inside a third-party app (e.g., WhatsApp, TikTok, Instagram), stay IN-APP!
+        // If inside a third-party app (e.g., WhatsApp, Telegram, TikTok, YouTube), stay IN-APP!
         val isInThirdPartyApp = activePkg.isNotBlank() &&
             !activePkg.equals("com.android.settings", ignoreCase = true) &&
             !activePkg.contains("launcher", ignoreCase = true)
         if (isInThirdPartyApp && nodes.isNotEmpty()) {
-            val directSettingsNode = findBestActionableNode(nodes, IN_APP_SETTINGS_KEYWORDS)
+            val safeNodes = nodes.filterNot { node ->
+                val norm = normalizeTargetKey(node.bestLabel)
+                norm in UNRELATED_SETTINGS_LABELS
+            }
+            val directSettingsNode = if (isInterim) {
+                IN_APP_SETTINGS_KEYWORDS.firstNotNullOfOrNull { kw -> findExactActionableNode(safeNodes, kw) }
+            } else {
+                findBestActionableNode(safeNodes, IN_APP_SETTINGS_KEYWORDS)
+            }
             if (directSettingsNode != null) {
                 val label = directSettingsNode.bestLabel.ifBlank { "Setelan" }
                 return FastPathMatch(
@@ -506,17 +593,19 @@ object LiveFastCommandRouter {
                     directStandbyNode = directSettingsNode,
                 )
             }
-            // If Settings is hidden under the overflow menu (⋮ / More options / Profil / Akun / Saya), tap it immediately.
-            val overflowNode = findBestActionableNode(nodes, OVERFLOW_MENU_QUERIES)
-            if (overflowNode != null) {
-                val label = overflowNode.bestLabel.ifBlank { "Opsi lainnya" }
-                return FastPathMatch(
-                    toolName = LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
-                    argsJson = JSONObject().put("text", label).toString(),
-                    summaryLabel = label,
-                    targetKey = normalizeTargetKey(label),
-                    directStandbyNode = overflowNode,
-                )
+            // Do NOT blindly tap overflow menus on interim transcripts (avoid premature misclicks while user is still speaking).
+            if (!isInterim) {
+                val overflowNode = findBestActionableNode(safeNodes, OVERFLOW_MENU_QUERIES)
+                if (overflowNode != null) {
+                    val label = overflowNode.bestLabel.ifBlank { "Opsi lainnya" }
+                    return FastPathMatch(
+                        toolName = LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
+                        argsJson = JSONObject().put("text", label).toString(),
+                        summaryLabel = label,
+                        targetKey = normalizeTargetKey(label),
+                        directStandbyNode = overflowNode,
+                    )
+                }
             }
         }
 
@@ -693,6 +782,7 @@ object LiveFastCommandRouter {
     fun extractDedupTargetKey(canonicalTool: String, argsJson: JSONObject): String = when (canonicalTool) {
         LiveDeviceActionExecutor.TOOL_OPEN_APP -> normalizeTargetKey(argsJson.optString("app_name"))
         LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL -> normalizeTargetKey(argsJson.optString("direction"))
+        "scroll_until_found" -> normalizeTargetKey(argsJson.optString("direction", "down"))
         LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION -> normalizeTargetKey(argsJson.optString("action"))
         LiveDeviceActionExecutor.TOOL_SET_RINGER_MODE -> normalizeTargetKey(argsJson.optString("mode"))
         LiveDeviceActionExecutor.TOOL_SET_FLASHLIGHT -> if (argsJson.optBoolean("enabled", true)) "on" else "off"
@@ -703,6 +793,22 @@ object LiveFastCommandRouter {
         else -> ""
     }
 
+    private fun inferDragScrollDirection(argsJson: JSONObject): String {
+        val sx = if (argsJson.has("start_px")) argsJson.optDouble("start_px", Double.NaN) else argsJson.optDouble("start_x", Double.NaN)
+        val sy = if (argsJson.has("start_py")) argsJson.optDouble("start_py", Double.NaN) else argsJson.optDouble("start_y", Double.NaN)
+        val ex = if (argsJson.has("end_px")) argsJson.optDouble("end_px", Double.NaN) else argsJson.optDouble("end_x", Double.NaN)
+        val ey = if (argsJson.has("end_py")) argsJson.optDouble("end_py", Double.NaN) else argsJson.optDouble("end_y", Double.NaN)
+        if (sx.isNaN() || sy.isNaN() || ex.isNaN() || ey.isNaN()) return ""
+        val dx = ex - sx
+        val dy = ey - sy
+        if (kotlin.math.abs(dx) < 10.0 && kotlin.math.abs(dy) < 10.0) return ""
+        return if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
+            if (dx < 0) "left" else "right"
+        } else {
+            if (dy < 0) "down" else "up"
+        }
+    }
+
     /**
      * Thread-safe deduplicator preventing double-execution when Gemini Live emits a delayed
      * cloud `ToolCall` matching a local fast-path action that just ran.
@@ -710,7 +816,11 @@ object LiveFastCommandRouter {
     class FastPathDeduplicator(
         private val windowMs: Long = DEFAULT_DEDUP_WINDOW_MS,
     ) {
-        private data class Entry(val executedAtMs: Long, val targetKey: String)
+        private data class Entry(
+            val executedAtMs: Long,
+            val targetKey: String,
+            val utteranceKey: String = "",
+        )
 
         private val recentByTool = ConcurrentHashMap<String, Entry>()
 
@@ -718,11 +828,13 @@ object LiveFastCommandRouter {
             canonicalTool: String,
             targetKey: String,
             nowMs: Long = System.currentTimeMillis(),
+            utterance: String = "",
         ) {
             if (canonicalTool.isBlank()) return
             recentByTool[canonicalTool] = Entry(
                 executedAtMs = nowMs,
                 targetKey = normalizeTargetKey(targetKey),
+                utteranceKey = normalizeUtterance(utterance),
             )
         }
 
@@ -730,29 +842,73 @@ object LiveFastCommandRouter {
             canonicalTool: String,
             argsJson: JSONObject,
             nowMs: Long = System.currentTimeMillis(),
+            activeUtterance: String = "",
         ): Boolean {
-            val entry = recentByTool[canonicalTool] ?: return false
-            if (nowMs - entry.executedAtMs > windowMs) {
-                recentByTool.remove(canonicalTool, entry)
-                return false
+            // 1) Direct same-tool check.
+            val entry = recentByTool[canonicalTool]
+            if (entry != null) {
+                if (nowMs - entry.executedAtMs > windowMs) {
+                    recentByTool.remove(canonicalTool, entry)
+                } else {
+                    val incomingKey = extractDedupTargetKey(canonicalTool, argsJson)
+                    val matched = when {
+                        entry.targetKey.isEmpty() || incomingKey.isEmpty() ->
+                            entry.targetKey == incomingKey
+                        entry.targetKey == incomingKey -> true
+                        canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_APP ->
+                            entry.targetKey.contains(incomingKey) || incomingKey.contains(entry.targetKey) ||
+                                areAppAliasesEquivalent(entry.targetKey, incomingKey)
+                        canonicalTool == LiveDeviceActionExecutor.TOOL_TAP_ELEMENT -> {
+                            val shorter = minOf(entry.targetKey.length, incomingKey.length)
+                            shorter >= 4 && (
+                                LiveElementMatcher.containsWholePhrase(entry.targetKey, incomingKey) ||
+                                    LiveElementMatcher.containsWholePhrase(incomingKey, entry.targetKey)
+                                )
+                        }
+                        else -> false
+                    }
+                    if (matched) return true
+                }
             }
-            val incomingKey = extractDedupTargetKey(canonicalTool, argsJson)
-            if (entry.targetKey.isEmpty() || incomingKey.isEmpty()) {
-                return entry.targetKey == incomingKey
+
+            // 2) Cross-tool scroll dedup: delayed cloud `scroll_until_found` or `drag_swipe` matching a recent fast-path `swipe_scroll`.
+            if (canonicalTool == "scroll_until_found" || canonicalTool == LiveDeviceActionExecutor.TOOL_DRAG_SWIPE) {
+                val scrollEntry = recentByTool[LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL]
+                if (scrollEntry != null) {
+                    if (nowMs - scrollEntry.executedAtMs > windowMs) {
+                        recentByTool.remove(LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL, scrollEntry)
+                    } else {
+                        val incomingDir = if (canonicalTool == "scroll_until_found") {
+                            normalizeTargetKey(argsJson.optString("direction", "down"))
+                        } else {
+                            inferDragScrollDirection(argsJson)
+                        }
+                        if (incomingDir.isNotEmpty() && incomingDir == scrollEntry.targetKey) {
+                            return true
+                        }
+                    }
+                }
             }
-            if (entry.targetKey == incomingKey) return true
-            // Handle app aliases (e.g., local matched "wa" while cloud sends "WhatsApp", or "tt" vs "TikTok").
-            if (canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_APP) {
-                return entry.targetKey.contains(incomingKey) || incomingKey.contains(entry.targetKey) ||
-                    areAppAliasesEquivalent(entry.targetKey, incomingKey)
+
+            // 3) Cross-tool tap dedup: delayed cloud `tap_node` / `tap_screen` / `double_tap` / `long_press`
+            //    for the exact same non-compound utterance after fast-path already tapped the target.
+            if (canonicalTool in setOf("tap_node", "tap_screen", "double_tap", "long_press", LiveDeviceActionExecutor.TOOL_TAP_ELEMENT)) {
+                val tapEntry = recentByTool[LiveDeviceActionExecutor.TOOL_TAP_ELEMENT]
+                if (tapEntry != null) {
+                    if (nowMs - tapEntry.executedAtMs > windowMs) {
+                        recentByTool.remove(LiveDeviceActionExecutor.TOOL_TAP_ELEMENT, tapEntry)
+                    } else {
+                        val normActive = normalizeUtterance(activeUtterance)
+                        val sameOrNoNewUtterance = tapEntry.utteranceKey.isNotEmpty() &&
+                            !isCompoundUtterance(tapEntry.utteranceKey) &&
+                            (normActive.isEmpty() || normActive == tapEntry.utteranceKey)
+                        if (sameOrNoNewUtterance && !isIntermediateMenuOpenerLabel(tapEntry.targetKey)) {
+                            return true
+                        }
+                    }
+                }
             }
-            if (canonicalTool == LiveDeviceActionExecutor.TOOL_TAP_ELEMENT) {
-                val shorter = minOf(entry.targetKey.length, incomingKey.length)
-                return shorter >= 4 && (
-                    LiveElementMatcher.containsWholePhrase(entry.targetKey, incomingKey) ||
-                        LiveElementMatcher.containsWholePhrase(incomingKey, entry.targetKey)
-                    )
-            }
+
             return false
         }
 
