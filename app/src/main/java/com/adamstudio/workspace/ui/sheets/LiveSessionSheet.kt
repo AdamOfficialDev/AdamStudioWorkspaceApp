@@ -17,6 +17,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,8 +38,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -88,12 +92,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.audio.LiveAudioSource
+import com.adamstudio.workspace.audio.LiveAudioTelemetry
 import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveInteractionMode
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LivePersonaStyle
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.LiveTransportMode
+import com.adamstudio.workspace.data.model.LiveVoiceEffect
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.domain.StudioFormatUtils
@@ -114,6 +121,8 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Security
 import com.adamstudio.workspace.ui.components.JarvisAlertFrame
 import com.adamstudio.workspace.ui.components.JarvisHudBadge
+import com.adamstudio.workspace.ui.components.JarvisVoiceEffectStrip
+import com.adamstudio.workspace.ui.components.LiveSpectrumWaveform
 import com.adamstudio.workspace.ui.components.jarvisCornerBrackets
 import com.adamstudio.workspace.ui.components.jarvisHudBackdrop
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
@@ -132,6 +141,7 @@ internal fun LiveSessionSheet(
     onSendText: (String) -> Boolean,
     onSelectModel: (String) -> Unit,
     onSelectVoice: (String) -> Unit,
+    onSelectVoiceEffect: (LiveVoiceEffect) -> Unit = {},
     onSelectTransportMode: (LiveTransportMode) -> Unit = {},
     onClearTranscripts: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -181,6 +191,9 @@ internal fun LiveSessionSheet(
     var textDraft by remember { mutableStateOf("") }
     var prevModelSpeaking by remember { mutableStateOf(state.isModelSpeaking) }
     val listState = rememberLazyListState()
+    val spectrumBands by LiveAudioTelemetry.spectrumBands.collectAsStateWithLifecycle()
+    val audioLevel by LiveAudioTelemetry.audioLevel.collectAsStateWithLifecycle()
+    val audioSource by LiveAudioTelemetry.source.collectAsStateWithLifecycle()
 
     BackHandler {
         if (showConfigPanel) {
@@ -340,8 +353,9 @@ internal fun LiveSessionSheet(
                         }
                     }
                     val transportBadge = if (state.activeTransportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WS"
+                    val fxTag = if (state.voiceEffect != LiveVoiceEffect.NATURAL) " · ${state.voiceEffect.displayName}" else ""
                     Text(
-                        text = "${state.activeModelId} · $transportBadge · suara ${state.voiceName}",
+                        text = "${state.activeModelId} · $transportBadge · suara ${state.voiceName}$fxTag",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
@@ -406,6 +420,7 @@ internal fun LiveSessionSheet(
                     state.activeModelId,
                     state.activeTransportMode,
                     state.voiceName,
+                    state.voiceEffect,
                     autoOverlayEnabled,
                     hasOverlayPermission,
                     state.deviceControlEnabled,
@@ -446,6 +461,7 @@ internal fun LiveSessionSheet(
                         activeModelId = state.activeModelId,
                         activeTransportMode = state.activeTransportMode,
                         voiceName = state.voiceName,
+                        voiceEffect = state.voiceEffect,
                         autoOverlayEnabled = autoOverlayEnabled,
                         hasOverlayPermission = hasOverlayPermission,
                         deviceControlEnabled = state.deviceControlEnabled,
@@ -489,6 +505,7 @@ internal fun LiveSessionSheet(
                     onSelectModel = onSelectModel,
                     onSelectTransportMode = onSelectTransportMode,
                     onSelectVoice = onSelectVoice,
+                    onSelectVoiceEffect = onSelectVoiceEffect,
                     onSelectWebRtcAudioMode = onSelectWebRtcAudioMode,
                     onToggleWebRtcAntiClip = onToggleWebRtcAntiClip,
                     onToggleAutoOverlay = onToggleAutoOverlay,
@@ -529,73 +546,179 @@ internal fun LiveSessionSheet(
             } else {
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
 
-            // Tactical Mode Switcher Rail: Mode Obrolan (Suara) vs Mode Kendali (Hening)
-            Row(
+            // Tactical Mode Switcher Rail + Voice Effect Quick Strip (responsive across phone/tablet)
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.secondary.copy(alpha = if (colors.isDark) 0.58f else 0.78f))
-                    .padding(3.dp)
-                    .testTag("live_interaction_mode_bar"),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
-                LiveInteractionMode.entries.forEach { mode ->
-                    val selected = state.interactionMode == mode
-                    val isKendali = mode == LiveInteractionMode.KENDALI
-                    val accent = if (isKendali) colors.emerald else colors.primary
-                    StudioInteractiveSurface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectInteractionMode(mode)
-                        },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (selected) accent.copy(alpha = if (colors.isDark) 0.20f else 0.13f) else Color.Transparent,
-                        borderColor = if (selected) accent.copy(alpha = 0.62f) else Color.Transparent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .then(
-                                if (selected) {
-                                    Modifier.jarvisCornerBrackets(
-                                        color = accent.copy(alpha = 0.85f),
-                                        length = 6.dp,
-                                        strokeWidth = 1.2.dp,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .testTag("live_mode_toggle_${mode.name.lowercase()}"),
+                val wideHeader = maxWidth >= 600.dp
+                val isRtc = state.activeTransportMode == LiveTransportMode.WEBRTC
+                val modeBar: @Composable (Modifier) -> Unit = { m ->
+                    Row(
+                        modifier = m
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.secondary.copy(alpha = if (colors.isDark) 0.58f else 0.78f))
+                            .padding(3.dp)
+                            .testTag("live_interaction_mode_bar"),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        LiveInteractionMode.entries.forEach { mode ->
+                            val selected = state.interactionMode == mode
+                            val isKendali = mode == LiveInteractionMode.KENDALI
+                            val accent = if (isKendali) colors.emerald else colors.primary
+                            StudioInteractiveSurface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectInteractionMode(mode)
+                                },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (selected) accent.copy(alpha = if (colors.isDark) 0.20f else 0.13f) else Color.Transparent,
+                                borderColor = if (selected) accent.copy(alpha = 0.62f) else Color.Transparent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.jarvisCornerBrackets(
+                                                color = accent.copy(alpha = 0.85f),
+                                                length = 6.dp,
+                                                strokeWidth = 1.2.dp,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .testTag("live_mode_toggle_${mode.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (isKendali) Icons.Filled.Bolt else Icons.Filled.GraphicEq,
+                                        contentDescription = null,
+                                        tint = if (selected) accent else colors.mutedForeground,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = mode.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) accent else colors.mutedForeground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    JarvisHudBadge(
+                                        text = mode.badge,
+                                        accent = if (selected) accent else colors.mutedForeground,
+                                        filled = selected,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (wideHeader) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
                         ) {
-                            Icon(
-                                imageVector = if (isKendali) Icons.Filled.Bolt else Icons.Filled.GraphicEq,
-                                contentDescription = null,
-                                tint = if (selected) accent else colors.mutedForeground,
-                                modifier = Modifier.size(15.dp),
+                            modeBar(Modifier.weight(1f))
+                            JarvisVoiceEffectStrip(
+                                selectedEffect = state.voiceEffect,
+                                isWebRtcActive = isRtc,
+                                accent = statusAccent,
+                                onSelectEffect = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectVoiceEffect(it)
+                                },
+                                modifier = Modifier.weight(1f),
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = mode.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) accent else colors.mutedForeground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            JarvisHudBadge(
-                                text = mode.badge,
-                                accent = if (selected) accent else colors.mutedForeground,
-                                filled = selected,
-                            )
+                        }
+                    } else {
+                        modeBar(Modifier.fillMaxWidth())
+                        JarvisVoiceEffectStrip(
+                            selectedEffect = state.voiceEffect,
+                            isWebRtcActive = isRtc,
+                            accent = statusAccent,
+                            onSelectEffect = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectVoiceEffect(it)
+                            },
+                        )
+                    }
+
+                    // Transparent notice when a DSP voice effect is chosen while on WebRTC UDP
+                    AnimatedVisibility(visible = state.voiceEffect.usesPcmDsp && isRtc) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.amber.copy(alpha = if (colors.isDark) 0.13f else 0.09f),
+                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.52f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_voice_effect_webrtc_notice"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Warning,
+                                    contentDescription = null,
+                                    tint = colors.amber,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "Efek ${state.voiceEffect.displayName} aktif lewat WebSocket (PCM).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.foreground,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.amber.copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.65f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            if (isLive) onSwitchToWebSocket() else onSelectTransportMode(LiveTransportMode.WEBSOCKET)
+                                        }
+                                        .testTag("live_voice_effect_webrtc_switch_ws_button"),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "Pakai WS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -823,119 +946,331 @@ internal fun LiveSessionSheet(
                 )
             }
 
-            // Adaptive Hero Command Deck: full orb when idle/empty, slim horizontal strip once transcripts start
+            // Adaptive Hero Command Deck: full orb + spectrum when idle/empty, slim horizontal HUD strip once transcripts start
             val hasTranscripts = state.transcripts.isNotEmpty()
-            Column(
+            val showHeroScroll = !hasTranscripts
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = if (hasTranscripts) 8.dp else 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (hasTranscripts) 6.dp else 8.dp),
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
-                if (!hasTranscripts) {
-                    LiveReadinessStrip(
-                        isScreenSharing = state.isScreenSharing,
-                        hasOverlayPermission = hasOverlayPermission,
-                        isOverlayVisible = state.isOverlayVisible,
-                        deviceControlEnabled = state.deviceControlEnabled,
-                        isAccessibilityActive = state.isAccessibilityActive,
-                        isAccessibilitySettingOnButUnbound = state.isAccessibilitySettingOnButUnbound,
-                        onScreenClick = {
-                            if (state.isScreenSharing) onStopScreenShare() else onRequestScreenShare()
-                        },
-                        onOverlayClick = {
-                            when {
-                                !hasOverlayPermission -> onRequestOverlayPermission()
-                                isLive -> onEnterOverlayHomeMode()
-                                else -> showConfigPanel = true
-                            }
-                        },
-                        onControlClick = {
-                            when {
-                                !state.deviceControlEnabled -> onToggleDeviceControl(true)
-                                !state.isAccessibilityActive -> onRequestAccessibilityPermission()
-                                else -> showConfigPanel = true
-                            }
-                        },
-                    )
+                val responsiveOrbSize = when {
+                    maxHeight < 420.dp -> 114.dp
+                    maxWidth < 360.dp -> 132.dp
+                    maxWidth >= 600.dp -> 166.dp
+                    else -> 146.dp
+                }
+                val waveformBarCount = when {
+                    maxWidth < 360.dp -> 18
+                    maxWidth >= 600.dp -> 32
+                    else -> 24
+                }
 
-                    LivePresenceOrb(
-                        accent = statusAccent,
-                        secondaryAccent = secondaryAccent,
-                        isActive = isLive,
-                        isConnecting = isConnecting,
-                        isSpeaking = state.isModelSpeaking,
-                        isExecutingAction = state.isExecutingAction,
-                        isMuted = state.isMicMuted,
-                        isScreenSharing = state.isScreenSharing,
-                    )
-
-                    Text(
-                        text = state.statusMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isError) colors.destructive else colors.foreground,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    )
-
-                    LiveActionTicker(
-                        isExecutingAction = state.isExecutingAction,
-                        lastActionLabel = state.lastDeviceAction,
-                        foregroundPackage = state.foregroundPackage,
-                    )
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.72f else 0.94f),
-                        border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.34f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .jarvisCornerBrackets(
-                                color = statusAccent.copy(alpha = 0.72f),
-                                length = 7.dp,
-                                strokeWidth = 1.2.dp,
-                                inset = 1.dp,
-                            )
-                            .testTag("live_compact_header"),
-                    ) {
-                        Row(
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (showHeroScroll) {
+                        Column(
                             modifier = Modifier
+                                .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            LiveCompactPresenceOrb(
+                            LiveReadinessStrip(
+                                isScreenSharing = state.isScreenSharing,
+                                hasOverlayPermission = hasOverlayPermission,
+                                isOverlayVisible = state.isOverlayVisible,
+                                deviceControlEnabled = state.deviceControlEnabled,
+                                isAccessibilityActive = state.isAccessibilityActive,
+                                isAccessibilitySettingOnButUnbound = state.isAccessibilitySettingOnButUnbound,
+                                onScreenClick = {
+                                    if (state.isScreenSharing) onStopScreenShare() else onRequestScreenShare()
+                                },
+                                onOverlayClick = {
+                                    when {
+                                        !hasOverlayPermission -> onRequestOverlayPermission()
+                                        isLive -> onEnterOverlayHomeMode()
+                                        else -> showConfigPanel = true
+                                    }
+                                },
+                                onControlClick = {
+                                    when {
+                                        !state.deviceControlEnabled -> onToggleDeviceControl(true)
+                                        !state.isAccessibilityActive -> onRequestAccessibilityPermission()
+                                        else -> showConfigPanel = true
+                                    }
+                                },
+                            )
+
+                            LivePresenceOrb(
                                 accent = statusAccent,
+                                secondaryAccent = secondaryAccent,
                                 isActive = isLive,
+                                isConnecting = isConnecting,
                                 isSpeaking = state.isModelSpeaking,
                                 isExecutingAction = state.isExecutingAction,
                                 isMuted = state.isMicMuted,
                                 isScreenSharing = state.isScreenSharing,
+                                orbSize = responsiveOrbSize,
+                                spectrumBands = spectrumBands,
+                                audioLevel = audioLevel,
                             )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = state.statusMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isError) colors.destructive else colors.foreground,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                LiveActionTicker(
-                                    isExecutingAction = state.isExecutingAction,
-                                    lastActionLabel = state.lastDeviceAction,
-                                    foregroundPackage = state.foregroundPackage,
-                                )
+
+                            // Real-time audio-reactive spectrum visualizer ribbon
+                            LiveSpectrumWaveform(
+                                bands = spectrumBands,
+                                source = if (audioLevel > 0.015f) audioSource else LiveAudioSource.IDLE,
+                                aiAccent = colors.primary,
+                                userAccent = colors.emerald,
+                                idleAccent = statusAccent,
+                                barCount = waveformBarCount,
+                                height = 34.dp,
+                                modifier = Modifier
+                                    .widthIn(max = 360.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp),
+                            )
+
+                            Text(
+                                text = state.statusMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isError) colors.destructive else colors.foreground,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                            )
+
+                            LiveActionTicker(
+                                isExecutingAction = state.isExecutingAction,
+                                lastActionLabel = state.lastDeviceAction,
+                                foregroundPackage = state.foregroundPackage,
+                            )
+
+                            if (isLive || state.isScreenSharing || state.framesSent > 0 || state.audioChunksReceived > 0 || state.audioChunksSent > 0 || state.deviceActionsExecuted > 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (state.isScreenSharing) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.emerald.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.48f)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(Icons.Filled.ScreenShare, null, tint = colors.emerald, modifier = Modifier.size(12.dp))
+                                                Text(
+                                                    text = if (state.screenResolutionLabel.isNotBlank()) {
+                                                        "Layar ${state.screenResolutionLabel}"
+                                                    } else {
+                                                        "Layar Aktif"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 10.sp,
+                                                    color = colors.emerald,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (state.framesSent > 0) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.card.copy(alpha = 0.86f),
+                                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.72f)),
+                                        ) {
+                                            Text(
+                                                text = "${state.framesSent} frame",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = colors.mutedForeground,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                    if (isLive || state.audioChunksSent > 0 || state.audioChunksReceived > 0) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.card.copy(alpha = 0.86f),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (state.audioChunksReceived > 0) colors.emerald.copy(alpha = 0.45f) else colors.border.copy(alpha = 0.72f),
+                                            ),
+                                        ) {
+                                            val routePrefix = state.audioOutputLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
+                                            val micSegment = if (state.isMicActive) "mic ${state.audioChunksSent}" else "mic off"
+                                            Text(
+                                                text = "${routePrefix}$micSegment · suara ${state.audioChunksReceived}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = if (state.audioChunksReceived > 0) colors.emerald else colors.mutedForeground,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    .testTag("live_audio_telemetry_pill"),
+                                            )
+                                        }
+                                    }
+                                    if (state.deviceActionsExecuted > 0) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.violet.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, colors.violet.copy(alpha = 0.48f)),
+                                        ) {
+                                            Text(
+                                                text = "${state.deviceActionsExecuted} aksi",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = colors.violet,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                    if (state.activeWatchRulesCount > 0) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.amber.copy(alpha = 0.15f),
+                                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.52f)),
+                                            modifier = Modifier.testTag("live_active_watcher_pill"),
+                                        ) {
+                                            Text(
+                                                text = state.activeWatchSummary.ifBlank { "${state.activeWatchRulesCount} pantau" },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = colors.amber,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
+
+                            if (state.deviceControlEnabled && !state.isAccessibilityActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.amber.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.48f)),
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onRequestAccessibilityPermission() }
+                                        .testTag("live_accessibility_status_pill"),
+                                ) {
+                                    Text(
+                                        text = if (state.isAccessibilitySettingOnButUnbound) {
+                                            "Koneksi Aksesibilitas putus — ketuk untuk matikan & nyalakan ulang"
+                                        } else {
+                                            "Ketuk untuk aktifkan baca & kontrol layar (Aksesibilitas)"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.amber,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+
+                            StudioGradientHairline(accent = statusAccent, alpha = 0.30f)
+
+                            LiveQuickCommandEmptyState(
+                                modelId = state.activeModelId,
+                                isLive = isLive,
+                                supportsTextInput = state.supportsTextInput,
+                                onCommandSelected = { prompt ->
+                                    if (isLive) {
+                                        onSendText(prompt)
+                                    } else {
+                                        onStartLive()
+                                    }
+                                },
+                            )
                         }
-                    }
-                }
+                    } else {
+                        // Active transcript mode: compact HUD telemetry strip with live inline spectrum
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.78f else 0.94f),
+                                border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.38f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .jarvisCornerBrackets(
+                                        color = statusAccent.copy(alpha = 0.78f),
+                                        length = 7.dp,
+                                        strokeWidth = 1.2.dp,
+                                        inset = 1.dp,
+                                    )
+                                    .testTag("live_compact_header"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    LiveCompactPresenceOrb(
+                                        accent = statusAccent,
+                                        isActive = isLive,
+                                        isSpeaking = state.isModelSpeaking,
+                                        isExecutingAction = state.isExecutingAction,
+                                        isMuted = state.isMicMuted,
+                                        isScreenSharing = state.isScreenSharing,
+                                        audioLevel = audioLevel,
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = state.statusMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isError) colors.destructive else colors.foreground,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        LiveActionTicker(
+                                            isExecutingAction = state.isExecutingAction,
+                                            lastActionLabel = state.lastDeviceAction,
+                                            foregroundPackage = state.foregroundPackage,
+                                        )
+                                    }
+                                    LiveSpectrumWaveform(
+                                        bands = spectrumBands,
+                                        source = if (audioLevel > 0.015f) audioSource else LiveAudioSource.IDLE,
+                                        aiAccent = colors.primary,
+                                        userAccent = colors.emerald,
+                                        idleAccent = statusAccent,
+                                        barCount = 12,
+                                        height = 28.dp,
+                                        showBaselineRail = false,
+                                        modifier = Modifier.width(64.dp),
+                                    )
+                                }
+                            }
 
                 if (isLive || state.isScreenSharing || state.framesSent > 0 || state.audioChunksReceived > 0 || state.audioChunksSent > 0 || state.deviceActionsExecuted > 0) {
                     Row(
@@ -1073,39 +1408,20 @@ internal fun LiveSessionSheet(
                 }
             }
 
-            StudioGradientHairline(accent = statusAccent, alpha = 0.35f)
+                        StudioGradientHairline(accent = statusAccent, alpha = 0.35f)
 
-            // Real-time Transcript Area
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (state.transcripts.isEmpty()) {
-                    LiveQuickCommandEmptyState(
-                        modelId = state.activeModelId,
-                        isLive = isLive,
-                        supportsTextInput = state.supportsTextInput,
-                        onCommandSelected = { prompt ->
-                            if (isLive) {
-                                onSendText(prompt)
-                            } else {
-                                onStartLive()
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .testTag("live_transcript_list"),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(state.transcripts, key = { it.id }) { entry ->
+                                LiveTranscriptBubble(entry = entry)
                             }
-                        },
-                    )
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("live_transcript_list"),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(state.transcripts, key = { it.id }) { entry ->
-                            LiveTranscriptBubble(entry = entry)
                         }
                     }
                 }
@@ -1115,8 +1431,13 @@ internal fun LiveSessionSheet(
 
             // Optional Text Command Input when Live (hidden for Interactions API voice+screen-only models)
             AnimatedVisibility(visible = isLive && state.supportsTextInput) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
                 Row(
                     modifier = Modifier
+                        .widthIn(max = 680.dp)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1204,6 +1525,7 @@ internal fun LiveSessionSheet(
                         }
                     }
                 }
+                }
             }
             AnimatedVisibility(visible = isLive && !state.supportsTextInput) {
                 Box(
@@ -1278,12 +1600,13 @@ internal fun LiveSessionSheet(
                 }
             }
 
-            // Floating Mark VII Command Console Dock
+            // Floating Mark VII Command Console Dock (centered max width for tablets/landscape)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -1291,6 +1614,7 @@ internal fun LiveSessionSheet(
                     border = BorderStroke(1.dp, statusAccent.copy(alpha = if (isLive) 0.50f else 0.30f)),
                     shadowElevation = 12.dp,
                     modifier = Modifier
+                        .widthIn(max = 680.dp)
                         .fillMaxWidth()
                         .jarvisCornerBrackets(
                             color = statusAccent.copy(alpha = if (isLive) 0.85f else 0.55f),

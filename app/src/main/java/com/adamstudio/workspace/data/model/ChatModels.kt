@@ -491,6 +491,7 @@ data class AppSettings(
     val liveModelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val liveTransportMode: LiveTransportMode = LiveTransportMode.WEBRTC,
     val liveVoiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
+    val liveVoiceEffect: LiveVoiceEffect = LiveVoiceEffect.NATURAL,
     val liveAutoOverlay: Boolean = true,
     val liveDeviceControlEnabled: Boolean = true,
     val liveCursorEnabled: Boolean = true,

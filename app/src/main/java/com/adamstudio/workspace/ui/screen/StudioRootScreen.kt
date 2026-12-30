@@ -829,6 +829,7 @@ internal fun AdamStudioRootScreen(
                     onSelectModel = viewModel::selectLiveModel,
                     onSelectTransportMode = viewModel::selectLiveTransportMode,
                     onSelectVoice = viewModel::selectLiveVoice,
+                    onSelectVoiceEffect = viewModel::selectLiveVoiceEffect,
                     onSelectPersonaStyle = viewModel::selectLivePersonaStyle,
                     onSelectInteractionMode = viewModel::selectLiveInteractionMode,
                     onClearTranscripts = viewModel::clearLiveTranscripts,

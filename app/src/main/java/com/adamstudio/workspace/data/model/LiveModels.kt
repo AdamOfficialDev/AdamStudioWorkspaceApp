@@ -238,9 +238,39 @@ data class LivePendingActionApproval(
     val targetPackage: String = "",
 )
 
+@Serializable
+enum class LiveVoiceEffect(
+    val displayName: String,
+    val badge: String,
+    val description: String,
+    val recommendedVoiceHint: String = "",
+) {
+    NATURAL(
+        displayName = "Natural",
+        badge = "STD",
+        description = "Suara asli Gemini Live tanpa modifikasi efek.",
+    ),
+    JARVIS_TACTICAL(
+        displayName = "Jarvis HUD",
+        badge = "HUD",
+        description = "Resonansi metalik tipis & vokal presisi ala asisten taktis.",
+        recommendedVoiceHint = "Paling cocok dengan Charon / Fenrir",
+    ),
+    ROBOTIC_SYNTH(
+        displayName = "Robotik",
+        badge = "SYN",
+        description = "Modulasi cincin halus & resonansi ganda khas android.",
+        recommendedVoiceHint = "Paling cocok dengan Charon / Orus",
+    ),
+    ;
+
+    val usesPcmDsp: Boolean get() = this != NATURAL
+}
+
 data class LiveSessionConfig(
     val modelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
+    val voiceEffect: LiveVoiceEffect = LiveVoiceEffect.NATURAL,
     val systemInstruction: String = LiveModelCatalog.DEFAULT_SYSTEM_INSTRUCTION,
     val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
     val interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
@@ -270,6 +300,7 @@ data class LiveSessionUiState(
     val activeModelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val activeTransportMode: LiveTransportMode = LiveTransportMode.WEBRTC,
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
+    val voiceEffect: LiveVoiceEffect = LiveVoiceEffect.NATURAL,
     val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
     val interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
     val framesSent: Int = 0,

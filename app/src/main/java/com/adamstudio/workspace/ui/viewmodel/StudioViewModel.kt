@@ -1186,6 +1186,8 @@ class StudioViewModel(
     fun selectLiveModel(modelId: String) = liveSessionCoordinator.selectLiveModel(modelId)
     fun selectLiveTransportMode(mode: LiveTransportMode) = liveSessionCoordinator.selectTransportMode(mode)
     fun selectLiveVoice(voiceName: String) = liveSessionCoordinator.selectLiveVoice(voiceName)
+    fun selectLiveVoiceEffect(effect: com.adamstudio.workspace.data.model.LiveVoiceEffect) =
+        liveSessionCoordinator.selectLiveVoiceEffect(effect)
     fun selectLivePersonaStyle(style: com.adamstudio.workspace.data.model.LivePersonaStyle) =
         liveSessionCoordinator.selectLivePersonaStyle(style)
     fun selectLiveInteractionMode(mode: com.adamstudio.workspace.data.model.LiveInteractionMode) =

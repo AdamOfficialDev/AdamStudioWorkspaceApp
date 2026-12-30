@@ -155,6 +155,7 @@ internal class LiveSessionCoordinator(
             activeModelId = LiveModelCatalog.normalizeLiveModelId(host.settings.value.liveModelId),
             activeTransportMode = activeTransportMode,
             voiceName = LiveModelCatalog.normalizeVoiceName(host.settings.value.liveVoiceName),
+            voiceEffect = host.settings.value.liveVoiceEffect,
             personaStyle = host.settings.value.livePersonaStyle,
             interactionMode = host.settings.value.liveInteractionMode,
             deviceControlEnabled = host.settings.value.liveDeviceControlEnabled,
@@ -280,6 +281,7 @@ internal class LiveSessionCoordinator(
                                 activeModelId = LiveModelCatalog.normalizeLiveModelId(cfg.liveModelId),
                                 activeTransportMode = effectiveMode,
                                 voiceName = LiveModelCatalog.normalizeVoiceName(cfg.liveVoiceName),
+                                voiceEffect = cfg.liveVoiceEffect,
                                 personaStyle = cfg.livePersonaStyle,
                                 interactionMode = cfg.liveInteractionMode,
                                 deviceControlEnabled = cfg.liveDeviceControlEnabled,
@@ -624,6 +626,22 @@ internal class LiveSessionCoordinator(
             host.updateSettings(curSettings.copy(liveVoiceName = clean))
         }
         _uiState.update { it.copy(voiceName = clean) }
+    }
+
+    fun selectLiveVoiceEffect(effect: com.adamstudio.workspace.data.model.LiveVoiceEffect) {
+        val curSettings = host.settings.value
+        if (curSettings.liveVoiceEffect != effect) {
+            host.updateSettings(curSettings.copy(liveVoiceEffect = effect))
+        }
+        activeSessionConfig = activeSessionConfig.copy(voiceEffect = effect)
+        audioEngine.setVoiceEffect(effect)
+        _uiState.update { it.copy(voiceEffect = effect) }
+        val isRtc = _uiState.value.activeTransportMode == LiveTransportMode.WEBRTC
+        if (effect.usesPcmDsp && isRtc) {
+            host.showToast("Efek ${effect.displayName} aktif di mode WebSocket (PCM). Beralih ke WebSocket agar terdengar.")
+        } else {
+            host.showToast("Efek vokal diatur ke ${effect.displayName}")
+        }
     }
 
     fun selectLivePersonaStyle(style: LivePersonaStyle) {
@@ -1122,6 +1140,7 @@ internal class LiveSessionCoordinator(
         activeSessionConfig = LiveSessionConfig(
             modelId = modelId,
             voiceName = voiceName,
+            voiceEffect = settings.liveVoiceEffect,
             systemInstruction = resolvedSystemInstruction,
             personaStyle = settings.livePersonaStyle,
             interactionMode = settings.liveInteractionMode,
@@ -1140,6 +1159,7 @@ internal class LiveSessionCoordinator(
             cameraLookEnabled = settings.liveCameraLookEnabled,
             personalSensesEnabled = settings.livePersonalSensesEnabled,
         )
+        audioEngine.setVoiceEffect(settings.liveVoiceEffect)
 
         val transportLabel = if (transportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WebSocket"
         _uiState.update {
@@ -1148,6 +1168,7 @@ internal class LiveSessionCoordinator(
                 activeModelId = modelId,
                 activeTransportMode = transportMode,
                 voiceName = voiceName,
+                voiceEffect = settings.liveVoiceEffect,
                 personaStyle = settings.livePersonaStyle,
                 interactionMode = settings.liveInteractionMode,
                 deviceControlEnabled = settings.liveDeviceControlEnabled,

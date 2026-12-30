@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -68,6 +69,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
@@ -93,6 +95,9 @@ internal fun LivePresenceOrb(
     isExecutingAction: Boolean,
     isMuted: Boolean,
     isScreenSharing: Boolean,
+    orbSize: Dp = 152.dp,
+    spectrumBands: FloatArray = FloatArray(0),
+    audioLevel: Float = 0f,
 ) {
     val colors = LocalStudioColors.current
     val inf = rememberInfiniteTransition(label = "live_orb")
@@ -155,14 +160,14 @@ internal fun LivePresenceOrb(
     )
 
     Box(
-        modifier = Modifier.size(152.dp),
+        modifier = Modifier.size(orbSize),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val maxR = size.minDimension * 0.49f
             val coreR = size.minDimension * 0.24f
-            val energized = isActive || isConnecting || isExecutingAction
+            val energized = isActive || isConnecting || isExecutingAction || audioLevel > 0.04f
 
             // Layered Arc-Reactor ambient radial aura
             drawCircle(
@@ -221,25 +226,39 @@ internal fun LivePresenceOrb(
                 )
             }
 
-            // 32-bar harmonic waveform / precision tick ring
+            // 32-bar real-spectrum harmonic waveform / precision tick ring
             val barCount = 32
             val innerBarR = coreR * 1.24f
+            val hasRealSpectrum = spectrumBands.isNotEmpty() && audioLevel > 0.015f
             for (i in 0 until barCount) {
                 val angle = (i * (2f * PI / barCount)).toFloat()
-                val energy = when {
-                    isSpeaking -> 0.35f + 0.65f * (sin(wavePhase * 2f + i * 0.8f) * sin(wavePhase * 2f + i * 0.8f))
-                    isExecutingAction -> 0.35f + 0.65f * ((sin(wavePhase * 3f + i * 0.55f) + 1f) / 2f)
-                    isActive -> 0.16f + 0.28f * ((sin(wavePhase + i * 0.65f) + 1f) / 2f)
-                    isConnecting -> 0.20f + 0.30f * ((sin(wavePhase * 2f + i * 0.45f) + 1f) / 2f)
-                    i % 4 == 0 -> 0.32f
-                    else -> 0.14f
+                val bandEnergy = if (hasRealSpectrum) {
+                    val sym = kotlin.math.abs((i % 16) - 8) / 8f
+                    val idx = (sym * (spectrumBands.size - 1)).toInt().coerceIn(0, spectrumBands.lastIndex)
+                    spectrumBands[idx].coerceIn(0f, 1f)
+                } else {
+                    0f
                 }
-                val len = (size.minDimension * 0.088f) * energy
+                val energy = when {
+                    hasRealSpectrum -> (0.20f + 0.90f * bandEnergy).coerceIn(0.20f, 1.05f)
+                    isExecutingAction -> 0.30f + 0.55f * ((sin(wavePhase * 3f + i * 0.55f) + 1f) / 2f)
+                    isConnecting -> 0.20f + 0.26f * ((sin(wavePhase * 2f + i * 0.45f) + 1f) / 2f)
+                    isActive && i % 4 == 0 -> 0.28f + 0.12f * ((sin(wavePhase + i * 0.65f) + 1f) / 2f)
+                    isActive -> 0.14f
+                    i % 4 == 0 -> 0.30f
+                    else -> 0.13f
+                }
+                val len = (size.minDimension * 0.095f) * energy
                 val start = Offset(center.x + cos(angle) * innerBarR, center.y + sin(angle) * innerBarR)
                 val end = Offset(center.x + cos(angle) * (innerBarR + len), center.y + sin(angle) * (innerBarR + len))
                 drawLine(
                     color = (if (i % 2 == 0) accent else secondaryAccent).copy(
-                        alpha = if (energized) 0.78f else if (i % 4 == 0) 0.46f else 0.22f,
+                        alpha = when {
+                            hasRealSpectrum -> (0.42f + 0.58f * bandEnergy).coerceIn(0.42f, 1f)
+                            energized -> 0.72f
+                            i % 4 == 0 -> 0.48f
+                            else -> 0.22f
+                        },
                     ),
                     start = start,
                     end = end,
@@ -279,7 +298,7 @@ internal fun LivePresenceOrb(
             color = accent.copy(alpha = if (isActive || isExecutingAction) 0.26f else if (colors.isDark) 0.16f else 0.12f),
             border = BorderStroke(1.6.dp, accent.copy(alpha = if (isActive || isExecutingAction) 0.90f else 0.58f)),
             shadowElevation = if (isActive || isExecutingAction) 8.dp else 0.dp,
-            modifier = Modifier.size(66.dp),
+            modifier = Modifier.size((orbSize * 0.44f).coerceIn(52.dp, 74.dp)),
         ) {
             Box(
                 modifier = Modifier
@@ -324,6 +343,7 @@ internal fun LiveCompactPresenceOrb(
     isMuted: Boolean,
     isScreenSharing: Boolean,
     modifier: Modifier = Modifier,
+    audioLevel: Float = 0f,
 ) {
     val inf = rememberInfiniteTransition(label = "live_compact_orb")
     val spin by inf.animateFloat(
@@ -343,16 +363,17 @@ internal fun LiveCompactPresenceOrb(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val r = size.minDimension * 0.45f
+            val levelBoost = audioLevel.coerceIn(0f, 1f)
             drawCircle(
-                color = accent.copy(alpha = if (isActive || isExecutingAction) 0.22f else 0.10f),
-                radius = r,
+                color = accent.copy(alpha = (if (isActive || isExecutingAction) 0.22f else 0.10f) + levelBoost * 0.22f),
+                radius = r * (0.94f + levelBoost * 0.08f),
                 center = center,
             )
             drawCircle(
-                color = accent.copy(alpha = 0.30f),
+                color = accent.copy(alpha = 0.30f + levelBoost * 0.42f),
                 radius = r,
                 center = center,
-                style = Stroke(width = 0.9.dp.toPx()),
+                style = Stroke(width = (0.9f + levelBoost * 1.1f).dp.toPx()),
             )
             if (isActive || isExecutingAction || isSpeaking) {
                 val topLeft = Offset(center.x - r, center.y - r)
@@ -718,9 +739,9 @@ internal fun LiveQuickCommandEmptyState(
     val accent = if (isLive) colors.emerald else colors.primary
     Column(
         modifier = Modifier
-            .widthIn(max = 420.dp)
+            .widthIn(max = 620.dp)
             .fillMaxWidth()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -754,22 +775,25 @@ internal fun LiveQuickCommandEmptyState(
         }
 
         if (!isLive || supportsTextInput) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                QUICK_COMMANDS.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        pair.forEach { cmd ->
-                            QuickCommandHudTile(
-                                command = cmd,
-                                accent = accent,
-                                onClick = { onCommandSelected(cmd.prompt) },
-                                modifier = Modifier.weight(1f),
-                            )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val columns = if (maxWidth >= 540.dp) 4 else 2
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QUICK_COMMANDS.chunked(columns).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowItems.forEach { cmd ->
+                                QuickCommandHudTile(
+                                    command = cmd,
+                                    accent = accent,
+                                    onClick = { onCommandSelected(cmd.prompt) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }

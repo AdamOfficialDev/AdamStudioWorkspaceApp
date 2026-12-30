@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.adamstudio.workspace.data.model.LiveVoiceEffect
 import com.adamstudio.workspace.data.remote.GeminiLiveProtocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +54,7 @@ open class LiveDuplexAudioEngine(
     private val micMuted = AtomicBoolean(false)
     private val sendSilenceWhenMuted = AtomicBoolean(false)
     private val writeErrorReported = AtomicBoolean(false)
+    private val voiceDsp = LiveJarvisVoiceDsp()
 
     private var audioRecord: AudioRecord? = null
     private var echoCanceler: AcousticEchoCanceler? = null
@@ -148,6 +150,12 @@ open class LiveDuplexAudioEngine(
         sendSilenceWhenMuted.set(enabled)
     }
 
+    open fun setVoiceEffect(effect: LiveVoiceEffect) {
+        voiceDsp.setEffect(effect)
+    }
+
+    open fun currentVoiceEffect(): LiveVoiceEffect = voiceDsp.currentEffect()
+
     open fun enqueueOutputPcm(pcmBytes: ByteArray, sampleRateHz: Int) {
         if (!running.get() || pcmBytes.isEmpty()) return
         val rate = if (sampleRateHz in 8_000..48_000) {
@@ -179,6 +187,8 @@ open class LiveDuplexAudioEngine(
         }
         speakingIdleJob?.cancel()
         speakingIdleJob = null
+        voiceDsp.reset()
+        LiveAudioTelemetry.clearSource(LiveAudioSource.AI)
         speakingListener?.invoke(false)
     }
 
@@ -188,6 +198,8 @@ open class LiveDuplexAudioEngine(
         micMuted.set(false)
         speakingIdleJob?.cancel()
         speakingIdleJob = null
+        voiceDsp.reset()
+        LiveAudioTelemetry.reset()
         speakingListener?.invoke(false)
         speakingListener = null
         errorListener = null
@@ -441,8 +453,10 @@ open class LiveDuplexAudioEngine(
                     consecutiveErrors = 0
                     if (!micMuted.get()) {
                         val copy = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
+                        LiveAudioTelemetry.pushPcm(copy, inputSampleRate, LiveAudioSource.USER)
                         onMicChunk(copy)
                     } else if (sendSilenceWhenMuted.get()) {
+                        LiveAudioTelemetry.clearSource(LiveAudioSource.USER)
                         onMicChunk(if (read == silenceBuf.size) silenceBuf else ByteArray(read))
                     }
                 } else if (read < 0 && running.get()) {
@@ -567,6 +581,13 @@ open class LiveDuplexAudioEngine(
                     return 0
                 }
             } else {
+                LiveAudioTelemetry.pushPcm(
+                    pcmBytes = pcm,
+                    sampleRateHz = rate,
+                    audioSource = LiveAudioSource.AI,
+                    offset = offset,
+                    length = result,
+                )
                 offset += result
             }
         }
@@ -588,11 +609,12 @@ open class LiveDuplexAudioEngine(
                 speakingIdleJob?.cancel()
                 speakingListener?.invoke(true)
 
-                val written = writePcmNonBlocking(pcm, rate, gen)
+                val processedPcm = voiceDsp.processPcm(pcm, rate)
+                val written = writePcmNonBlocking(processedPcm, rate, gen)
                 if (written < 0 && running.get() && trackGeneration.get() == gen) {
                     // Retry once with USAGE_MEDIA if communication track died or failed routing.
                     val retried = if (!currentUseMediaFallback && ensureOutputTrack(rate, forceMediaUsage = true)) {
-                        writePcmNonBlocking(pcm, rate, gen)
+                        writePcmNonBlocking(processedPcm, rate, gen)
                     } else {
                         written
                     }
@@ -605,6 +627,7 @@ open class LiveDuplexAudioEngine(
                     speakingIdleJob = launch {
                         delay(420L)
                         if (running.get() && trackGeneration.get() == gen && ch.isEmpty) {
+                            LiveAudioTelemetry.clearSource(LiveAudioSource.AI)
                             speakingListener?.invoke(false)
                         }
                     }

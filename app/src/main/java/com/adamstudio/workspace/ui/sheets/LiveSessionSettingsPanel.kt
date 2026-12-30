@@ -68,6 +68,7 @@ import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LivePersonaStyle
 import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveTransportMode
+import com.adamstudio.workspace.data.model.LiveVoiceEffect
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.ThinkingLevel
@@ -109,6 +110,7 @@ internal data class LiveSettingsSnapshot(
     val activeModelId: String,
     val activeTransportMode: LiveTransportMode,
     val voiceName: String,
+    val voiceEffect: LiveVoiceEffect = LiveVoiceEffect.NATURAL,
     val autoOverlayEnabled: Boolean,
     val hasOverlayPermission: Boolean,
     val deviceControlEnabled: Boolean,
@@ -170,6 +172,7 @@ internal fun LiveSessionSettingsPanel(
     onSelectModel: (String) -> Unit,
     onSelectTransportMode: (LiveTransportMode) -> Unit,
     onSelectVoice: (String) -> Unit,
+    onSelectVoiceEffect: (LiveVoiceEffect) -> Unit = {},
     onSelectWebRtcAudioMode: (LiveWebRtcAudioMode) -> Unit,
     onToggleWebRtcAntiClip: (Boolean) -> Unit,
     onToggleAutoOverlay: (Boolean) -> Unit,
@@ -952,6 +955,150 @@ internal fun LiveSessionSettingsPanel(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
+
+                    Text(
+                        text = "EFEK VOKAL (DSP REAL-TIME)",
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.7.sp,
+                        color = colors.mutedForeground,
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LiveVoiceEffect.entries.forEach { effect ->
+                            val selected = snapshot.voiceEffect == effect
+                            val effectAccent = when (effect) {
+                                LiveVoiceEffect.NATURAL -> colors.primary
+                                LiveVoiceEffect.JARVIS_TACTICAL -> colors.emerald
+                                LiveVoiceEffect.ROBOTIC_SYNTH -> colors.violet
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) {
+                                    effectAccent.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
+                                } else {
+                                    colors.secondary.copy(alpha = if (colors.isDark) 0.48f else 0.72f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) effectAccent.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.55f),
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectVoiceEffect(effect) }
+                                    .testTag("live_voice_effect_option_${effect.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = effect.displayName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (selected) effectAccent else colors.foreground,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = effectAccent.copy(alpha = 0.18f),
+                                            ) {
+                                                Text(
+                                                    text = effect.badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = effectAccent,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = effect.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.mutedForeground,
+                                        )
+                                        if (effect.recommendedVoiceHint.isNotBlank()) {
+                                            Text(
+                                                text = effect.recommendedVoiceHint,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = effectAccent.copy(alpha = 0.85f),
+                                            )
+                                        }
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = "Efek vokal terpilih",
+                                            tint = effectAccent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (snapshot.voiceEffect.usesPcmDsp && snapshot.activeTransportMode == LiveTransportMode.WEBRTC) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.amber.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.50f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_settings_voice_effect_webrtc_note"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Efek vokal ${snapshot.voiceEffect.displayName} aktif lewat jalur WebSocket (PCM). WebRTC memutar audio langsung lewat UDP.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.foreground,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.amber.copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.65f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = editable) {
+                                            onSelectTransportMode(LiveTransportMode.WEBSOCKET)
+                                        }
+                                        .testTag("live_settings_voice_effect_switch_ws_button"),
+                                ) {
+                                    Text(
+                                        text = "Pakai WS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.foreground,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
                         }
                     }
 

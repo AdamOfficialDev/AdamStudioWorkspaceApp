@@ -29,9 +29,17 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.adamstudio.workspace.MainActivity
+import com.adamstudio.workspace.audio.LiveAudioSource
+import com.adamstudio.workspace.audio.LiveAudioTelemetry
 import com.adamstudio.workspace.data.model.LiveSessionUiState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.sin
 
 /**
  * Overhauled floating Gemini Live HUD overlay (`TYPE_APPLICATION_OVERLAY`):
@@ -66,6 +74,7 @@ open class LiveOverlayController(
     }
 
     private var pillIcon: OverlayIconView? = null
+    private var pillArcCore: JarvisArcCoreView? = null
     private var pillEqualizer: OverlayEqualizerView? = null
     private var pillLabel: TextView? = null
     private var pillMicDot: View? = null
@@ -76,6 +85,7 @@ open class LiveOverlayController(
     private var expandedTransportBadge: TextView? = null
     private var expandedQualityBadge: TextView? = null
     private var expandedMeta: TextView? = null
+    private var expandedSpectrum: OverlayEqualizerView? = null
     private var captionBox: LinearLayout? = null
     private var captionRoleLabel: TextView? = null
     private var captionText: TextView? = null
@@ -188,30 +198,37 @@ open class LiveOverlayController(
             clipToPadding = false
         }
 
-        // 1. Collapsed obsidian glass pill with equalizer / custom status icon + word-safe label
-        val pIcon = OverlayIconView(appContext, OverlayIconKind.WAVE, COLOR_EMERALD).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
+        // 1. Collapsed J.A.R.V.I.S. Mini Core pill with spinning Arc Reactor ring + real 6-bar spectrum
+        val pArc = JarvisArcCoreView(appContext, COLOR_JARVIS_CYAN).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(8) }
+        }
+        pillArcCore = pArc
+
+        val pIcon = OverlayIconView(appContext, OverlayIconKind.WAVE, COLOR_JARVIS_CYAN).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(7) }
+            visibility = View.GONE
         }
         pillIcon = pIcon
 
-        val pEq = OverlayEqualizerView(appContext, COLOR_SPEAKING).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(18)).apply { marginEnd = dp(8) }
+        val pEq = OverlayEqualizerView(appContext, COLOR_JARVIS_CYAN, barCount = 6).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(18)).apply { marginEnd = dp(7) }
             visibility = View.GONE
         }
         pillEqualizer = pEq
 
         val pLabel = TextView(appContext).apply {
-            text = "Live"
+            text = "J.A.R.V.I.S."
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            letterSpacing = 0.04f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         pillLabel = pLabel
 
         val pMicDot = View(appContext).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginStart = dp(8) }
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginStart = dp(7) }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(COLOR_DESTRUCTIVE)
@@ -253,10 +270,11 @@ open class LiveOverlayController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(48)
-            setPadding(dp(13), dp(9), dp(15), dp(9))
-            elevation = dp(12).toFloat()
-            background = buildGlassBg(COLOR_SURFACE_DARK, COLOR_EMERALD, dp(24).toFloat(), dp(1.4f))
-            contentDescription = "Overlay Gemini Live — ketuk untuk membuka kontrol atau geser posisi"
+            setPadding(dp(11), dp(8), dp(14), dp(8))
+            elevation = dp(14).toFloat()
+            background = buildJarvisHudBg(COLOR_SURFACE_DARK, COLOR_JARVIS_CYAN, dp(22).toFloat(), bracketLenPx = dp(8).toFloat())
+            contentDescription = "Overlay Gemini Live J.A.R.V.I.S. — ketuk untuk membuka kontrol atau geser posisi"
+            addView(pArc)
             addView(pIcon)
             addView(pEq)
             addView(pLabel)
@@ -358,6 +376,18 @@ open class LiveOverlayController(
         headerRow.addView(titleCol)
         headerRow.addView(collapseBtn)
         attachDragAndTapListener(headerRow, toggleExpandOnTap = false)
+
+        // Real-time J.A.R.V.I.S. 18-bar spectrum analyzer ribbon inside expanded HUD card
+        val expSpectrum = OverlayEqualizerView(appContext, COLOR_JARVIS_CYAN, barCount = 18).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(26),
+            ).apply {
+                topMargin = dp(6)
+            }
+            contentDescription = "Spektrum suara J.A.R.V.I.S. real-time"
+        }
+        expandedSpectrum = expSpectrum
 
         // Live 2-line caption strip
         val capRole = TextView(appContext).apply {
@@ -568,10 +598,11 @@ open class LiveOverlayController(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
             setPadding(dp(14), dp(10), dp(14), dp(12))
-            elevation = dp(16).toFloat()
-            background = buildGlassBg(COLOR_SURFACE_DARK, COLOR_EMERALD, dp(20).toFloat(), dp(1.4f))
+            elevation = dp(18).toFloat()
+            background = buildJarvisHudBg(COLOR_SURFACE_DARK, COLOR_JARVIS_CYAN, dp(18).toFloat(), bracketLenPx = dp(12).toFloat())
             visibility = View.GONE
             addView(headerRow)
+            addView(expSpectrum)
             addView(capBox)
             addView(appContainer)
             addView(cancelBox)
@@ -620,29 +651,45 @@ open class LiveOverlayController(
 
         val accent = accentColorForKey(snapshot.accentKey)
 
-        // Update accent borders & status dot only if accent changed
+        // Update accent borders, Arc Core & status dot only if accent changed
         if (prev?.accentKey != snapshot.accentKey) {
             (expandedDot?.background as? GradientDrawable)?.setColor(accent)
-            collapsedPill?.background = buildGlassBg(COLOR_SURFACE_DARK, accent, dp(24).toFloat(), dp(1.4f))
-            expandedCard?.background = buildGlassBg(COLOR_SURFACE_DARK, accent, dp(20).toFloat(), dp(1.4f))
+            pillArcCore?.setCoreAccent(accent)
+            expandedSpectrum?.setBarColor(accent)
+            collapsedPill?.background = buildJarvisHudBg(COLOR_SURFACE_DARK, accent, dp(22).toFloat(), bracketLenPx = dp(8).toFloat())
+            expandedCard?.background = buildJarvisHudBg(COLOR_SURFACE_DARK, accent, dp(18).toFloat(), bracketLenPx = dp(12).toFloat())
         }
 
-        // Update collapsed pill icon vs equalizer
+        // Update collapsed pill icon vs Arc Reactor core vs real-spectrum equalizer
         if (prev?.isSpeaking != snapshot.isSpeaking ||
             prev?.isExecutingAction != snapshot.isExecutingAction ||
             prev?.isPrivacyPaused != snapshot.isPrivacyPaused ||
             prev?.isMuted != snapshot.isMuted ||
             prev?.accentKey != snapshot.accentKey
         ) {
+            pillArcCore?.setActiveSpeed(
+                when {
+                    snapshot.isExecutingAction -> 1400L
+                    snapshot.isSpeaking -> 1700L
+                    else -> 3600L
+                },
+            )
             if (snapshot.isSpeaking && !snapshot.isExecutingAction && !snapshot.isPrivacyPaused) {
+                pillArcCore?.visibility = View.VISIBLE
                 pillIcon?.visibility = View.GONE
                 pillEqualizer?.visibility = View.VISIBLE
-                pillEqualizer?.setBarColor(COLOR_SPEAKING)
+                pillEqualizer?.setBarColor(COLOR_JARVIS_CYAN)
                 pillEqualizer?.startAnimating()
             } else {
                 pillEqualizer?.stopAnimating()
                 pillEqualizer?.visibility = View.GONE
-                pillIcon?.visibility = View.VISIBLE
+                val showAlertIcon = snapshot.hasPendingApproval ||
+                    snapshot.isPrivacyPaused ||
+                    snapshot.accentKey == "error" ||
+                    snapshot.isExecutingAction ||
+                    snapshot.isMuted
+                pillArcCore?.visibility = if (showAlertIcon) View.GONE else View.VISIBLE
+                pillIcon?.visibility = if (showAlertIcon) View.VISIBLE else View.GONE
                 val iconKind = when {
                     snapshot.hasPendingApproval || snapshot.isPrivacyPaused -> OverlayIconKind.SHIELD
                     snapshot.accentKey == "error" -> OverlayIconKind.WARNING
@@ -767,11 +814,13 @@ open class LiveOverlayController(
         if (expand) {
             wakeFromIdleDim()
             pillEqualizer?.stopAnimating()
+            expandedSpectrum?.startAnimating()
             expandedCard?.alpha = 0f
             expandedCard?.scaleX = 0.94f
             expandedCard?.scaleY = 0.94f
             expandedCard?.animate()?.alpha(1f)?.scaleX(1f)?.scaleY(1f)?.setDuration(170L)?.start()
         } else {
+            expandedSpectrum?.stopAnimating()
             val snap = lastSnapshot
             if (snap != null && snap.isSpeaking && !snap.isExecutingAction && !snap.isPrivacyPaused) {
                 pillEqualizer?.startAnimating()
@@ -1042,11 +1091,14 @@ open class LiveOverlayController(
         pulseAnimator?.cancel()
         pulseAnimator = null
         pillEqualizer?.stopAnimating()
+        expandedSpectrum?.stopAnimating()
+        pillArcCore?.stopSpinning()
         val view = rootContainer
         view?.animate()?.cancel()
         rootContainer = null
         collapsedPill = null
         expandedCard = null
+        pillArcCore = null
         pillIcon = null
         pillEqualizer = null
         pillLabel = null
@@ -1057,6 +1109,7 @@ open class LiveOverlayController(
         expandedTransportBadge = null
         expandedQualityBadge = null
         expandedMeta = null
+        expandedSpectrum = null
         captionBox = null
         captionRoleLabel = null
         captionText = null
@@ -1157,9 +1210,23 @@ open class LiveOverlayController(
         "error", "muted" -> COLOR_DESTRUCTIVE
         "amber" -> COLOR_AMBER
         "violet" -> COLOR_ACTION_VIOLET
-        "speaking" -> COLOR_SPEAKING
+        "speaking" -> COLOR_JARVIS_CYAN
         else -> COLOR_EMERALD
     }
+
+    private fun buildJarvisHudBg(
+        fill: Int,
+        accent: Int,
+        radiusPx: Float,
+        bracketLenPx: Float,
+    ): JarvisHudFrameDrawable = JarvisHudFrameDrawable(
+        fillColor = fill,
+        accentColor = accent,
+        cornerRadiusPx = radiusPx,
+        borderWidthPx = dp(1.1f).toFloat(),
+        bracketLenPx = bracketLenPx,
+        bracketWidthPx = dp(1.9f).toFloat(),
+    )
 
     private fun buildGlassBg(fill: Int, stroke: Int, radiusPx: Float, strokePx: Int): GradientDrawable =
         GradientDrawable().apply {
@@ -1176,22 +1243,23 @@ open class LiveOverlayController(
         private const val IDLE_DIM_DELAY_MS = 5_000L
         private const val IDLE_DIM_ALPHA = 0.72f
 
-        private val COLOR_SURFACE_DARK = Color.parseColor("#F00C1018")
-        private val COLOR_SURFACE_ELEVATED = Color.parseColor("#CC161C28")
-        private val COLOR_SECONDARY = Color.parseColor("#FF1B2332")
-        private val COLOR_BORDER = Color.parseColor("#663A465C")
-        private val COLOR_BORDER_SOFT = Color.parseColor("#3D4A5A75")
+        private val COLOR_SURFACE_DARK = Color.parseColor("#EB070D17")
+        private val COLOR_SURFACE_ELEVATED = Color.parseColor("#D10F1826")
+        private val COLOR_SECONDARY = Color.parseColor("#FF141E2E")
+        private val COLOR_BORDER = Color.parseColor("#663A5573")
+        private val COLOR_BORDER_SOFT = Color.parseColor("#4022D3EE")
         private val COLOR_TEXT_PRIMARY = Color.parseColor("#FFF4F7FB")
-        private val COLOR_TEXT_MUTED = Color.parseColor("#FFA6B3C8")
+        private val COLOR_TEXT_MUTED = Color.parseColor("#FFA6B9D0")
         private val COLOR_EMERALD = Color.parseColor("#FF10B981")
         private val COLOR_EMERALD_SOFT = Color.parseColor("#2A10B981")
+        private val COLOR_JARVIS_CYAN = Color.parseColor("#FF22D3EE")
         private val COLOR_SPEAKING = Color.parseColor("#FF22D3EE")
         private val COLOR_ACTION_VIOLET = Color.parseColor("#FFA78BFA")
         private val COLOR_AMBER = Color.parseColor("#FFF59E0B")
         private val COLOR_AMBER_SOFT = Color.parseColor("#2CF59E0B")
-        private val COLOR_PRIMARY = Color.parseColor("#FF8AB4F8")
-        private val COLOR_PRIMARY_SOFT = Color.parseColor("#2A4E8CFF")
-        private val COLOR_PRIMARY_BORDER = Color.parseColor("#668AB4F8")
+        private val COLOR_PRIMARY = Color.parseColor("#FF38BDF8")
+        private val COLOR_PRIMARY_SOFT = Color.parseColor("#2822D3EE")
+        private val COLOR_PRIMARY_BORDER = Color.parseColor("#6638BDF8")
         private val COLOR_DESTRUCTIVE = Color.parseColor("#FFEF4444")
         private val COLOR_DESTRUCTIVE_SOFT = Color.parseColor("#2EEF4444")
 
@@ -1377,46 +1445,136 @@ private class OverlayIconView(
 }
 
 /**
- * Compact 4-bar animated equalizer displayed inside the collapsed overlay pill while Gemini speaks.
+ * Holographic J.A.R.V.I.S. frame drawable with translucent obsidian glass fill,
+ * subtle glowing rim border, and razor-sharp L-shaped corner reticle brackets.
  */
-private class OverlayEqualizerView(
-    context: Context,
-    color: Int,
-) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+private class JarvisHudFrameDrawable(
+    private val fillColor: Int,
+    private val accentColor: Int,
+    private val cornerRadiusPx: Float,
+    private val borderWidthPx: Float,
+    private val bracketLenPx: Float,
+    private val bracketWidthPx: Float,
+) : android.graphics.drawable.Drawable() {
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        this.color = color
+        color = fillColor
     }
-    private val barRect = RectF()
-    private var phase: Float = 0f
-    private var animator: ValueAnimator? = null
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = borderWidthPx
+        color = Color.argb(95, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+    }
+    private val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = bracketWidthPx
+        strokeCap = Paint.Cap.SQUARE
+        color = Color.argb(235, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+    }
+    private val rect = RectF()
 
-    fun setBarColor(newColor: Int) {
-        if (paint.color == newColor) return
-        paint.color = newColor
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val inset = borderWidthPx * 0.5f + 1f
+        rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset)
+        val safeR = cornerRadiusPx.coerceAtMost(minOf(rect.width(), rect.height()) * 0.48f)
+        canvas.drawRoundRect(rect, safeR, safeR, fillPaint)
+        canvas.drawRoundRect(rect, safeR, safeR, borderPaint)
+
+        val l = rect.left
+        val t = rect.top
+        val r = rect.right
+        val bt = rect.bottom
+        val len = bracketLenPx.coerceAtMost(minOf(rect.width(), rect.height()) * 0.34f)
+        // Top-left
+        canvas.drawLine(l, t + len, l, t + safeR * 0.35f, bracketPaint)
+        canvas.drawLine(l + safeR * 0.35f, t, l + len, t, bracketPaint)
+        // Top-right
+        canvas.drawLine(r - len, t, r - safeR * 0.35f, t, bracketPaint)
+        canvas.drawLine(r, t + safeR * 0.35f, r, t + len, bracketPaint)
+        // Bottom-left
+        canvas.drawLine(l, bt - len, l, bt - safeR * 0.35f, bracketPaint)
+        canvas.drawLine(l + safeR * 0.35f, bt, l + len, bt, bracketPaint)
+        // Bottom-right
+        canvas.drawLine(r - len, bt, r - safeR * 0.35f, bt, bracketPaint)
+        canvas.drawLine(r, bt - len, r, bt - safeR * 0.35f, bracketPaint)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        fillPaint.alpha = alpha
+        borderPaint.alpha = alpha
+        bracketPaint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+        fillPaint.colorFilter = colorFilter
+        borderPaint.colorFilter = colorFilter
+        bracketPaint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * Compact spinning Mark VII Arc Reactor ring inside the collapsed J.A.R.V.I.S. Mini Core overlay.
+ */
+private class JarvisArcCoreView(
+    context: Context,
+    accent: Int,
+) : View(context) {
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.BUTT
+        color = accent
+    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(65, Color.red(accent), Color.green(accent), Color.blue(accent))
+    }
+    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = accent
+    }
+    private val rect = RectF()
+    private var spinDeg: Float = 0f
+    private var spinAnimator: ValueAnimator? = null
+    private var activeDurationMs: Long = 3600L
+
+    fun setCoreAccent(newColor: Int) {
+        ringPaint.color = newColor
+        corePaint.color = newColor
+        glowPaint.color = Color.argb(65, Color.red(newColor), Color.green(newColor), Color.blue(newColor))
         invalidate()
     }
 
-    fun startAnimating() {
-        if (animator?.isRunning == true) return
-        animator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
-            duration = 950L
+    fun setActiveSpeed(durationMs: Long) {
+        if (activeDurationMs == durationMs) return
+        activeDurationMs = durationMs
+        spinAnimator?.duration = durationMs
+    }
+
+    fun stopSpinning() {
+        spinAnimator?.cancel()
+        spinAnimator = null
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (spinAnimator?.isRunning == true) return
+        spinAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = activeDurationMs
             repeatCount = ValueAnimator.INFINITE
             addUpdateListener { anim ->
-                phase = anim.animatedValue as Float
+                spinDeg = anim.animatedValue as Float
                 invalidate()
             }
             start()
         }
     }
 
-    fun stopAnimating() {
-        animator?.cancel()
-        animator = null
-    }
-
     override fun onDetachedFromWindow() {
-        stopAnimating()
+        stopSpinning()
         super.onDetachedFromWindow()
     }
 
@@ -1425,17 +1583,149 @@ private class OverlayEqualizerView(
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        val bars = 4
-        val gap = w * 0.10f
-        val barW = (w - gap * (bars - 1)) / bars
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val r = minOf(w, h) * 0.42f
+
+        canvas.drawCircle(cx, cy, r * 0.92f, glowPaint)
+        ringPaint.strokeWidth = (minOf(w, h) * 0.11f).coerceAtLeast(2f)
+        rect.set(cx - r, cy - r, cx + r, cy + r)
+        for (i in 0 until 3) {
+            canvas.drawArc(rect, spinDeg + i * 120f, 76f, false, ringPaint)
+        }
+        canvas.drawCircle(cx, cy, r * 0.34f, corePaint)
+    }
+}
+
+/**
+ * Real-time audio-reactive spectrum visualizer for both the collapsed Mini Core (6 bars)
+ * and the expanded J.A.R.V.I.S. Tactical HUD card (18 bars).
+ * Driven directly by `LiveAudioTelemetry.spectrumBands` — zero fake sine waves!
+ */
+private class OverlayEqualizerView(
+    context: Context,
+    color: Int,
+    private val barCount: Int = 6,
+) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        this.color = color
+    }
+    private val railPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.5f
+        this.color = Color.argb(65, Color.red(color), Color.green(color), Color.blue(color))
+    }
+    private val barRect = RectF()
+    private var bands: FloatArray = FloatArray(LiveAudioTelemetry.BAND_COUNT)
+    private var source: LiveAudioSource = LiveAudioSource.IDLE
+    private var scope: CoroutineScope? = null
+    private var collectJob: Job? = null
+    private var isListening = false
+
+    fun setBarColor(newColor: Int) {
+        if (paint.color == newColor) return
+        paint.color = newColor
+        railPaint.color = Color.argb(65, Color.red(newColor), Color.green(newColor), Color.blue(newColor))
+        invalidate()
+    }
+
+    fun startAnimating() {
+        isListening = true
+        ensureCollector()
+    }
+
+    fun stopAnimating() {
+        isListening = false
+        collectJob?.cancel()
+        collectJob = null
+        scope?.cancel()
+        scope = null
+        bands.fill(0f)
+        source = LiveAudioSource.IDLE
+        invalidate()
+    }
+
+    private fun ensureCollector() {
+        if (collectJob?.isActive == true || !isAttachedToWindow) return
+        val localScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        scope = localScope
+        collectJob = localScope.launch {
+            combine(LiveAudioTelemetry.spectrumBands, LiveAudioTelemetry.source) { b, s -> b to s }
+                .collect { (nextBands, nextSource) ->
+                    bands = nextBands
+                    source = nextSource
+                    invalidate()
+                }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (isListening) ensureCollector()
+    }
+
+    override fun onDetachedFromWindow() {
+        collectJob?.cancel()
+        collectJob = null
+        scope?.cancel()
+        scope = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f || barCount <= 0) return
+
+        val centerY = h * 0.5f
+        val gap = (w / barCount) * 0.30f
+        val barW = ((w - gap * (barCount - 1)) / barCount).coerceAtLeast(2f)
         val radius = barW * 0.5f
-        for (i in 0 until bars) {
-            val energy = (0.30f + 0.70f * ((sin(phase + i * 1.15f) + 1f) * 0.5f))
-            val barH = (h * energy).coerceAtLeast(barW)
+        val half = barCount / 2
+        val energized = source != LiveAudioSource.IDLE
+
+        if (barCount >= 10) {
+            canvas.drawLine(0f, centerY, w, centerY, railPaint)
+        }
+
+        val baseColor = paint.color
+        val r = Color.red(baseColor)
+        val g = Color.green(baseColor)
+        val b = Color.blue(baseColor)
+
+        for (i in 0 until barCount) {
+            val dist = if (half > 0) abs((i + 0.5f) - half) / half else 0f
+            val raw = if (bands.isNotEmpty()) {
+                val pos = (dist * (bands.size - 1)).coerceIn(0f, (bands.size - 1).toFloat())
+                val lo = pos.toInt()
+                val hi = (lo + 1).coerceAtMost(bands.lastIndex)
+                bands[lo] + (bands[hi] - bands[lo]) * (pos - lo)
+            } else {
+                0f
+            }
+            val taper = (1f - dist * 0.32f).coerceIn(0.42f, 1f)
+            val energy = (raw.coerceIn(0f, 1f) * taper).coerceIn(0f, 1f)
+            val minH = barW.coerceAtMost(h * 0.24f)
+            val barH = if (energized) {
+                (minH + (h * 0.90f - minH) * energy).coerceIn(minH, h * 0.95f)
+            } else {
+                minH * (0.72f + 0.28f * taper)
+            }
+            paint.color = Color.argb(
+                if (energized) ((110 + 145 * energy).toInt()).coerceIn(110, 255) else 85,
+                r,
+                g,
+                b,
+            )
             val left = i * (barW + gap)
-            val top = (h - barH) * 0.5f
+            val top = centerY - barH * 0.5f
             barRect.set(left, top, left + barW, top + barH)
             canvas.drawRoundRect(barRect, radius, radius, paint)
         }
+        paint.color = baseColor
     }
 }
+

@@ -9,6 +9,8 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.adamstudio.workspace.audio.LiveAudioSource
+import com.adamstudio.workspace.audio.LiveAudioTelemetry
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
@@ -654,6 +656,10 @@ open class GeminiLiveWebRtcClient(
         lastAcceleratedSamples = acceleratedCount
         lastAudioEnergy = totalEnergy
 
+        LiveAudioTelemetry.pushScalarLevel(
+            rawLevel = audioLevel.toFloat(),
+            audioSource = if (speaking) LiveAudioSource.AI else LiveAudioSource.IDLE,
+        )
         if (sentDelta > 0 || recvDelta > 0 || speaking != wasSpeaking) {
             lastModelSpeaking = speaking
             callbacks.onTelemetry(
@@ -983,6 +989,7 @@ open class GeminiLiveWebRtcClient(
         activeApiKey = ""
         activeAuthToken = ""
         resetTelemetryCounters()
+        LiveAudioTelemetry.reset()
         interactionsParser.reset()
 
         synchronized(resourceLock) {
