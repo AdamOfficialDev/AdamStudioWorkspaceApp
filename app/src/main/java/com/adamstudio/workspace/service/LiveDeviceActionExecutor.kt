@@ -63,6 +63,18 @@ internal open class LiveDeviceActionExecutor(
     @Volatile
     var activeUserUtterance: String = ""
 
+    @Volatile
+    private var cachedLaunchableApps: List<LaunchableAppInfo> = emptyList()
+
+    @Volatile
+    private var cachedLauncherPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var appCacheUpdatedAtMs: Long = 0L
+
+    @Volatile
+    private var launcherCacheUpdatedAtMs: Long = 0L
+
     init {
         context?.let { ctx ->
             LiveDeviceControlBridge.fallbackAppContext =
@@ -78,7 +90,7 @@ internal open class LiveDeviceActionExecutor(
             requestImmediateFrame = onRequestImmediateFrame,
             snapshotProvider = screenSnapshotProvider,
             foregroundPackageProvider = { LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty() },
-            launcherPackagesProvider = { queryLauncherPackages(context) },
+            launcherPackagesProvider = { getLauncherPackagesCached(context) },
             watchRuleEngine = watchRuleEngine,
             onWatchRulesChanged = onWatchRulesChanged,
             memoryStore = memoryStore,
@@ -113,8 +125,127 @@ internal open class LiveDeviceActionExecutor(
         openUrlWithBrowserHandler = ::handleOpenUrlWithBrowser,
     )
 
+    open fun prewarmAppCache(force: Boolean = false) {
+        val ctx = context ?: return
+        val now = System.currentTimeMillis()
+        if (force || cachedLaunchableApps.isEmpty() || now - appCacheUpdatedAtMs > APP_CACHE_TTL_MS) {
+            runCatching { queryLaunchableApps(ctx) }.getOrNull()?.let { apps ->
+                cachedLaunchableApps = apps
+                appCacheUpdatedAtMs = now
+            }
+        }
+        if (force || cachedLauncherPackages.isEmpty() || now - launcherCacheUpdatedAtMs > APP_CACHE_TTL_MS) {
+            runCatching { queryLauncherPackages(ctx) }.getOrNull()?.let { pkgs ->
+                cachedLauncherPackages = pkgs
+                launcherCacheUpdatedAtMs = now
+            }
+        }
+    }
+
+    open fun invalidateAppCache() {
+        cachedLaunchableApps = emptyList()
+        cachedLauncherPackages = emptySet()
+        appCacheUpdatedAtMs = 0L
+        launcherCacheUpdatedAtMs = 0L
+    }
+
+    internal fun resolveLaunchableAppFromCache(query: String): LaunchableAppInfo? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        val apps = getLaunchableAppsCached(context ?: return null)
+        return findBestAppMatch(clean, apps)
+    }
+
+    internal fun resolveExactLaunchableAppFromCache(query: String): LaunchableAppInfo? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        val apps = getLaunchableAppsCached(context ?: return null)
+        return findExactOrAliasAppMatch(clean, apps)
+    }
+
     open suspend fun execute(name: String, argsJson: String): LiveActionExecutionResult {
         return orchestrator.executeStep(name, argsJson).result
+    }
+
+    /**
+     * Ultra-low-latency execution path for local fast-path commands.
+     * - `open_app` resolves from RAM cache and launches immediately with zero polling loop.
+     * - Other tools bypass post-action settle delays and post-observe Accessibility dumps.
+     */
+    open suspend fun executeFast(name: String, argsJson: String): LiveActionExecutionResult {
+        val canonical = LiveToolRegistry.resolve(name)?.name ?: name.trim()
+        if (canonical == TOOL_OPEN_APP) {
+            val args = runCatching {
+                if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
+            }.getOrDefault(JSONObject())
+            return handleOpenAppFast(args.optString("app_name"))
+        }
+        return orchestrator.executeStepFast(name, argsJson).result
+    }
+
+    private fun handleOpenAppFast(appNameRaw: String): LiveActionExecutionResult {
+        val query = appNameRaw.trim()
+        if (query.isEmpty()) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Nama aplikasi kosong",
+                responseJson = JSONObject().put("ok", false).put("error", "Parameter app_name wajib diisi."),
+            )
+        }
+        val ctx = context ?: return LiveActionExecutionResult(
+            summaryLabel = "Konteks kosong",
+            responseJson = JSONObject().put("ok", false).put("error", "Context Android tidak tersedia."),
+        )
+        val installed = getLaunchableAppsCached(ctx)
+        val match = findBestAppMatch(query, installed)
+            ?: return LiveActionExecutionResult(
+                summaryLabel = "$query tidak ditemukan",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Aplikasi '$query' tidak ditemukan di HP ini."),
+            )
+
+        val svc = LiveDeviceControlBridge.activeService
+        val beforePkg = svc?.getCurrentForegroundPackage().orEmpty()
+        if (svc != null && beforePkg.equals(match.packageName, ignoreCase = true)) {
+            return LiveActionExecutionResult(
+                summaryLabel = "${match.label} sudah terbuka",
+                responseJson = JSONObject()
+                    .put("ok", true)
+                    .put("appName", match.label)
+                    .put("packageName", match.packageName)
+                    .put("verified", true)
+                    .put("alreadyOpen", true)
+                    .put("fastPath", true)
+                    .put("foregroundPackage", beforePkg)
+                    .put("taskState", "COMPLETED"),
+            )
+        }
+
+        val launchIntent = ctx.packageManager.getLaunchIntentForPackage(match.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } ?: return LiveActionExecutionResult(
+            summaryLabel = "Gagal membuka ${match.label}",
+            responseJson = JSONObject().put("ok", false).put("error", "Intent peluncuran untuk ${match.label} tidak tersedia."),
+        )
+
+        val launchResult = LiveBalGuard.launchActivitySafely(ctx, launchIntent, match.label)
+        return LiveActionExecutionResult(
+            summaryLabel = if (launchResult.ok) "Membuka ${match.label}" else "Gagal membuka ${match.label}",
+            responseJson = JSONObject()
+                .put("ok", launchResult.ok)
+                .put("appName", match.label)
+                .put("packageName", match.packageName)
+                .put("fastPath", true)
+                .put("verified", false)
+                .put("taskState", if (launchResult.ok) "LAUNCH_SENT" else "FAILED")
+                .apply {
+                    if (launchResult.viaAccessibility) put("viaAccessibility", true)
+                    if (launchResult.blockedByBal) put("blockedByBal", true)
+                    if (!launchResult.ok) {
+                        put("error", launchResult.error.ifBlank { "Sistem menolak membuka ${match.label}." })
+                    }
+                },
+        )
     }
 
     private suspend fun handleOpenApp(appNameRaw: String): LiveActionExecutionResult {
@@ -130,7 +261,7 @@ internal open class LiveDeviceActionExecutor(
             responseJson = JSONObject().put("ok", false).put("error", "Context Android tidak tersedia."),
         )
 
-        val installed = queryLaunchableApps(ctx)
+        val installed = getLaunchableAppsCached(ctx)
         val match = findBestAppMatch(query, installed)
             ?: return LiveActionExecutionResult(
                 summaryLabel = "$query tidak ditemukan",
@@ -180,7 +311,7 @@ internal open class LiveDeviceActionExecutor(
             if (svc == null) {
                 verificationUnavailable = true
             } else {
-                val launcherPkgs = queryLauncherPackages(ctx)
+                val launcherPkgs = getLauncherPackagesCached(ctx)
                 val maxAttempts = 18 // up to ~1.8s adaptive polling; exits immediately once app opens
                 var trampolineGraceLeft = 3
                 for (attempt in 0 until maxAttempts) {
@@ -292,7 +423,7 @@ internal open class LiveDeviceActionExecutor(
             responseJson = JSONObject().put("ok", false).put("error", "Context Android tidak tersedia."),
         )
         val query = queryRaw.trim().lowercase()
-        val all = queryLaunchableApps(ctx)
+        val all = getLaunchableAppsCached(ctx)
         val filtered = if (query.isEmpty()) {
             all
         } else {
@@ -335,7 +466,7 @@ internal open class LiveDeviceActionExecutor(
             val candidatePkg = if (browserQuery.equals("current", ignoreCase = true)) {
                 LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty()
             } else {
-                findBestAppMatch(browserQuery, queryLaunchableApps(ctx))?.packageName.orEmpty()
+                findBestAppMatch(browserQuery, getLaunchableAppsCached(ctx))?.packageName.orEmpty()
             }
             if (candidatePkg.isNotBlank()) {
                 val probe = Intent(Intent.ACTION_VIEW, uri).setPackage(candidatePkg)
@@ -413,8 +544,34 @@ internal open class LiveDeviceActionExecutor(
         return resolved.mapNotNull { it.activityInfo?.packageName?.takeIf { p -> p.isNotBlank() } }.toSet()
     }
 
+    private fun getLaunchableAppsCached(ctx: Context): List<LaunchableAppInfo> {
+        val now = System.currentTimeMillis()
+        val cached = cachedLaunchableApps
+        if (cached.isNotEmpty() && now - appCacheUpdatedAtMs <= APP_CACHE_TTL_MS) {
+            return cached
+        }
+        val fresh = queryLaunchableApps(ctx)
+        cachedLaunchableApps = fresh
+        appCacheUpdatedAtMs = now
+        return fresh
+    }
+
+    private fun getLauncherPackagesCached(ctx: Context?): Set<String> {
+        if (ctx == null) return emptySet()
+        val now = System.currentTimeMillis()
+        val cached = cachedLauncherPackages
+        if (cached.isNotEmpty() && now - launcherCacheUpdatedAtMs <= APP_CACHE_TTL_MS) {
+            return cached
+        }
+        val fresh = queryLauncherPackages(ctx)
+        cachedLauncherPackages = fresh
+        launcherCacheUpdatedAtMs = now
+        return fresh
+    }
+
     companion object {
         const val POST_ACTION_MAX_ELEMENTS = 65
+        const val APP_CACHE_TTL_MS = 60_000L
 
         const val TOOL_OBSERVE_SCREEN = "observe_screen"
         const val TOOL_GET_SCREEN_ELEMENTS = "get_screen_elements"
@@ -506,7 +663,7 @@ internal open class LiveDeviceActionExecutor(
             "tokped" to listOf("tokopedia"),
         )
 
-        fun findBestAppMatch(query: String, apps: List<LaunchableAppInfo>): LaunchableAppInfo? {
+        fun findExactOrAliasAppMatch(query: String, apps: List<LaunchableAppInfo>): LaunchableAppInfo? {
             val q = query.trim().lowercase()
             if (q.isEmpty() || apps.isEmpty()) return null
             val candidates = buildList {
@@ -522,6 +679,17 @@ internal open class LiveDeviceActionExecutor(
                     it.label.lowercase().replace(Regex("""[\s\-_.]"""), "") == candCompact
                 }?.let { return it }
             }
+            return null
+        }
+
+        fun findBestAppMatch(query: String, apps: List<LaunchableAppInfo>): LaunchableAppInfo? {
+            findExactOrAliasAppMatch(query, apps)?.let { return it }
+            val q = query.trim().lowercase()
+            if (q.isEmpty() || apps.isEmpty()) return null
+            val candidates = buildList {
+                add(q)
+                APP_ALIASES[q]?.forEach { add(it) }
+            }.distinct()
             for (cand in candidates) {
                 apps.firstOrNull { it.label.lowercase().startsWith(cand) }?.let { return it }
             }

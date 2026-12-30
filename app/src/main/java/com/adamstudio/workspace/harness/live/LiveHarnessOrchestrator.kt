@@ -32,6 +32,14 @@ internal class LiveHarnessOrchestrator(
         return executeStepInternal(name, argsJson, skipPostObserve = false, intentOverride = "")
     }
 
+    /**
+     * Zero-settle, zero-post-observe execution path for local fast-path commands
+     * so action dispatch returns immediately (< 50-100 ms target).
+     */
+    internal suspend fun executeStepFast(name: String, argsJson: String): LiveHarnessStepOutcome {
+        return executeStepInternal(name, argsJson, skipPostObserve = true, intentOverride = "")
+    }
+
     internal suspend fun executeSubStep(
         name: String,
         argsJson: String,

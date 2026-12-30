@@ -1375,7 +1375,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         val isLongPress = boundedDuration >= 450L
         val actionLabel = if (isLongPress) "Tahan" else "Ketuk"
         cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = actionLabel)
-        cursorOverlayController?.moveToAndAwait(safePx.toFloat(), safePy.toFloat(), awaitArrival = isLongPress, actionLabel = actionLabel)
+        cursorOverlayController?.moveToAndAwait(safePx.toFloat(), safePy.toFloat(), awaitArrival = false, actionLabel = actionLabel)
         if (isLongPress) {
             cursorOverlayController?.startLongPressHalo(safePx.toFloat(), safePy.toFloat(), boundedDuration, actionLabel = "Tahan")
         } else {
@@ -1825,6 +1825,65 @@ open class LiveDeviceControlService : AccessibilityService() {
         return collectConciseNodeLabel(best)
     }
 
+    /**
+     * Fast-path tap for a node already located in the standby snapshot.
+     * Skips redundant pre-click screen signature scans so local clicks dispatch in < 20 ms.
+     */
+    open suspend fun tapStandbyNodeFast(snapshot: IndexedScreenNode): JSONObject {
+        val (screenW, screenH) = screenDimensions()
+        val liveMatch = findLiveNodeMatching(snapshot)
+        if (liveMatch != null) {
+            val snapWasFullScreen = LiveGeometryGuard.isFullScreenContainer(snapshot.rect, screenW, screenH)
+            var clickableNode: AccessibilityNodeInfo? = liveMatch
+            var depthUp = 0
+            var firstClickable: AccessibilityNodeInfo? = null
+            var firstClickableRect: Rect? = null
+            while (clickableNode != null && depthUp < 6) {
+                val candRect = Rect()
+                clickableNode.getBoundsInScreen(candRect)
+                if (depthUp > 0 && !LiveGeometryGuard.shouldClimbToParentForClick(candRect, screenW, screenH, clickableNode.isScrollable)) {
+                    break
+                }
+                if (depthUp == 0 && !snapWasFullScreen && LiveGeometryGuard.isFullScreenContainer(candRect, screenW, screenH)) {
+                    break
+                }
+                if (clickableNode.isClickable) {
+                    firstClickable = clickableNode
+                    firstClickableRect = if (candRect.width() > 0 && candRect.height() > 0) candRect else snapshot.rect
+                    break
+                }
+                clickableNode = clickableNode.parent
+                depthUp += 1
+            }
+            val liveRect = Rect().also { liveMatch.getBoundsInScreen(it) }
+            val chosenRect = (firstClickableRect ?: liveRect).takeIf { it.width() > 0 && it.height() > 0 } ?: snapshot.rect
+            val cx = chosenRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
+            val cy = chosenRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
+            if (!snapshot.inWebView && !isNodeInsideWebView(liveMatch) && firstClickable != null) {
+                cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Ketuk")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = false, actionLabel = "Ketuk")
+                if (firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
+                    val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("matched", snapshot.bestLabel)
+                        .put("method", "fast_action_click")
+                        .put("x", lx)
+                        .put("y", ly)
+                        .put("px", cx)
+                        .put("py", cy)
+                }
+            }
+            if (chosenRect.width() > 0 && chosenRect.height() > 0) {
+                return tapPixel(cx, cy)
+                    .put("matched", snapshot.bestLabel)
+                    .put("method", "fast_gesture_tap")
+            }
+        }
+        return tapScreenNode(snapshot)
+    }
+
     open suspend fun tapScreenNode(snapshot: IndexedScreenNode): JSONObject {
         val (screenW, screenH) = screenDimensions()
         val liveMatch = findLiveNodeMatching(snapshot)
@@ -1990,7 +2049,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                         val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
                         val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
                         cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Tahan")
-                        cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "Tahan")
+                        cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = false, actionLabel = "Tahan")
                         cursorOverlayController?.startLongPressHalo(cx.toFloat(), cy.toFloat(), bounded, actionLabel = "Tahan")
                         val actionOk = target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
                         cursorOverlayController?.finishLongPressHalo()
@@ -2055,7 +2114,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 val cx = targetRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0))
                 val cy = targetRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0))
                 cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Tahan")
-                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "Tahan")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = false, actionLabel = "Tahan")
                 cursorOverlayController?.startLongPressHalo(cx.toFloat(), cy.toFloat(), bounded, actionLabel = "Tahan")
                 val actionOk = target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
                 cursorOverlayController?.finishLongPressHalo()
@@ -2126,7 +2185,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             label = "2× ${resolved.px},${resolved.py}",
         )
         cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "2× Ketuk")
-        cursorOverlayController?.moveToAndAwait(resolved.px.toFloat(), resolved.py.toFloat(), awaitArrival = true, actionLabel = "2× Ketuk")
+        cursorOverlayController?.moveToAndAwait(resolved.px.toFloat(), resolved.py.toFloat(), awaitArrival = false, actionLabel = "2× Ketuk")
         val path1 = Path().apply { moveTo(resolved.px.toFloat(), resolved.py.toFloat()) }
         val path2 = Path().apply { moveTo(resolved.px.toFloat(), resolved.py.toFloat()) }
         val stroke1 = GestureDescription.StrokeDescription(path1, 0L, 60L)
@@ -2259,7 +2318,7 @@ open class LiveDeviceControlService : AccessibilityService() {
 
         val boundedMs = durationMs.coerceIn(120L, 1_500L)
         cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Geser")
-        cursorOverlayController?.moveToAndAwait(resolvedStart.px.toFloat(), resolvedStart.py.toFloat(), awaitArrival = true, actionLabel = "Geser")
+        cursorOverlayController?.moveToAndAwait(resolvedStart.px.toFloat(), resolvedStart.py.toFloat(), awaitArrival = false, actionLabel = "Geser")
         cursorOverlayController?.animateDragAlong(
             startPx = resolvedStart.px.toFloat(),
             startPy = resolvedStart.py.toFloat(),
@@ -2376,7 +2435,7 @@ open class LiveDeviceControlService : AccessibilityService() {
 
         val timing = profile.timing
         cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "Gulir")
-        cursorOverlayController?.moveToAndAwait(coords[0], coords[1], awaitArrival = true, actionLabel = "Gulir")
+        cursorOverlayController?.moveToAndAwait(coords[0], coords[1], awaitArrival = false, actionLabel = "Gulir")
         cursorOverlayController?.animateDragAlong(
             startPx = coords[0],
             startPy = coords[1],
@@ -2511,7 +2570,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     .put("error", swipeRes.optString("error", "Gagal menggulir layar."))
             }
             scrollsPerformed += 1
-            delay(420L)
+            delay(180L)
         }
 
         val initialFound = lastMatch
@@ -2534,7 +2593,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     }
                     val nudge = swipeDirection(nudgeDir, "small")
                     if (nudge.optBoolean("ok", false)) {
-                        delay(340L)
+                        delay(160L)
                         val refreshedDump = dumpScreenElements(HARD_MAX_ELEMENTS)
                         if (refreshedDump.optBoolean("ok", false)) {
                             com.adamstudio.workspace.harness.live.LiveWatchRuleEngine.findMatchingNode(

@@ -30,6 +30,7 @@ import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.LiveSessionTransport
 import com.adamstudio.workspace.data.remote.LiveToolCall
 import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.harness.live.LiveFastCommandRouter
 import com.adamstudio.workspace.harness.live.LiveInteractionModePolicy
 import com.adamstudio.workspace.harness.live.LivePrivacyGuard
 import com.adamstudio.workspace.harness.live.LivePromptCatalog
@@ -231,6 +232,11 @@ internal class LiveSessionCoordinator(
     private var suppressModelAudioForTurn: Boolean = false
     @Volatile
     private var lastCompletedUserUtterance: String = ""
+    private val fastPathDeduplicator = LiveFastCommandRouter.FastPathDeduplicator()
+    private val fastPathLock = Any()
+    private var lastFastPathTranscriptId: String? = null
+    private var lastFastPathActionKey: String = ""
+    private var lastFastPathAtMs: Long = 0L
 
     init {
         LiveDeviceControlBridge.fallbackAppContext =
@@ -1075,6 +1081,9 @@ internal class LiveSessionCoordinator(
         activeTransportMode = transportMode
         syncFrameBridgeCallbacks(activeTransport)
         host.cancelRecording()
+        host.scope.launch(Dispatchers.IO) {
+            runCatching { actionExecutor.prewarmAppCache() }
+        }
 
         val caps = refreshLiveCapabilitiesStatus()
         val accActive = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.CONNECTED
@@ -1321,6 +1330,12 @@ internal class LiveSessionCoordinator(
         lastFinalizedUserTranscript = ""
         lastCompletedUserUtterance = ""
         actionExecutor.activeUserUtterance = ""
+        synchronized(fastPathLock) {
+            lastFastPathTranscriptId = null
+            lastFastPathActionKey = ""
+            lastFastPathAtMs = 0L
+        }
+        fastPathDeduplicator.clear()
         suppressModelAudioForTurn = false
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
@@ -1542,12 +1557,21 @@ internal class LiveSessionCoordinator(
                     if (text.isNotEmpty() || finished) {
                         val activeIdBefore = activeUserTranscriptId
                         appendUserDelta(text, finished)
+                        val resolvedTranscriptId = activeIdBefore ?: _uiState.value.transcripts.lastOrNull { it.role == "user" }?.id
+                        val currentUtterance = if (activeIdBefore != null) {
+                            _uiState.value.transcripts.lastOrNull { it.id == activeIdBefore }?.text.orEmpty()
+                        } else {
+                            text
+                        }
+                        if (currentUtterance.isNotBlank()) {
+                            maybeDispatchFastPathCommand(
+                                utterance = currentUtterance,
+                                transcriptId = resolvedTranscriptId,
+                                finished = finished,
+                            )
+                        }
                         if (finished) {
-                            val completedText = if (activeIdBefore != null) {
-                                _uiState.value.transcripts.lastOrNull { it.id == activeIdBefore }?.text.orEmpty()
-                            } else {
-                                text
-                            }
+                            val completedText = currentUtterance
                             if (completedText.isNotBlank()) {
                                 lastCompletedUserUtterance = completedText
                                 actionExecutor.activeUserUtterance = completedText
@@ -1638,6 +1662,10 @@ internal class LiveSessionCoordinator(
                     finalizeActiveUserTranscript()
                     finalizeActiveAssistantTranscript()
                     lastFinalizedUserTranscript = ""
+                    synchronized(fastPathLock) {
+                        lastFastPathTranscriptId = null
+                        lastFastPathActionKey = ""
+                    }
                     usedOutputTranscriptionInTurn = false
                     _uiState.update { cur ->
                         if (cur.connectionState == LiveConnectionState.LIVE && !cur.isModelSpeaking) {
@@ -1981,6 +2009,102 @@ internal class LiveSessionCoordinator(
         appendSystemTranscript("Pemantau otomatis diaktifkan: Auto-Skip Iklan aktif terus-menerus.")
     }
 
+    private fun maybeDispatchFastPathCommand(
+        utterance: String,
+        transcriptId: String?,
+        finished: Boolean,
+    ) {
+        val state = _uiState.value
+        if (state.connectionState != LiveConnectionState.LIVE || !state.deviceControlEnabled) return
+        if (state.pendingActionApproval != null) return
+
+        val svc = LiveDeviceControlBridge.activeService
+        val standby = svc?.getStandbySnapshot()
+        val fgPkg = svc?.getCurrentForegroundPackage().orEmpty().ifBlank { state.foregroundPackage }
+        val match = LiveFastCommandRouter.match(
+            rawTranscript = utterance,
+            standbySnapshot = standby,
+            foregroundPackageOverride = fgPkg,
+            isInterim = !finished,
+            appExistsCheck = { query -> actionExecutor.resolveLaunchableAppFromCache(query) != null },
+            exactAppExistsCheck = { query -> actionExecutor.resolveExactLaunchableAppFromCache(query) != null },
+        ) ?: return
+
+        val actionKey = "${match.toolName}:${match.targetKey}"
+        val nowMs = System.currentTimeMillis()
+        synchronized(fastPathLock) {
+            val sameBubble = transcriptId != null && transcriptId == lastFastPathTranscriptId && actionKey == lastFastPathActionKey
+            val tooSoonSameAction = actionKey == lastFastPathActionKey && (nowMs - lastFastPathAtMs) < 1_200L
+            if (sameBubble || tooSoonSameAction) return
+            lastFastPathTranscriptId = transcriptId
+            lastFastPathActionKey = actionKey
+            lastFastPathAtMs = nowMs
+        }
+
+        // Pre-record before launching so any concurrent/delayed cloud ToolCall is deduplicated cleanly.
+        fastPathDeduplicator.recordExecution(match.toolName, match.targetKey, nowMs)
+        cancelActiveUiMissions("Digantikan oleh perintah cepat pengguna.")
+
+        host.scope.launch(Dispatchers.IO) {
+            val startedNs = System.nanoTime()
+            activeToolCount.incrementAndGet()
+            try {
+                toolExecutionMutex.withLock {
+                    if (!_uiState.value.deviceControlEnabled) {
+                        fastPathDeduplicator.clearTool(match.toolName)
+                        return@withLock
+                    }
+                    val activePkg = svc?.getCurrentForegroundPackage().orEmpty().ifBlank { _uiState.value.foregroundPackage }
+                    if (activePkg.isNotBlank() && LivePrivacyGuard.isSensitivePackage(activePkg)) {
+                        fastPathDeduplicator.clearTool(match.toolName)
+                        return@withLock
+                    }
+                    val directNode = match.directStandbyNode
+                    val (ok, summaryLabel, detectedPkg) = if (directNode != null && svc != null) {
+                        val tapJson = runCatching { svc.tapStandbyNodeFast(directNode) }
+                            .getOrDefault(JSONObject().put("ok", false))
+                        Triple(
+                            tapJson.optBoolean("ok", false),
+                            tapJson.optString("matched").ifBlank { match.summaryLabel },
+                            activePkg.takeIf { it.isNotBlank() },
+                        )
+                    } else {
+                        val res = runCatching { actionExecutor.executeFast(match.toolName, match.argsJson) }
+                            .getOrNull()
+                        val resOk = res?.responseJson?.optBoolean("ok", false) == true
+                        val pkg = res?.responseJson?.optString("packageName")?.takeIf { it.isNotBlank() }
+                            ?: res?.responseJson?.optString("package")?.takeIf { it.isNotBlank() }
+                        Triple(resOk, res?.summaryLabel ?: match.summaryLabel, pkg)
+                    }
+                    val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+                    if (!ok) {
+                        fastPathDeduplicator.clearTool(match.toolName)
+                        return@withLock
+                    }
+                    val labelWithLatency = "$summaryLabel (${elapsedMs} ms)"
+                    _uiState.update { cur ->
+                        cur.copy(
+                            lastDeviceAction = labelWithLatency,
+                            foregroundPackage = detectedPkg ?: cur.foregroundPackage,
+                            deviceActionsExecuted = cur.deviceActionsExecuted + 1,
+                        )
+                    }
+                    appendNewTranscript(role = "action", text = labelWithLatency, isFinal = true)
+                    LiveScreenShareBridge.requestImmediateFrame()
+                }
+            } finally {
+                val remaining = activeToolCount.decrementAndGet().coerceAtLeast(0)
+                if (remaining == 0) {
+                    _uiState.update { it.copy(isExecutingAction = false) }
+                    syncCursorOverlayState()
+                    if (_uiState.value.isScreenMonitoringActive) {
+                        watcherWakeChannel.trySend(Unit)
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun runWatcherPass(svc: com.adamstudio.workspace.service.LiveDeviceControlService) {
         if (activeToolCount.get() > 0) return
         if (!toolExecutionMutex.tryLock()) return
@@ -2142,6 +2266,19 @@ internal class LiveSessionCoordinator(
                         val parsedArgs = runCatching {
                             if (call.argsJson.isBlank()) JSONObject() else JSONObject(call.argsJson)
                         }.getOrDefault(JSONObject())
+                        if (fastPathDeduplicator.shouldDeduplicate(canonicalTool, parsedArgs)) {
+                            activeTransport.sendToolResponse(
+                                call.id,
+                                call.name,
+                                JSONObject()
+                                    .put("ok", true)
+                                    .put("verified", true)
+                                    .put("deduplicatedByFastPath", true)
+                                    .put("taskState", "COMPLETED")
+                                    .put("note", "Aksi sudah dieksekusi langsung secara lokal (<100 ms); tidak dijalankan ulang."),
+                            )
+                            return@withLock
+                        }
                         val activePkg = LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage()
                             ?.takeIf { it.isNotBlank() }
                             ?: _uiState.value.foregroundPackage

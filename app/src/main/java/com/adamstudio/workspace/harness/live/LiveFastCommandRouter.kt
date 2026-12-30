@@ -1,0 +1,757 @@
+package com.adamstudio.workspace.harness.live
+
+import com.adamstudio.workspace.service.IndexedScreenNode
+import com.adamstudio.workspace.service.LiveDeviceActionExecutor
+import com.adamstudio.workspace.service.LiveDeviceControlService
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Deterministic, zero-cloud, on-device fast-path router for Gemini Live voice commands.
+ *
+ * Intercepts unambiguous single-step Indonesian/English device commands as soon as interim
+ * or final speech transcription arrives so actions dispatch locally in < 50-100 ms across
+ * all Android apps instead of waiting for cloud LLM round-trips, settle delays, or
+ * sub-agent planning loops.
+ */
+object LiveFastCommandRouter {
+
+    const val DEFAULT_STANDBY_MAX_AGE_MS = 10_000L
+    const val DEFAULT_DEDUP_WINDOW_MS = 2_500L
+
+    data class FastPathMatch(
+        val toolName: String,
+        val argsJson: String,
+        val summaryLabel: String,
+        val targetKey: String,
+        val directStandbyNode: IndexedScreenNode? = null,
+    )
+
+    private val PUNCT_CLEAN_REGEX = Regex("""[^\p{L}\p{N}\s]""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val FILLER_PREFIX_REGEX = Regex(
+        """^(?:tolong|coba|please|hey|hai|halo|oke|ok|ya|yuk|bisa|langsung|cepat|cepet|sekarang|jarvis|adam)\s+""",
+    )
+    private val FILLER_SUFFIX_REGEX = Regex(
+        """\s+(?:dong|ya|yah|sih|deh|lah|nih|aja|saja|sekarang|cepat|cepet|bos|bro|plis|please|now|quickly|fast)$""",
+    )
+
+    private val COMPOUND_MARKERS = listOf(
+        " lalu ",
+        " terus ",
+        " kemudian ",
+        " habis itu ",
+        " setelah itu ",
+        " dan ",
+        " sambil ",
+        " then ",
+        " and ",
+        " after that ",
+        "cari ",
+        "search ",
+        "carikan ",
+        "set alarm",
+        "pasang alarm",
+        "buat alarm",
+        "setel alarm",
+        "kirim pesan",
+        "kirim chat",
+        "balas pesan",
+        "balas ",
+        "tulis pesan",
+        "ketik ",
+        "send message",
+        "reply to",
+        "buat catatan",
+        "tambah catatan",
+        "bikin status",
+        "upload ",
+        "posting ",
+        "post ",
+        "beli ",
+        "bayar ",
+        "transfer ",
+        "order ",
+        "pesan ",
+    )
+
+    private val EXPLICIT_SYSTEM_SETTINGS_PHRASES = listOf(
+        "pengaturan hp",
+        "pengaturan android",
+        "pengaturan sistem",
+        "setelan hp",
+        "setelan android",
+        "setelan sistem",
+        "setting hp",
+        "setting android",
+        "settings hp",
+        "settings android",
+        "android settings",
+        "system settings",
+        "phone settings",
+        "device settings",
+    )
+
+    private val IN_APP_SETTINGS_KEYWORDS = listOf(
+        "setelan",
+        "pengaturan",
+        "settings",
+        "setting",
+    )
+
+    private val OVERFLOW_MENU_QUERIES = listOf(
+        "opsi lainnya",
+        "more options",
+        "lainnya",
+        "more",
+        "menu",
+        "profil",
+        "profile",
+        "akun",
+        "account",
+        "saya",
+    )
+
+    private val SAVE_VIDEO_ALIASES = listOf(
+        "simpan",
+        "save",
+        "bookmark",
+        "favorit",
+        "favorite",
+        "add to favorites",
+        "tambahkan ke favorit",
+    )
+
+    private val LIKE_ALIASES = listOf(
+        "suka",
+        "like",
+        "love",
+    )
+
+    private val COMMENT_ALIASES = listOf(
+        "komentar",
+        "comment",
+        "comments",
+        "baca komentar",
+    )
+
+    private val SHARE_ALIASES = listOf(
+        "bagikan",
+        "share",
+    )
+
+    private val EXPLICIT_TAP_PREFIXES = listOf(
+        "klik ",
+        "ketuk ",
+        "tap ",
+        "pencet ",
+        "tekan ",
+        "click ",
+        "press ",
+    )
+
+    private val OPEN_APP_PREFIXES = listOf(
+        "buka aplikasi ",
+        "bukakan aplikasi ",
+        "buka app ",
+        "open app ",
+        "open ",
+        "buka ",
+        "bukain ",
+        "jalankan ",
+        "launch ",
+    )
+
+    fun normalizeUtterance(raw: String): String {
+        var text = raw.trim().lowercase()
+        if (text.isEmpty()) return ""
+        text = PUNCT_CLEAN_REGEX.replace(text, " ")
+        text = MULTI_SPACE_REGEX.replace(text, " ").trim()
+        // Strip up to 3 conversational filler prefixes/suffixes ("tolong coba buka tiktok cepat").
+        repeat(3) {
+            val next = FILLER_PREFIX_REGEX.replaceFirst(text, "").trim()
+            if (next == text) return@repeat
+            text = next
+        }
+        repeat(3) {
+            val next = FILLER_SUFFIX_REGEX.replaceFirst(text, "").trim()
+            if (next == text) return@repeat
+            text = next
+        }
+        return text
+    }
+
+    /**
+     * Attempts to resolve a single unambiguous local fast-path action from user speech.
+     *
+     * Returns `null` when:
+     * - foreground package is sensitive (banking/wallet/password manager),
+     * - utterance is a question or multi-step/compound request,
+     * - utterance does not match a high-confidence single-step command.
+     */
+    fun match(
+        rawTranscript: String,
+        standbySnapshot: LiveDeviceControlService.StandbyScreenSnapshot?,
+        foregroundPackageOverride: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        maxSnapshotAgeMs: Long = DEFAULT_STANDBY_MAX_AGE_MS,
+        isInterim: Boolean = false,
+        appExistsCheck: ((String) -> Boolean)? = null,
+        exactAppExistsCheck: ((String) -> Boolean)? = null,
+    ): FastPathMatch? {
+        val rawTrimmed = rawTranscript.trim()
+        if (rawTrimmed.length < 2) return null
+
+        val activePkg = foregroundPackageOverride.ifBlank { standbySnapshot?.packageName.orEmpty() }
+        if (activePkg.isNotBlank() && LivePrivacyGuard.isSensitivePackage(activePkg)) {
+            return null
+        }
+
+        if (LiveInteractionModePolicy.isExplicitQuestionOrSpeechRequest(rawTrimmed)) {
+            return null
+        }
+
+        val normalized = normalizeUtterance(rawTrimmed)
+        if (normalized.isEmpty()) return null
+
+        // Block compound/multi-step utterances so Gemini Live handles full plans cleanly.
+        val padded = " $normalized "
+        if (COMPOUND_MARKERS.any { padded.contains(it) }) {
+            return null
+        }
+
+        val freshNodes = if (
+            standbySnapshot != null &&
+            !LivePrivacyGuard.isSensitivePackage(standbySnapshot.packageName) &&
+            nowMs - standbySnapshot.capturedAtMs <= maxSnapshotAgeMs
+        ) {
+            standbySnapshot.nodes
+        } else {
+            emptyList()
+        }
+
+        // 1) OS Navigation & Close App
+        matchNavigation(normalized)?.let { return it }
+
+        // 2) System toggles (DND, Silent, Vibrate, Normal, Flashlight, Volume, Media)
+        matchSystemControl(normalized)?.let { return it }
+
+        // 3) Scroll / Swipe / Next-Previous video
+        matchScroll(normalized)?.let { return it }
+
+        // 4) Quick in-app video/feed actions (TikTok, Reels, YouTube, etc.)
+        matchQuickFeedAction(normalized, freshNodes)?.let { return it }
+
+        // 5) Explicit system Android settings vs in-app settings ("buka setelan" inside WhatsApp / any 3rd-party app)
+        matchSettingsCommand(normalized, activePkg, freshNodes, appExistsCheck)?.let { return it }
+
+        // 6) Explicit visible button tap ("klik <label>", "ketuk <label>", "tap <label>", "pencet <label>")
+        matchExplicitTap(normalized, freshNodes, isInterim = isInterim)?.let { return it }
+
+        // 7) Open app ("buka <app>", "buka aplikasi <app>", "open <app>")
+        matchOpenApp(
+            normalized,
+            freshNodes,
+            isInterim = isInterim,
+            appExistsCheck = appExistsCheck,
+            exactAppExistsCheck = exactAppExistsCheck,
+        )?.let { return it }
+
+        return null
+    }
+
+    private fun matchNavigation(n: String): FastPathMatch? = when (n) {
+        "kembali", "back", "mundur", "balik", "go back" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION,
+                argsJson = JSONObject().put("action", "back").toString(),
+                summaryLabel = "Kembali",
+                targetKey = "back",
+            )
+        "home", "beranda", "ke home", "ke beranda", "layar utama", "go home" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION,
+                argsJson = JSONObject().put("action", "home").toString(),
+                summaryLabel = "Beranda",
+                targetKey = "home",
+            )
+        "recents", "recent", "recent apps", "aplikasi terakhir", "daftar aplikasi" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION,
+                argsJson = JSONObject().put("action", "recents").toString(),
+                summaryLabel = "Recents",
+                targetKey = "recents",
+            )
+        "tutup aplikasi", "tutup app", "close app", "keluar aplikasi", "exit app", "tutup ini", "close this app" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION,
+                argsJson = JSONObject().put("action", "close_app").toString(),
+                summaryLabel = "Tutup aplikasi",
+                targetKey = "close_app",
+            )
+        "hapus semua", "tutup semua aplikasi", "clear recents", "clear all apps", "close all apps" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION,
+                argsJson = JSONObject().put("action", "clear_recents").toString(),
+                summaryLabel = "Tutup semua aplikasi",
+                targetKey = "clear_recents",
+            )
+        else -> null
+    }
+
+    private fun matchSystemControl(n: String): FastPathMatch? = when (n) {
+        "aktifkan dnd", "aktifkan mode dnd", "nyalakan dnd", "nyalakan mode dnd", "mode dnd", "dnd", "dnd on", "aktifkan jangan ganggu", "aktifkan mode jangan ganggu", "jangan ganggu", "mode jangan ganggu", "aktifin dnd", "do not disturb", "do not disturb on" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SET_RINGER_MODE,
+                argsJson = JSONObject().put("mode", "dnd").toString(),
+                summaryLabel = "Mode Jangan Ganggu",
+                targetKey = "dnd",
+            )
+        "matikan dnd", "matikan mode dnd", "nonaktifkan dnd", "nonaktifkan mode dnd", "dnd off", "matikan jangan ganggu", "mode normal", "aktifkan mode normal", "normal mode", "bunyi normal", "dering normal" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SET_RINGER_MODE,
+                argsJson = JSONObject().put("mode", "normal").toString(),
+                summaryLabel = "Mode Normal",
+                targetKey = "normal",
+            )
+        "mode senyap", "aktifkan mode senyap", "senyap", "silent", "silent mode", "mode hening", "hening", "mute hp", "bisukan hp" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SET_RINGER_MODE,
+                argsJson = JSONObject().put("mode", "silent").toString(),
+                summaryLabel = "Mode Senyap",
+                targetKey = "silent",
+            )
+        "mode getar", "aktifkan mode getar", "getar", "vibrate", "vibrate mode" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SET_RINGER_MODE,
+                argsJson = JSONObject().put("mode", "vibrate").toString(),
+                summaryLabel = "Mode Getar",
+                targetKey = "vibrate",
+            )
+        "nyalakan senter", "hidupkan senter", "buka senter", "senter on", "senter", "flashlight on", "turn on flashlight", "lampu senter nyala", "aktifin senter" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SET_FLASHLIGHT,
+                argsJson = JSONObject().put("enabled", true).toString(),
+                summaryLabel = "Senter ON",
+                targetKey = "on",
+            )
+        "matikan senter", "senter off", "tutup senter", "flashlight off", "turn off flashlight", "matiin senter" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SET_FLASHLIGHT,
+                argsJson = JSONObject().put("enabled", false).toString(),
+                summaryLabel = "Senter OFF",
+                targetKey = "off",
+            )
+        "volume naik", "naikkan volume", "besarkan volume", "volume up", "keraskan suara", "kerasin suara", "besar in volume" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_ADJUST_VOLUME,
+                argsJson = JSONObject().put("action", "up").toString(),
+                summaryLabel = "Volume +",
+                targetKey = "up",
+            )
+        "volume turun", "turunkan volume", "kecilkan volume", "volume down", "pelankan suara", "kecilin suara", "kecil in volume" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_ADJUST_VOLUME,
+                argsJson = JSONObject().put("action", "down").toString(),
+                summaryLabel = "Volume -",
+                targetKey = "down",
+            )
+        "mute", "bisukan", "mute volume", "senyapkan suara", "diamkan suara" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_ADJUST_VOLUME,
+                argsJson = JSONObject().put("action", "mute").toString(),
+                summaryLabel = "Volume Mute",
+                targetKey = "mute",
+            )
+        "unmute", "suarakan", "nyalakan suara", "buka mute" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_ADJUST_VOLUME,
+                argsJson = JSONObject().put("action", "unmute").toString(),
+                summaryLabel = "Volume Unmute",
+                targetKey = "unmute",
+            )
+        "pause", "jeda", "stop musik", "stop lagu", "pause video", "jeda video", "berhenti" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_MEDIA_CONTROL,
+                argsJson = JSONObject().put("action", "pause").toString(),
+                summaryLabel = "Media Pause",
+                targetKey = "pause",
+            )
+        "play", "putar", "lanjutkan video", "lanjutkan lagu", "play video", "play musik" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_MEDIA_CONTROL,
+                argsJson = JSONObject().put("action", "play").toString(),
+                summaryLabel = "Media Play",
+                targetKey = "play",
+            )
+        else -> null
+    }
+
+    private fun matchScroll(n: String): FastPathMatch? = when (n) {
+        "scroll", "scroll bawah", "scroll ke bawah", "scroll down", "scroll lagi", "gulir", "gulir bawah", "gulir ke bawah",
+        "swipe up", "geser ke atas", "geser atas", "lanjut", "next", "next video", "video selanjutnya", "video berikutnya", "berikutnya", "selanjutnya" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
+                argsJson = JSONObject().put("direction", "down").put("amount", "medium").toString(),
+                summaryLabel = "Scroll bawah",
+                targetKey = "down",
+            )
+        "scroll atas", "scroll ke atas", "scroll up", "gulir atas", "gulir ke atas",
+        "swipe down", "geser ke bawah", "geser bawah", "video sebelumnya", "sebelumnya", "prev video", "previous video" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
+                argsJson = JSONObject().put("direction", "up").put("amount", "medium").toString(),
+                summaryLabel = "Scroll atas",
+                targetKey = "up",
+            )
+        "geser kiri", "geser ke kiri", "scroll kiri", "scroll ke kiri", "swipe left", "scroll left" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
+                argsJson = JSONObject().put("direction", "left").put("amount", "medium").toString(),
+                summaryLabel = "Geser kiri",
+                targetKey = "left",
+            )
+        "geser kanan", "geser ke kanan", "scroll kanan", "scroll ke kanan", "swipe right", "scroll right" ->
+            FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL,
+                argsJson = JSONObject().put("direction", "right").put("amount", "medium").toString(),
+                summaryLabel = "Geser kanan",
+                targetKey = "right",
+            )
+        else -> null
+    }
+
+    private fun matchQuickFeedAction(
+        n: String,
+        nodes: List<IndexedScreenNode>,
+    ): FastPathMatch? {
+        if (nodes.isEmpty()) return null
+        val cleaned = n.removeSuffix(" ini").removeSuffix(" itu").trim()
+        val (queries, label) = when (cleaned) {
+            "simpan", "simpan video", "save", "save video", "bookmark", "favorit", "favoritkan", "save post" ->
+                SAVE_VIDEO_ALIASES to "Simpan"
+            "like", "suka", "like video", "suka video", "pencet like", "kasih like", "tekan like" ->
+                LIKE_ALIASES to "Suka"
+            "komentar", "buka komentar", "comment", "comments", "komen", "buka komen" ->
+                COMMENT_ALIASES to "Komentar"
+            "share", "bagikan", "share video", "bagikan video" ->
+                SHARE_ALIASES to "Bagikan"
+            else -> return null
+        }
+        val matched = findBestActionableNode(nodes, queries) ?: return null
+        val matchedLabel = matched.bestLabel.ifBlank { label }
+        return FastPathMatch(
+            toolName = LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
+            argsJson = JSONObject().put("text", matchedLabel).toString(),
+            summaryLabel = matchedLabel,
+            targetKey = normalizeTargetKey(matchedLabel),
+            directStandbyNode = matched,
+        )
+    }
+
+    private fun matchSettingsCommand(
+        n: String,
+        activePkg: String,
+        nodes: List<IndexedScreenNode>,
+        appExistsCheck: ((String) -> Boolean)?,
+    ): FastPathMatch? {
+        val isExplicitSystem = EXPLICIT_SYSTEM_SETTINGS_PHRASES.any { n == it || n == "buka $it" || n == "open $it" }
+        if (isExplicitSystem) {
+            return FastPathMatch(
+                toolName = LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS,
+                argsJson = JSONObject().put("page", "settings").put("is_system_explicit", true).toString(),
+                summaryLabel = "Pengaturan Android",
+                targetKey = "settings",
+            )
+        }
+
+        val stripped = n
+            .removePrefix("buka ")
+            .removePrefix("bukain ")
+            .removePrefix("masuk ke ")
+            .removePrefix("masuk ")
+            .removePrefix("open ")
+            .trim()
+        val isGenericSettingsPhrase = stripped in setOf(
+            "setelan",
+            "pengaturan",
+            "setting",
+            "settings",
+            "menu setelan",
+            "menu pengaturan",
+            "halaman setelan",
+            "halaman pengaturan",
+        )
+        if (!isGenericSettingsPhrase) return null
+
+        // If inside a third-party app (e.g., WhatsApp, TikTok, Instagram), stay IN-APP!
+        val isInThirdPartyApp = activePkg.isNotBlank() &&
+            !activePkg.equals("com.android.settings", ignoreCase = true) &&
+            !activePkg.contains("launcher", ignoreCase = true)
+        if (isInThirdPartyApp && nodes.isNotEmpty()) {
+            val directSettingsNode = findBestActionableNode(nodes, IN_APP_SETTINGS_KEYWORDS)
+            if (directSettingsNode != null) {
+                val label = directSettingsNode.bestLabel.ifBlank { "Setelan" }
+                return FastPathMatch(
+                    toolName = LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
+                    argsJson = JSONObject().put("text", label).toString(),
+                    summaryLabel = label,
+                    targetKey = normalizeTargetKey(label),
+                    directStandbyNode = directSettingsNode,
+                )
+            }
+            // If Settings is hidden under the overflow menu (⋮ / More options / Profil / Akun / Saya), tap it immediately.
+            val overflowNode = findBestActionableNode(nodes, OVERFLOW_MENU_QUERIES)
+            if (overflowNode != null) {
+                val label = overflowNode.bestLabel.ifBlank { "Opsi lainnya" }
+                return FastPathMatch(
+                    toolName = LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
+                    argsJson = JSONObject().put("text", label).toString(),
+                    summaryLabel = label,
+                    targetKey = normalizeTargetKey(label),
+                    directStandbyNode = overflowNode,
+                )
+            }
+        }
+
+        // Only fall back to opening system Settings when NOT in a third-party app with nodes,
+        // or when user explicitly targets Android Settings.
+        if (!isInThirdPartyApp) {
+            val allowOpen = appExistsCheck?.invoke("settings") ?: true
+            if (allowOpen) {
+                return FastPathMatch(
+                    toolName = LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS,
+                    argsJson = JSONObject().put("page", "settings").put("is_system_explicit", true).toString(),
+                    summaryLabel = "Pengaturan",
+                    targetKey = "settings",
+                )
+            }
+        }
+        return null
+    }
+
+    private fun matchExplicitTap(
+        n: String,
+        nodes: List<IndexedScreenNode>,
+        isInterim: Boolean,
+    ): FastPathMatch? {
+        if (nodes.isEmpty()) return null
+        val prefix = EXPLICIT_TAP_PREFIXES.firstOrNull { n.startsWith(it) } ?: return null
+        val targetQuery = n.removePrefix(prefix).trim()
+        if (targetQuery.length < 2) return null
+        val matched = if (isInterim) {
+            findExactActionableNode(nodes, targetQuery)
+        } else {
+            LiveWatchRuleEngine.findMatchingNode(
+                rawQuery = targetQuery,
+                nodes = nodes,
+                requireActionable = true,
+            )
+        } ?: return null
+        val label = matched.bestLabel.ifBlank { targetQuery }
+        return FastPathMatch(
+            toolName = LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
+            argsJson = JSONObject().put("text", label).toString(),
+            summaryLabel = label,
+            targetKey = normalizeTargetKey(label),
+            directStandbyNode = matched,
+        )
+    }
+
+    private fun matchOpenApp(
+        n: String,
+        nodes: List<IndexedScreenNode>,
+        isInterim: Boolean,
+        appExistsCheck: ((String) -> Boolean)?,
+        exactAppExistsCheck: ((String) -> Boolean)?,
+    ): FastPathMatch? {
+        val prefix = OPEN_APP_PREFIXES.firstOrNull { n.startsWith(it) } ?: return null
+        val rawTarget = n.removePrefix(prefix).trim()
+        if (rawTarget.length < 2 || rawTarget.length > 36) return null
+        // Avoid hijacking "buka setelan di whatsapp" or URLs or file paths.
+        if (rawTarget.contains(" di ") || rawTarget.contains(" in ") || rawTarget.contains("http") || rawTarget.contains(".")) {
+            return null
+        }
+        // Avoid hijacking generic system phrases already handled above.
+        if (rawTarget in setOf("setelan", "pengaturan", "setting", "settings", "komentar", "comment", "profil", "profile", "menu")) {
+            return null
+        }
+        val explicitAppPhrase = prefix.contains("aplikasi") || prefix.contains("app")
+        // If not explicitly saying "buka aplikasi X", prefer an exact visible in-app node when one matches (e.g. "buka chat", "buka keranjang").
+        if (!explicitAppPhrase && nodes.isNotEmpty()) {
+            val inAppNode = findExactActionableNode(nodes, rawTarget)
+            val appMatches = (exactAppExistsCheck ?: appExistsCheck)?.invoke(rawTarget) ?: false
+            if (inAppNode != null && !appMatches) {
+                val label = inAppNode.bestLabel.ifBlank { rawTarget }
+                return FastPathMatch(
+                    toolName = LiveDeviceActionExecutor.TOOL_TAP_ELEMENT,
+                    argsJson = JSONObject().put("text", label).toString(),
+                    summaryLabel = label,
+                    targetKey = normalizeTargetKey(label),
+                    directStandbyNode = inAppNode,
+                )
+            }
+        }
+        val canOpenApp = if (isInterim && exactAppExistsCheck != null) {
+            exactAppExistsCheck(rawTarget)
+        } else {
+            appExistsCheck?.invoke(rawTarget) ?: !isInterim
+        }
+        if (!canOpenApp) return null
+        return FastPathMatch(
+            toolName = LiveDeviceActionExecutor.TOOL_OPEN_APP,
+            argsJson = JSONObject().put("app_name", rawTarget).toString(),
+            summaryLabel = "Membuka $rawTarget",
+            targetKey = normalizeTargetKey(rawTarget),
+        )
+    }
+
+    private fun findExactActionableNode(
+        nodes: List<IndexedScreenNode>,
+        query: String,
+    ): IndexedScreenNode? {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return null
+        return nodes.firstOrNull { node ->
+            val actionable = node.enabled && (node.clickable || node.checkable)
+            if (!actionable) return@firstOrNull false
+            val text = node.text.trim().lowercase()
+            val desc = node.desc.trim().lowercase()
+            text == q || desc == q
+        }
+    }
+
+    private fun findBestActionableNode(
+        nodes: List<IndexedScreenNode>,
+        aliases: List<String>,
+    ): IndexedScreenNode? {
+        for (alias in aliases) {
+            val q = alias.trim().lowercase()
+            if (q.isEmpty()) continue
+            nodes.firstOrNull { node ->
+                if (!node.enabled || !(node.clickable || node.checkable)) return@firstOrNull false
+                val t = node.text.trim().lowercase()
+                val d = node.desc.trim().lowercase()
+                t == q || d == q
+            }?.let { return it }
+        }
+        // Prefer deterministic substring matches (e.g., TikTok "Tambahkan atau hapus dari Favorit")
+        // before fuzzy scoring so "save" can never accidentally match "Suka video".
+        for (alias in aliases) {
+            val q = alias.trim().lowercase()
+            if (q.length < 4) continue
+            nodes.firstOrNull { node ->
+                if (!node.enabled || !(node.clickable || node.checkable)) return@firstOrNull false
+                val t = node.text.trim().lowercase()
+                val d = node.desc.trim().lowercase()
+                t.contains(q) || d.contains(q)
+            }?.let { return it }
+        }
+        for (alias in aliases) {
+            val q = alias.trim().lowercase()
+            if (q.length < 3) continue
+            LiveWatchRuleEngine.findMatchingNode(
+                rawQuery = q,
+                nodes = nodes,
+                requireActionable = true,
+            )?.let { return it }
+        }
+        return null
+    }
+
+    fun normalizeTargetKey(raw: String): String {
+        return raw.trim().lowercase().replace(PUNCT_CLEAN_REGEX, " ").replace(MULTI_SPACE_REGEX, " ").trim()
+    }
+
+    fun extractDedupTargetKey(canonicalTool: String, argsJson: JSONObject): String = when (canonicalTool) {
+        LiveDeviceActionExecutor.TOOL_OPEN_APP -> normalizeTargetKey(argsJson.optString("app_name"))
+        LiveDeviceActionExecutor.TOOL_SWIPE_SCROLL -> normalizeTargetKey(argsJson.optString("direction"))
+        LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION -> normalizeTargetKey(argsJson.optString("action"))
+        LiveDeviceActionExecutor.TOOL_SET_RINGER_MODE -> normalizeTargetKey(argsJson.optString("mode"))
+        LiveDeviceActionExecutor.TOOL_SET_FLASHLIGHT -> if (argsJson.optBoolean("enabled", true)) "on" else "off"
+        LiveDeviceActionExecutor.TOOL_ADJUST_VOLUME -> normalizeTargetKey(argsJson.optString("action"))
+        LiveDeviceActionExecutor.TOOL_MEDIA_CONTROL -> normalizeTargetKey(argsJson.optString("action"))
+        LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS -> normalizeTargetKey(argsJson.optString("page", "settings"))
+        LiveDeviceActionExecutor.TOOL_TAP_ELEMENT -> normalizeTargetKey(argsJson.optString("text"))
+        else -> ""
+    }
+
+    /**
+     * Thread-safe deduplicator preventing double-execution when Gemini Live emits a delayed
+     * cloud `ToolCall` matching a local fast-path action that just ran.
+     */
+    class FastPathDeduplicator(
+        private val windowMs: Long = DEFAULT_DEDUP_WINDOW_MS,
+    ) {
+        private data class Entry(val executedAtMs: Long, val targetKey: String)
+
+        private val recentByTool = ConcurrentHashMap<String, Entry>()
+
+        fun recordExecution(
+            canonicalTool: String,
+            targetKey: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ) {
+            if (canonicalTool.isBlank()) return
+            recentByTool[canonicalTool] = Entry(
+                executedAtMs = nowMs,
+                targetKey = normalizeTargetKey(targetKey),
+            )
+        }
+
+        fun shouldDeduplicate(
+            canonicalTool: String,
+            argsJson: JSONObject,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Boolean {
+            val entry = recentByTool[canonicalTool] ?: return false
+            if (nowMs - entry.executedAtMs > windowMs) {
+                recentByTool.remove(canonicalTool, entry)
+                return false
+            }
+            val incomingKey = extractDedupTargetKey(canonicalTool, argsJson)
+            if (entry.targetKey.isEmpty() || incomingKey.isEmpty()) {
+                return entry.targetKey == incomingKey
+            }
+            if (entry.targetKey == incomingKey) return true
+            // Handle app aliases (e.g., local matched "wa" while cloud sends "WhatsApp", or "tt" vs "TikTok").
+            if (canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_APP) {
+                return entry.targetKey.contains(incomingKey) || incomingKey.contains(entry.targetKey) ||
+                    areAppAliasesEquivalent(entry.targetKey, incomingKey)
+            }
+            if (canonicalTool == LiveDeviceActionExecutor.TOOL_TAP_ELEMENT) {
+                return entry.targetKey.contains(incomingKey) || incomingKey.contains(entry.targetKey)
+            }
+            return false
+        }
+
+        fun clearTool(canonicalTool: String) {
+            if (canonicalTool.isNotBlank()) {
+                recentByTool.remove(canonicalTool)
+            }
+        }
+
+        fun clear() {
+            recentByTool.clear()
+        }
+
+        private fun areAppAliasesEquivalent(a: String, b: String): Boolean {
+            val groups = listOf(
+                setOf("wa", "whatsapp", "whats app"),
+                setOf("tt", "tiktok", "tik tok"),
+                setOf("ig", "instagram", "insta"),
+                setOf("yt", "youtube", "you tube"),
+                setOf("fb", "facebook"),
+                setOf("tg", "telegram", "tele"),
+                setOf("gm", "gmail"),
+                setOf("pengaturan", "setelan", "setting", "settings"),
+                setOf("peta", "maps", "google maps"),
+                setOf("kamera", "camera"),
+                setOf("galeri", "gallery", "photos", "foto"),
+                setOf("tokped", "tokopedia"),
+                setOf("playstore", "play store", "google play"),
+            )
+            return groups.any { g -> a in g && b in g }
+        }
+    }
+}
