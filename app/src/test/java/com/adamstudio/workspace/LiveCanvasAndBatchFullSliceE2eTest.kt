@@ -460,21 +460,176 @@ class LiveCanvasAndBatchFullSliceE2eTest {
     }
 
     @Test
+    fun `empty accessibility tree uses visual fallback and requests fresh frame after batch and draw actions`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val svc = object : LiveDeviceControlService() {
+            override fun resolveActiveDisplayMetrics(): LiveDisplayGeometry.RealDisplayMetrics =
+                LiveDisplayGeometry.RealDisplayMetrics(
+                    widthPx = 1080,
+                    heightPx = 2400,
+                    densityDpi = 420,
+                    rotationDegrees = 0,
+                    orientation = LiveDisplayGeometry.ORIENTATION_PORTRAIT,
+                )
+
+            override fun getCurrentForegroundPackage(): String = "com.example.customgpuapp"
+
+            override fun dumpScreenElements(maxElements: Int): JSONObject = JSONObject()
+                .put("ok", false)
+                .put("elementCount", 0)
+                .put("elements", JSONArray())
+                .put("screenWidthPx", 1080)
+                .put("screenHeightPx", 2400)
+                .put("orientation", LiveDisplayGeometry.ORIENTATION_PORTRAIT)
+                .put("rotationDegrees", 0)
+                .put("error", "Pohon Aksesibilitas kosong (0 node); gunakan tangkapan layar visual.")
+        }
+
+        val fakeFrame = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val freshFrameCalls = mutableListOf<Long>()
+        val capturedPrompts = mutableListOf<String>()
+        var frameSeq = 10L
+        var planStep = 0
+
+        val runtime = LiveHarnessRuntime(
+            context = app,
+            accessibilityProvider = { svc },
+            foregroundPackageProvider = { "com.example.customgpuapp" },
+            latestFrameJpegProvider = { fakeFrame },
+            requestImmediateFrame = {},
+            frameSeqProvider = { frameSeq },
+            freshFrameProvider = { afterSeq, _, _, _ ->
+                freshFrameCalls.add(afterSeq)
+                frameSeq += 1
+                fakeFrame
+            },
+            settleDelayFn = {},
+            uiPlannerWithImage = { prompt, img ->
+                capturedPrompts.add(prompt)
+                assertTrue("Expected visual frame even when dump.ok=false", img != null && img.isNotEmpty())
+                planStep += 1
+                when (planStep) {
+                    1 -> Result.success(
+                        JSONObject()
+                            .put("done", false)
+                            .put("summary", "Batch fill board")
+                            .put("tool", "execute_action_batch")
+                            .put(
+                                "args",
+                                JSONObject()
+                                    .put("coord_space", "normalized")
+                                    .put("snap_to_node", false)
+                                    .put(
+                                        "actions_json",
+                                        JSONArray()
+                                            .put(JSONObject().put("type", "tap").put("x", 300).put("y", 400))
+                                            .toString(),
+                                    ),
+                            )
+                            .toString(),
+                    )
+                    2 -> Result.success(
+                        JSONObject()
+                            .put("done", false)
+                            .put("summary", "Draw sketch")
+                            .put("tool", "draw_strokes")
+                            .put(
+                                "args",
+                                JSONObject()
+                                    .put("coord_space", "normalized")
+                                    .put(
+                                        "strokes_json",
+                                        JSONArray()
+                                            .put(JSONArray().put(JSONArray(listOf(200, 200))).put(JSONArray(listOf(600, 600))))
+                                            .toString(),
+                                    ),
+                            )
+                            .toString(),
+                    )
+                    else -> Result.success(
+                        JSONObject()
+                            .put("done", true)
+                            .put("verification", "Batch dan goresan terlihat selesai di layar")
+                            .put("summary", "Selesai")
+                            .toString(),
+                    )
+                }
+            },
+        )
+
+        val result = LiveSubAgentEngine.runUiNavigatorMission(
+            goalRaw = "Selesaikan papan dan gambar garis",
+            maxStepsRaw = 6,
+            startAppRaw = "",
+            runtime = runtime,
+            openAppHandler = { error("Should not open app") },
+            executeStepFn = { toolName, argsJson ->
+                val args = JSONObject(argsJson)
+                when (toolName) {
+                    "execute_action_batch" -> LiveActionExecutionResult(
+                        summaryLabel = "Batch 1/1",
+                        responseJson = JSONObject()
+                            .put("ok", true)
+                            .put("executedCount", 1)
+                            .put("totalCount", 1),
+                    )
+                    "draw_strokes" -> LiveActionExecutionResult(
+                        summaryLabel = "Draw 1/1",
+                        responseJson = JSONObject()
+                            .put("ok", true)
+                            .put("strokesCompleted", 1)
+                            .put("totalStrokes", 1)
+                            .put("argsSeen", args.optString("coord_space")),
+                    )
+                    else -> LiveActionExecutionResult(
+                        summaryLabel = "Unexpected $toolName",
+                        responseJson = JSONObject().put("ok", false),
+                    )
+                }
+            },
+        )
+
+        assertTrue("Mission should complete cleanly on empty accessibility tree", result.responseJson.optBoolean("completed"))
+        assertEquals(3, capturedPrompts.size)
+        assertTrue(capturedPrompts[0].contains("VISUAL_ONLY_FALLBACK"))
+        assertTrue(capturedPrompts[0].contains("SURFACE_HINT: SPARSE_CUSTOM_SURFACE"))
+        assertTrue(capturedPrompts[0].contains("AUTHORIZED USER-REQUESTED EXECUTION"))
+        assertTrue(
+            "Expected freshFrameProvider to be requested after BOTH execute_action_batch and draw_strokes, got $freshFrameCalls",
+            freshFrameCalls.size >= 2,
+        )
+        assertTrue(LiveSubAgentEngine.BATCH_OR_CANVAS_MAX_TOKENS >= 2_048)
+    }
+
+    @Test
     fun `zero-hardcode invariant holds across LiveCanvasAndBatchPlanner and autonomous_harness template`() {
-        val forbiddenTerms = listOf("sudoku", "ibispaint", "sketchbook", "procreate", "chess", "2048")
+        val forbiddenTerms = listOf("sudoku", "unity", "ibispaint", "sketchbook", "procreate", "chess", "2048")
         val plannerFile = File("src/main/java/com/adamstudio/workspace/harness/live/LiveCanvasAndBatchPlanner.kt")
             .takeIf { it.exists() }
             ?: File("app/src/main/java/com/adamstudio/workspace/harness/live/LiveCanvasAndBatchPlanner.kt")
-        val templateFile = File("src/main/resources/templates/live/autonomous_harness.tpl")
+        val autonomousFile = File("src/main/resources/templates/live/autonomous_harness.tpl")
             .takeIf { it.exists() }
             ?: File("app/src/main/resources/templates/live/autonomous_harness.tpl")
+        val defaultSysFile = File("src/main/resources/templates/live/default_system_instruction.tpl")
+            .takeIf { it.exists() }
+            ?: File("app/src/main/resources/templates/live/default_system_instruction.tpl")
 
         assertTrue("Planner file missing", plannerFile.exists())
-        assertTrue("Harness template missing", templateFile.exists())
+        assertTrue("Autonomous harness template missing", autonomousFile.exists())
+        assertTrue("Default system instruction template missing", defaultSysFile.exists())
 
-        val combined = (plannerFile.readText() + "\n" + templateFile.readText()).lowercase()
+        val autonomousText = autonomousFile.readText()
+        val defaultSysText = defaultSysFile.readText()
+
+        assertTrue("default_system_instruction.tpl must mention execute_action_batch", defaultSysText.contains("execute_action_batch"))
+        assertTrue("default_system_instruction.tpl must mention draw_strokes", defaultSysText.contains("draw_strokes"))
+        assertTrue("default_system_instruction.tpl must mention snap_to_node=false", defaultSysText.contains("snap_to_node=false"))
+        assertTrue("default_system_instruction.tpl must forbid refusing benign games/puzzles", defaultSysText.contains("DILARANG menolak"))
+        assertTrue("autonomous_harness.tpl must include benign task non-refusal rule", autonomousText.contains("NO LECTURING OR FALSE REFUSALS"))
+
+        val combined = (plannerFile.readText() + "\n" + autonomousText + "\n" + defaultSysText).lowercase()
         for (term in forbiddenTerms) {
-            assertFalse("Found hardcoded app/game term '$term' in harness files", combined.contains(term))
+            assertFalse("Found hardcoded app/game/engine term '$term' in harness files", combined.contains(term))
         }
     }
 }

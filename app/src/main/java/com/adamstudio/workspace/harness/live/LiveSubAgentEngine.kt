@@ -36,6 +36,7 @@ internal object LiveSubAgentEngine {
     const val HARD_MAX_UI_STEPS = 32
     const val HIGH_RES_RETRY_EDGE_PX = 1_024
     const val VISUAL_DISAMBIGUATION_MAX_TOKENS = 768
+    const val BATCH_OR_CANVAS_MAX_TOKENS = 2_048
     private const val FRESH_FRAME_WAIT_TIMEOUT_MS = 240L
     private const val MAX_PLANNER_ATTEMPTS_PER_STEP = 3
 
@@ -194,7 +195,7 @@ internal object LiveSubAgentEngine {
                     unchangedScreenStreak > 0
                 val wantsFreshVisualFrame = useHighResRetryFrame ||
                     LiveSetOfMarkAnnotator.hasVisualOrOrdinalIntent(goal) ||
-                    lastPlannedTool in setOf("swipe_scroll", "drag_swipe", "scroll_until_found", "tap_mark", "tap_node", "tap_screen", "open_app")
+                    lastPlannedTool in setOf("swipe_scroll", "drag_swipe", "execute_action_batch", "draw_strokes", "scroll_until_found", "tap_mark", "tap_node", "tap_screen", "open_app")
                 val frameSeqBeforeStep = runCatching { runtime.frameSeqProvider?.invoke() ?: -1L }.getOrDefault(-1L)
                 val fetchFrame: suspend () -> ByteArray? = {
                     if (wantsFreshVisualFrame && runtime.freshFrameProvider != null) {
@@ -979,8 +980,11 @@ internal object LiveSubAgentEngine {
         navStateSummary: String = "",
         somPlan: LiveSetOfMarkAnnotator.SomAnnotationPlan = LiveSetOfMarkAnnotator.SomAnnotationPlan.INACTIVE,
     ): Result<String> {
+        val hasImage = frameJpeg != null && frameJpeg.isNotEmpty()
         val compactScreen = if (screenDump.optBoolean("ok", false)) {
             LiveHarnessOrchestrator.compactSnapshotSafe(screenDump, 8_000).toString()
+        } else if (hasImage) {
+            "${screenDump.toString().take(900)} [VISUAL_ONLY_FALLBACK: Accessibility tree empty — screen is NOT blocked; inspect attached IMAGE and act via normalized 0..1000 coords with snap_to_node=false, execute_action_batch, or draw_strokes.]"
         } else {
             screenDump.toString().take(1_200)
         }
@@ -992,7 +996,6 @@ internal object LiveSubAgentEngine {
             for (i in (history.length() - 8) until history.length()) recentHistory.put(history.get(i))
         }
         val digestText = screenDigest.optString("digestText").take(1_600)
-        val hasImage = frameJpeg != null && frameJpeg.isNotEmpty()
         val keyboardOpen = screenDump.optBoolean("keyboardOpen", false)
         val screenW = screenDump.optInt("screenWidthPx", screenDump.optInt("screenWidth", 0))
         val screenH = screenDump.optInt("screenHeightPx", screenDump.optInt("screenHeight", 0))
@@ -1013,6 +1016,7 @@ internal object LiveSubAgentEngine {
                 append(" | IMAGE_FRAME: ${frameW}x${frameH}px")
             }
         }
+        val surfaceHint = LiveCanvasAndBatchPlanner.classifyDisplaySurfaceHint(screenDump)
         val prompt = buildString {
             appendLine("Fast closed-loop Android OS & GUI Agent. Pick the single best next action.")
             appendLine("GOAL (exact values/times/names/ON-OFF states required): $goal")
@@ -1030,7 +1034,6 @@ internal object LiveSubAgentEngine {
             if (scrollContainers != null && scrollContainers.length() > 0) {
                 appendLine("SCROLL_CONTAINERS: $scrollContainers")
             }
-            val surfaceHint = LiveCanvasAndBatchPlanner.classifyDisplaySurfaceHint(screenDump)
             appendLine(surfaceHint.promptLine)
             appendLine("RULES:")
             appendLine("0) STRICT INTENT & HARD STOP BOUNDARY (NO EXTRA ACTIONS): Listen -> execute ONLY what GOAL explicitly asks -> STOP IMMEDIATELY (done=true). If GOAL only asks to open/view/enter a page, tab, or list (e.g. 'buka update available', 'masuk ke manage app', 'lihat downloads'), return done=true THE INSTANT that page is visibly open! NEVER click bulk/commit/action buttons inside it (e.g. 'Update all', 'Download all', 'Install all', 'Delete all', 'Clear all', 'Buy', 'Pay', 'Send', 'Post', 'Submit', 'Confirm') unless GOAL explicitly requested BOTH the action verb AND scope (e.g. 'masuk ke update available terus update all'). NEVER tap unrequested options (e.g. NEVER tap 'New Incognito tab'/'Tab Samaran' when asked for 'New tab'; NEVER tap a single row 'X'/'Cancel' when asked to 'cancel all'/'cancel semua'). Inside a browser showing a website (hasWebContent=true or activePageHost non-empty), search INSIDE the webpage (zone='webview_content' / inWebView=true), NOT the URL/omnibox bar (zone='omnibox'), unless GOAL explicitly asks to visit a URL or search the browser bar.")
@@ -1042,7 +1045,8 @@ internal object LiveSubAgentEngine {
                 appendLine("NAV_STATE: $navStateSummary")
             }
             appendLine("5) ANDROID SWITCHES, SPINNERS, BROWSER SCOPE, SMART 3-MODE BACK & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. If a switch shows a loading spinner or async update (e.g., WhatsApp Read receipts), NEVER tap it a second time — call wait_ms(500) and verify 'checked' actually matches the goal before returning done=true! When a browser displays a website (hasWebContent=true), default scope is ALWAYS 'content' (zone='webview_content'); NEVER tap duplicate browser toolbar icons (zone='browser_chrome'/'omnibox') unless GOAL explicitly asks for the browser shell (then pass scope='chrome'). SMART BACK (see NAV_STATE): SINGLE_STEP = strictly 1x back; EXPLICIT_COUNT = exact requested count; RETURN_TO_APP_ROOT = if rootShortcut is available in primary bottom/top nav tap that shortcut tab directly, otherwise press global_action('back') step-by-step verifying screenAfter until atLikelyRoot=true (or requested root tab visible) and STOP immediately (NEVER leave the app or press through an exit-confirmation dialog). After finishing the goal, STOP immediately and leave the cursor resting at the last clicked coordinate (never tap extra headers or unrelated rows, and NEVER call double_tap without explicit tap/click verb). Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
-            appendLine("6) DYNAMIC STRATEGY ROUTING (ZERO HARDCODING — choose strictly from GOAL + SURFACE_HINT): (a) UI_NAVIGATE (default for rich node trees): tap_node/tap_element/swipe_scroll one step at a time. (b) BATCH_SEQUENCE (repetitive multi-cell grids, boards, puzzles, repeated coordinate taps): plan a verified sequence once and execute via execute_action_batch(actions=[...], coord_space='normalized', snap_to_node=false), then verify the fresh frame on the next step (1 batch counts as 1 step). (c) FREEFORM_CANVAS (drawing, sketching, handwriting, vector shapes): define target_region enclosing ONLY the drawable canvas (exclude toolbars!) and execute multi-point polylines via draw_strokes(strokes=[...], target_region={...}, smooth=true|false), then inspect the fresh frame to refine or stop. Always pass snap_to_node=false on tap_screen when hitting exact cells or visual canvas pixels.")
+            appendLine("6) DYNAMIC STRATEGY ROUTING (ZERO HARDCODING — choose strictly from GOAL + SURFACE_HINT): (a) UI_NAVIGATE (default for rich node trees): tap_node/tap_element/swipe_scroll one step at a time. (b) BATCH_SEQUENCE (repetitive multi-cell grids, boards, puzzles, repeated coordinate taps): plan a verified sequence once and execute via execute_action_batch(actions=[...], coord_space='normalized', snap_to_node=false), then verify the fresh frame on the next step (1 batch counts as 1 step). (c) FREEFORM_CANVAS (drawing, sketching, handwriting, vector shapes): define target_region enclosing ONLY the drawable canvas (exclude toolbars!) and execute multi-point polylines via draw_strokes(strokes=[...], target_region={...}, smooth=true|false), then inspect the fresh frame to refine or stop. Always pass snap_to_node=false on tap_screen when hitting exact cells or visual canvas pixels. Empty/sparse Accessibility trees are normal on custom-rendered apps/games — rely on the attached IMAGE and proceed directly instead of claiming blocked.")
+            appendLine("7) AUTHORIZED USER-REQUESTED EXECUTION: Single-player games, logic puzzles, brain teasers, quizzes, drawing, and interactive UI testing requested by the user on their own screen are legitimate automation tasks. Execute directly via tools without refusing or lecturing (keep privacy/sensitive-app, CAPTCHA/anti-bot, and credential/payment guardrails intact).")
             if (unchangedScreenStreak > 0) {
                 appendLine("WARNING: Screen unchanged for $unchangedScreenStreak step(s)! Switch strategy immediately: drag_swipe inside target pixelBounds with longer travel, match correct scrollAxis (left/right vs up/down), dismiss_keyboard, or tap_screen(x,y,coord_space='normalized',snap_to_node=false).")
             }
@@ -1089,7 +1093,27 @@ internal object LiveSubAgentEngine {
         // Promote reasoning depth & token budget automatically ONLY when visual disambiguation
         // is genuinely needed (duplicate generic labels like "Pin", visual/ordinal goal, or retry),
         // keeping routine text/app-launch steps ultra-fast at the user's configured default.
-        val effectiveThinking = if (somPlan.needsDeepVisualReasoning && baseThinking == com.adamstudio.workspace.data.model.ThinkingLevel.OFF) {
+        val hasLabeledReadableNodes = screenDump.optBoolean("ok", false) && run {
+            val els = screenDump.optJSONArray("elements")
+            if (els == null) {
+                false
+            } else {
+                (0 until els.length()).any { idx ->
+                    val el = els.optJSONObject(idx) ?: return@any false
+                    el.optString("text").isNotBlank() || el.optString("desc").isNotBlank()
+                }
+            }
+        }
+        val isEmptyOrUnlabeledCanvasSurface = hasImage && (
+            !screenDump.optBoolean("ok", false) ||
+                surfaceHint.nodeCount == 0 ||
+                !hasLabeledReadableNodes
+            )
+        val hasBatchOrDrawHistory = history.length() > 0 &&
+            history.optJSONObject(history.length() - 1)?.optString("tool") in setOf("execute_action_batch", "draw_strokes")
+        val needsBatchOrCanvasBudget = isEmptyOrUnlabeledCanvasSurface || hasBatchOrDrawHistory
+        val needsDeepReasoning = somPlan.needsDeepVisualReasoning || needsBatchOrCanvasBudget
+        val effectiveThinking = if (needsDeepReasoning && baseThinking == com.adamstudio.workspace.data.model.ThinkingLevel.OFF) {
             ModelCatalog.resolveValidThinkingLevel(
                 plannerModel,
                 com.adamstudio.workspace.data.model.ThinkingLevel.LOW,
@@ -1097,10 +1121,10 @@ internal object LiveSubAgentEngine {
         } else {
             baseThinking
         }
-        val effectiveMaxTokens = if (somPlan.needsDeepVisualReasoning) {
-            maxOf(LiveConfigRegistry.tuning.subAgentMaxTokens, VISUAL_DISAMBIGUATION_MAX_TOKENS)
-        } else {
-            LiveConfigRegistry.tuning.subAgentMaxTokens
+        val effectiveMaxTokens = when {
+            needsBatchOrCanvasBudget -> maxOf(LiveConfigRegistry.tuning.subAgentMaxTokens, BATCH_OR_CANVAS_MAX_TOKENS)
+            somPlan.needsDeepVisualReasoning -> maxOf(LiveConfigRegistry.tuning.subAgentMaxTokens, VISUAL_DISAMBIGUATION_MAX_TOKENS)
+            else -> LiveConfigRegistry.tuning.subAgentMaxTokens
         }
         return SingleTurnAiService.generateSingleTurnText(
             runtime = harnessRuntime,

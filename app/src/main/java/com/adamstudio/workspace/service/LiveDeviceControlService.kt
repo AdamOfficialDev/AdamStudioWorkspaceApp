@@ -1344,13 +1344,19 @@ open class LiveDeviceControlService : AccessibilityService() {
         val cappedMax = maxElements.coerceIn(10, HARD_MAX_ELEMENTS)
         val roots = collectCandidateRoots()
         if (roots.isEmpty()) {
+            val dm = resolveActiveDisplayMetrics()
+            val sw = dm.widthPx.coerceAtLeast(1)
+            val sh = dm.heightPx.coerceAtLeast(1)
             val emptyJson = JSONObject()
                 .put("ok", false)
-                .put("error", "Layar aktif tidak bisa dibaca saat ini.")
+                .put("elementCount", 0)
+                .put("elements", JSONArray())
+                .put("screenWidthPx", sw)
+                .put("screenHeightPx", sh)
+                .put("orientation", dm.orientation)
+                .put("rotationDegrees", dm.rotationDegrees)
+                .put("error", "Pohon Aksesibilitas kosong (0 node); gunakan tangkapan layar visual.")
             cursorOverlayController?.let { ctrl ->
-                val dm = resolveActiveDisplayMetrics()
-                val sw = dm.widthPx.coerceAtLeast(1)
-                val sh = dm.heightPx.coerceAtLeast(1)
                 val (cpx, cpy) = ctrl.getCurrentCursorPositionPx()
                 val (cxNorm, cyNorm) = LiveDisplayGeometry.pixelToNormalizedRounded(cpx, cpy, sw, sh)
                 emptyJson
