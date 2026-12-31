@@ -370,6 +370,7 @@ object LiveGeometryGuard {
         val yNorm: Int,
         val coordSpace: CoordSpace,
         val frameOrientationMismatch: Boolean = false,
+        val frameDimensionsMissing: Boolean = false,
     )
 
     data class ClickableCandidate(
@@ -458,18 +459,42 @@ object LiveGeometryGuard {
         val explicitSpace = parseCoordSpace(coordSpaceRaw)
 
         if (px != null && !px.isNaN() && py != null && !py.isNaN()) {
-            if (explicitSpace == CoordSpace.FRAME_PIXEL && frameW > 0 && frameH > 0) {
-                val orientationMismatch = isFrameOrientationMismatched(frameW, frameH, w, h)
-                val scaledX = ((px / frameW.toDouble()) * w.toDouble()).roundToInt().coerceIn(0, w - 1)
-                val scaledY = ((py / frameH.toDouble()) * h.toDouble()).roundToInt().coerceIn(0, h - 1)
-                val (nx, ny) = pixelToNormalizedRounded(scaledX, scaledY, w, h)
+            if (explicitSpace == CoordSpace.NORMALIZED) {
+                val (nxPx, nyPx) = normalizedToPixel(px, py, w, h)
+                val (nx, ny) = pixelToNormalizedRounded(nxPx, nyPx, w, h)
                 return ResolvedPixelPoint(
-                    px = scaledX,
-                    py = scaledY,
+                    px = nxPx,
+                    py = nyPx,
+                    xNorm = nx,
+                    yNorm = ny,
+                    coordSpace = CoordSpace.NORMALIZED,
+                )
+            }
+            if (explicitSpace == CoordSpace.FRAME_PIXEL) {
+                if (frameW > 0 && frameH > 0) {
+                    val orientationMismatch = isFrameOrientationMismatched(frameW, frameH, w, h)
+                    val scaledX = ((px / frameW.toDouble()) * w.toDouble()).roundToInt().coerceIn(0, w - 1)
+                    val scaledY = ((py / frameH.toDouble()) * h.toDouble()).roundToInt().coerceIn(0, h - 1)
+                    val (nx, ny) = pixelToNormalizedRounded(scaledX, scaledY, w, h)
+                    return ResolvedPixelPoint(
+                        px = scaledX,
+                        py = scaledY,
+                        xNorm = nx,
+                        yNorm = ny,
+                        coordSpace = CoordSpace.FRAME_PIXEL,
+                        frameOrientationMismatch = orientationMismatch,
+                    )
+                }
+                val safePx = px.roundToInt().coerceIn(0, w - 1)
+                val safePy = py.roundToInt().coerceIn(0, h - 1)
+                val (nx, ny) = pixelToNormalizedRounded(safePx, safePy, w, h)
+                return ResolvedPixelPoint(
+                    px = safePx,
+                    py = safePy,
                     xNorm = nx,
                     yNorm = ny,
                     coordSpace = CoordSpace.FRAME_PIXEL,
-                    frameOrientationMismatch = orientationMismatch,
+                    frameDimensionsMissing = true,
                 )
             }
             val safePx = px.roundToInt().coerceIn(0, w - 1)
@@ -486,6 +511,7 @@ object LiveGeometryGuard {
         }
 
         var orientationMismatch = false
+        var frameDimensionsMissing = false
         val (resolvedPx, resolvedPy, actualSpace) = when (effectiveSpace) {
             CoordSpace.PIXEL -> Triple(
                 x.roundToInt().coerceIn(0, w - 1),
@@ -499,10 +525,11 @@ object LiveGeometryGuard {
                     val scaledY = ((y / frameH.toDouble()) * h.toDouble()).roundToInt().coerceIn(0, h - 1)
                     Triple(scaledX, scaledY, CoordSpace.FRAME_PIXEL)
                 } else {
+                    frameDimensionsMissing = true
                     Triple(
                         x.roundToInt().coerceIn(0, w - 1),
                         y.roundToInt().coerceIn(0, h - 1),
-                        CoordSpace.PIXEL,
+                        CoordSpace.FRAME_PIXEL,
                     )
                 }
             }
@@ -519,7 +546,39 @@ object LiveGeometryGuard {
             yNorm = ny,
             coordSpace = actualSpace,
             frameOrientationMismatch = orientationMismatch,
+            frameDimensionsMissing = frameDimensionsMissing,
         )
+    }
+
+    /**
+     * Scales an annotation width/height pair from [coordSpace] into physical display pixels.
+     */
+    fun resolveSizeToPixel(
+        width: Double,
+        height: Double,
+        coordSpace: CoordSpace,
+        screenW: Int,
+        screenH: Int,
+        frameW: Int = 0,
+        frameH: Int = 0,
+    ): Pair<Float, Float> {
+        val safeW = width.coerceAtLeast(1.0)
+        val safeH = height.coerceAtLeast(1.0)
+        val sw = screenW.coerceAtLeast(1).toDouble()
+        val sh = screenH.coerceAtLeast(1).toDouble()
+        return when (coordSpace) {
+            CoordSpace.NORMALIZED -> {
+                ((safeW / 1000.0) * sw).toFloat() to ((safeH / 1000.0) * sh).toFloat()
+            }
+            CoordSpace.FRAME_PIXEL -> {
+                if (frameW > 0 && frameH > 0) {
+                    ((safeW / frameW.toDouble()) * sw).toFloat() to ((safeH / frameH.toDouble()) * sh).toFloat()
+                } else {
+                    safeW.toFloat() to safeH.toFloat()
+                }
+            }
+            CoordSpace.PIXEL -> safeW.toFloat() to safeH.toFloat()
+        }
     }
 
     /**

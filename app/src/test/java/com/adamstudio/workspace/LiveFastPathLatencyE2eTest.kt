@@ -550,7 +550,7 @@ class LiveFastPathLatencyE2eTest {
             // After 2.8s cooldown elapses, an intentional repeat "scroll" executes cleanly.
             Thread.sleep(1_700L)
             cb.onInputTranscription("scroll", finished = true)
-            awaitCondition { fastCalls.size == 2 }
+            awaitCondition { fastCalls.size == 2 && coordinator.uiState.value.deviceActionsExecuted == 2 }
             assertEquals(2, coordinator.uiState.value.deviceActionsExecuted)
 
             // Stop session clears dedup state cleanly.

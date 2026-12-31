@@ -2944,9 +2944,9 @@ internal class LiveSessionCoordinator(
             "Shared video stream maxFrameEdgePx=${maxFrameEdgePx}px (scaled down from physical screen)."
         }
         return "Physical display resolution: ${w}x${h}px (orientation=$orient, rotation=${rot}°). $frameHint " +
-            "ALWAYS prefer `tap_node(index)` or `tap_element(text)` first. " +
-            "For `tap_screen`, DEFAULT to normalized `x`/`y` (0..1000, `coord_space=\"normalized\"`); " +
-            "ONLY use `px`/`py` when copying exact physical pixels returned by `observe_screen`/`screenAfter` — NEVER pass 0..1000 numbers into `px`/`py`."
+            "ALWAYS prefer `tap_node(index)` or `tap_element(text)` for actions, and `highlight_screen_area(style, target=<label|'cursor'> | index=...)` for callouts first. " +
+            "For ALL coordinate tools (`tap_screen`, `highlight_screen_area`, `long_press`, `double_tap`, `drag_swipe`), DEFAULT to normalized `x`/`y` (0..1000, `coord_space=\"normalized\"`); " +
+            "ONLY use `px`/`py` when copying exact physical pixels returned by `observe_screen`/`screenAfter` (or exact image pixels with known frame size using `coord_space=\"frame_pixel\"`) — NEVER pass 0..1000 numbers into `px`/`py`."
     }
 
     private fun recordRetainedUserUtterance(

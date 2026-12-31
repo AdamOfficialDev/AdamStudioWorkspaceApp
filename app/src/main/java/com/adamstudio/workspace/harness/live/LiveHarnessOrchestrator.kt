@@ -180,7 +180,7 @@ internal class LiveHarnessOrchestrator(
                         val peek = runCatching {
                             svc.peekTapTarget(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
                         }.getOrNull()
-                        val guardBlocked = if (peek != null && peek.resolved && !peek.orientationMismatch) {
+                        val guardBlocked = if (peek != null && peek.resolved && !peek.orientationMismatch && !peek.frameDimensionsMissing) {
                             val intentDecision = if (effectiveIntent.isNotEmpty() && peek.hitLabel.isNotBlank()) {
                                 LiveActionIntentGuard.evaluateTapIntent(
                                     targetLabel = peek.hitLabel,
@@ -296,17 +296,18 @@ internal class LiveHarnessOrchestrator(
                 val epy = if (args.has("end_py") && !args.isNull("end_py")) args.optDouble("end_py", Double.NaN).takeIf { !it.isNaN() } else null
                 val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
                 val dur = args.optLong("duration_ms", 350L)
-                val hasPxArgs = spx != null && spy != null && epx != null && epy != null
-                val hasNormArgs = sx != null && sy != null && ex != null && ey != null
-                if (!hasPxArgs && !hasNormArgs) {
+                val hasStart = (spx != null && spy != null) || (sx != null && sy != null)
+                val hasEnd = (epx != null && epy != null) || (ex != null && ey != null)
+                val hasAnyPxArgs = (spx != null && spy != null) || (epx != null && epy != null)
+                if (!hasStart || !hasEnd) {
                     LiveActionExecutionResult(
                         summaryLabel = "Geser gagal",
                         responseJson = JSONObject().put("ok", false).put("error", "start_px/start_py/end_px/end_py atau start_x/start_y/end_x/end_y wajib diisi."),
                     )
                 } else {
                     withAccessibility("Geser layar") { svc ->
-                        val exceedsNorm = hasNormArgs && (sx!! > 1000.0 || sy!! > 1000.0 || ex!! > 1000.0 || ey!! > 1000.0)
-                        if (hasPxArgs || coordSpace != null || exceedsNorm) {
+                        val exceedsNorm = listOfNotNull(sx, sy, ex, ey).any { it > 1000.0 }
+                        if (hasAnyPxArgs || coordSpace != null || exceedsNorm) {
                             svc.dragGestureCalibrated(
                                 startX = sx,
                                 startY = sy,
@@ -552,6 +553,7 @@ internal class LiveHarnessOrchestrator(
                 val endPy = if (args.has("end_py") && !args.isNull("end_py")) args.optDouble("end_py", Double.NaN).takeIf { !it.isNaN() } else null
                 val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
                 val target = args.optString("target").trim().takeIf { it.isNotEmpty() }
+                val index = if (args.has("index") && !args.isNull("index")) args.optInt("index") else null
                 val label = args.optString("label")
                 val color = args.optString("color", "sky")
                 val durationMs = args.optLong("duration_ms", 3_200L)
@@ -572,6 +574,7 @@ internal class LiveHarnessOrchestrator(
                         colorKey = color,
                         durationMs = durationMs,
                         target = target,
+                        index = index,
                     )
                 }
             }

@@ -588,6 +588,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         colorKey: String = "sky",
         durationMs: Long = 3_200L,
         target: String? = null,
+        index: Int? = null,
     ): JSONObject {
         val cleanStyle = style.trim().lowercase()
         val controller = cursorOverlayController
@@ -596,131 +597,375 @@ open class LiveDeviceControlService : AccessibilityService() {
             controller.clearAnnotations()
             return JSONObject().put("ok", true).put("cleared", true)
         }
-        val cleanTarget = target?.trim()?.lowercase().orEmpty()
-        if (cleanTarget in setOf("cursor", "kursor", "pointer", "live_cursor")) {
-            val metrics = resolveActiveDisplayMetrics()
-            val (frameW, frameH) = activeFrameDimensions()
-            val explicitSpace = LiveGeometryGuard.parseCoordSpace(coordSpace)
-            val (resolvedEndPx, resolvedEndPy) = if (endPx != null && endPy != null) {
-                if (explicitSpace == LiveGeometryGuard.CoordSpace.FRAME_PIXEL && frameW > 0 && frameH > 0) {
-                    LiveGeometryGuard.resolvePointToPixel(
-                        px = endPx,
-                        py = endPy,
-                        coordSpaceRaw = coordSpace,
-                        screenW = metrics.widthPx,
-                        screenH = metrics.heightPx,
-                        frameW = frameW,
-                        frameH = frameH,
-                    )?.let { it.px.toFloat() to it.py.toFloat() } ?: (endPx.toFloat() to endPy.toFloat())
-                } else {
-                    endPx.toFloat() to endPy.toFloat()
-                }
-            } else {
-                Float.NaN to Float.NaN
+
+        val metrics = resolveActiveDisplayMetrics()
+        val screenW = metrics.widthPx.coerceAtLeast(320)
+        val screenH = metrics.heightPx.coerceAtLeast(320)
+        val (frameW, frameH) = activeFrameDimensions()
+        val origin = controller.getOverlayOriginPx()
+        val explicitSpace = LiveGeometryGuard.parseCoordSpace(coordSpace)
+
+        fun resolveArrowEndpoint(defaultSpace: LiveGeometryGuard.CoordSpace): Triple<Float, Float, JSONObject?> {
+            if (endPx == null || endPx.isNaN() || endPy == null || endPy.isNaN()) {
+                return Triple(Float.NaN, Float.NaN, null)
             }
-            val (cx, cy) = controller.getCurrentCursorPositionPx()
+            val endResolved = LiveGeometryGuard.resolvePointToPixel(
+                px = endPx,
+                py = endPy,
+                coordSpaceRaw = explicitSpace?.wireName ?: defaultSpace.wireName,
+                screenW = screenW,
+                screenH = screenH,
+                frameW = frameW,
+                frameH = frameH,
+            ) ?: return Triple(Float.NaN, Float.NaN, null)
+            if (endResolved.frameOrientationMismatch) {
+                return Triple(
+                    Float.NaN,
+                    Float.NaN,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("orientationMismatch", true)
+                        .put(
+                            "error",
+                            "Orientasi frame tangkapan (${frameW}x$frameH) tidak cocok dengan orientasi layar aktif (${screenW}x$screenH). Re-observe layar terlebih dahulu.",
+                        ),
+                )
+            }
+            if (endResolved.frameDimensionsMissing) {
+                return Triple(
+                    Float.NaN,
+                    Float.NaN,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("frameDimensionsMissing", true)
+                        .put("coordSpaceUsed", endResolved.coordSpace.wireName)
+                        .put(
+                            "error",
+                            "Dimensi frame tangkapan belum tersedia untuk coord_space='frame_pixel'. Gunakan target/index atau x/y ternormalisasi (0..1000, coord_space='normalized').",
+                        ),
+                )
+            }
+            return Triple(endResolved.px.toFloat(), endResolved.py.toFloat(), null)
+        }
+
+        fun resolveAnnotationSize(
+            defaultWidth: Double,
+            defaultHeight: Double,
+            sizeSpace: LiveGeometryGuard.CoordSpace,
+        ): Triple<Float, Float, JSONObject?> {
+            val validW = widthPx?.takeIf { !it.isNaN() && it > 0.0 }
+            val validH = heightPx?.takeIf { !it.isNaN() && it > 0.0 }
+            if (validW == null && validH == null) {
+                return Triple(defaultWidth.toFloat(), defaultHeight.toFloat(), null)
+            }
+            if (sizeSpace == LiveGeometryGuard.CoordSpace.FRAME_PIXEL && (frameW <= 0 || frameH <= 0)) {
+                return Triple(
+                    Float.NaN,
+                    Float.NaN,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("frameDimensionsMissing", true)
+                        .put("coordSpaceUsed", sizeSpace.wireName)
+                        .put(
+                            "error",
+                            "Dimensi frame tangkapan belum tersedia untuk width_px/height_px dengan coord_space='frame_pixel'. Gunakan target/index atau coord_space='normalized'.",
+                        ),
+                )
+            }
+            val rawW = validW ?: validH ?: defaultWidth
+            val rawH = validH ?: rawW
+            val (scaledW, scaledH) = LiveGeometryGuard.resolveSizeToPixel(
+                width = rawW,
+                height = rawH,
+                coordSpace = sizeSpace,
+                screenW = screenW,
+                screenH = screenH,
+                frameW = frameW,
+                frameH = frameH,
+            )
+            return Triple(scaledW, scaledH, null)
+        }
+
+        fun emitAnnotationResult(
+            centerPx: Float,
+            centerPy: Float,
+            annW: Float,
+            annH: Float,
+            endX: Float,
+            endY: Float,
+            coordSpaceUsed: String,
+            effectiveLabel: String,
+            targetResolved: String? = null,
+            warning: String? = null,
+        ): JSONObject {
             val ann = controller.showAnnotation(
                 styleRaw = cleanStyle,
-                px = cx.toFloat(),
-                py = cy.toFloat(),
-                widthPx = (widthPx ?: 160.0).toFloat(),
-                heightPx = (heightPx ?: widthPx ?: 160.0).toFloat(),
-                endPx = resolvedEndPx,
-                endPy = resolvedEndPy,
-                label = label,
+                px = centerPx,
+                py = centerPy,
+                widthPx = annW,
+                heightPx = annH,
+                endPx = endX,
+                endPy = endY,
+                label = effectiveLabel,
                 colorKey = colorKey,
                 durationMs = durationMs,
             ) ?: return JSONObject()
                 .put("ok", false)
                 .put("error", "Gaya anotasi '$style' tidak dikenal. Gunakan circle, box, arrow, atau clear.")
+            val roundedPx = ann.px.roundToInt()
+            val roundedPy = ann.py.roundToInt()
+            val elementLabel = targetResolved?.takeIf { it.isNotBlank() }
+                ?: effectiveLabel.takeIf { it.isNotBlank() }
+                ?: findBestNodeAtPixel(roundedPx, roundedPy)
+            LiveDeviceControlBridge.recordCoordinateLog(
+                LiveCoordinateLogEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    tool = "highlight_screen_area",
+                    coordSpace = coordSpaceUsed,
+                    rawPx = roundedPx,
+                    rawPy = roundedPy,
+                    finalPx = roundedPx,
+                    finalPy = roundedPy,
+                    snapped = targetResolved != null && targetResolved != "cursor",
+                    dx = 0,
+                    dy = 0,
+                    tappedElement = elementLabel,
+                    overlayMode = LiveDeviceControlBridge.cursorOverlayMode.value,
+                    overlayOriginX = origin.first,
+                    overlayOriginY = origin.second,
+                    orientation = metrics.orientation,
+                    frameW = frameW,
+                    frameH = frameH,
+                ),
+            )
             return JSONObject()
                 .put("ok", true)
                 .put("annotationId", ann.id)
                 .put("style", ann.style)
-                .put("px", ann.px.roundToInt())
-                .put("py", ann.py.roundToInt())
+                .put("px", roundedPx)
+                .put("py", roundedPy)
+                .put("widthPx", annW.roundToInt())
+                .put("heightPx", annH.roundToInt())
+                .put("coordSpaceUsed", coordSpaceUsed)
+                .put("screenWidthPx", screenW)
+                .put("screenHeightPx", screenH)
+                .put("frameWidthPx", frameW)
+                .put("frameHeightPx", frameH)
+                .put("orientation", metrics.orientation)
+                .put("overlayOriginPx", "${origin.first},${origin.second}")
                 .apply {
-                    if (!resolvedEndPx.isNaN() && !resolvedEndPy.isNaN()) {
-                        put("endPx", resolvedEndPx.roundToInt())
-                        put("endPy", resolvedEndPy.roundToInt())
+                    if (!endX.isNaN() && !endY.isNaN()) {
+                        put("endPx", endX.roundToInt())
+                        put("endPy", endY.roundToInt())
                     }
+                    if (!targetResolved.isNullOrBlank()) put("targetResolved", targetResolved)
+                    if (!warning.isNullOrBlank()) put("coordSpaceWarning", warning)
                 }
-                .put("targetResolved", "cursor")
                 .put("label", ann.label)
                 .put("color", ann.colorKey)
                 .put("durationMs", (ann.expiresAtMs - ann.createdAtMs).coerceAtLeast(0L))
         }
-        val metrics = resolveActiveDisplayMetrics()
-        val (frameW, frameH) = activeFrameDimensions()
+
+        val cleanTarget = target?.trim().orEmpty()
+        val lowerTarget = cleanTarget.lowercase()
+        // 1) Deterministic cursor highlight
+        if (lowerTarget in setOf("cursor", "kursor", "pointer", "live_cursor")) {
+            val endSpace = explicitSpace ?: LiveGeometryGuard.CoordSpace.PIXEL
+            val (resolvedEndPx, resolvedEndPy, endErr) = resolveArrowEndpoint(endSpace)
+            if (endErr != null) return endErr
+            val (annW, annH, sizeErr) = resolveAnnotationSize(160.0, 160.0, explicitSpace ?: LiveGeometryGuard.CoordSpace.PIXEL)
+            if (sizeErr != null) return sizeErr
+            val (cx, cy) = controller.getCurrentCursorPositionPx()
+            return emitAnnotationResult(
+                centerPx = cx.toFloat(),
+                centerPy = cy.toFloat(),
+                annW = annW,
+                annH = annH,
+                endX = resolvedEndPx,
+                endY = resolvedEndPy,
+                coordSpaceUsed = "cursor",
+                effectiveLabel = label,
+                targetResolved = "cursor",
+            )
+        }
+
+        // 2) Deterministic Accessibility node index lookup
+        if (index != null) {
+            val node = getSnapshotNode(index)
+                ?: return JSONObject()
+                    .put("ok", false)
+                    .put("error", "Index $index tidak ditemukan di snapshot layar terakhir. Panggil observe_screen terlebih dahulu.")
+            if (node.observedScreenW > 0 && node.observedScreenH > 0 &&
+                LiveGeometryGuard.isFrameOrientationMismatched(node.observedScreenW, node.observedScreenH, screenW, screenH)
+            ) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("orientationMismatch", true)
+                    .put(
+                        "error",
+                        "Orientasi snapshot node (${node.observedScreenW}x${node.observedScreenH}) tidak cocok dengan layar aktif (${screenW}x$screenH). Panggil observe_screen ulang.",
+                    )
+            }
+            val endSpace = explicitSpace ?: LiveGeometryGuard.CoordSpace.PIXEL
+            val (resolvedEndPx, resolvedEndPy, endErr) = resolveArrowEndpoint(endSpace)
+            if (endErr != null) return endErr
+            val padPx = 16.0
+            val defaultW = (node.rect.width().coerceAtLeast(48) + padPx * 2.0)
+            val defaultH = (node.rect.height().coerceAtLeast(48) + padPx * 2.0)
+            val (annW, annH, sizeErr) = resolveAnnotationSize(defaultW, defaultH, explicitSpace ?: LiveGeometryGuard.CoordSpace.PIXEL)
+            if (sizeErr != null) return sizeErr
+            val resolvedLabel = label.ifBlank { node.bestLabel }
+            return emitAnnotationResult(
+                centerPx = node.rect.centerX().coerceIn(0, screenW - 1).toFloat(),
+                centerPy = node.rect.centerY().coerceIn(0, screenH - 1).toFloat(),
+                annW = annW,
+                annH = annH,
+                endX = resolvedEndPx,
+                endY = resolvedEndPy,
+                coordSpaceUsed = "node_index",
+                effectiveLabel = resolvedLabel,
+                targetResolved = node.bestLabel.ifBlank { "#$index" },
+            )
+        }
+
+        // 3) Deterministic element/app label lookup when target is specified (e.g. target="Roblox")
+        if (cleanTarget.isNotEmpty()) {
+            val matchedPeek = peekBestMatchingNodeInfo(cleanTarget)
+            val matchedRect: Rect?
+            val matchedLabel: String
+            var matchedScreenW = 0
+            var matchedScreenH = 0
+            if (matchedPeek?.rect != null && matchedPeek.rect.width() > 0 && matchedPeek.rect.height() > 0) {
+                matchedRect = matchedPeek.rect
+                matchedLabel = matchedPeek.label.ifBlank { cleanTarget }
+                matchedScreenW = matchedPeek.screenW
+                matchedScreenH = matchedPeek.screenH
+            } else {
+                val bestNode = getSnapshotNodes()
+                    .filter { it.rect.width() > 0 && it.rect.height() > 0 }
+                    .map { node ->
+                        node to LiveElementMatcher.scoreCandidate(
+                            query = cleanTarget,
+                            text = node.text,
+                            desc = node.desc,
+                            hint = node.hint,
+                            viewId = node.viewId,
+                            clickable = node.clickable,
+                            editable = node.editable,
+                            rect = node.rect,
+                            screenW = screenW,
+                            screenH = screenH,
+                            zone = node.zone,
+                            inWebView = node.inWebView,
+                        )
+                    }
+                    .filter { it.second >= 70 }
+                    .maxByOrNull { it.second }
+                    ?.first
+                matchedRect = bestNode?.rect
+                matchedLabel = bestNode?.bestLabel.orEmpty().ifBlank { cleanTarget }
+                matchedScreenW = bestNode?.observedScreenW ?: 0
+                matchedScreenH = bestNode?.observedScreenH ?: 0
+            }
+            if (matchedRect != null) {
+                if (matchedScreenW > 0 && matchedScreenH > 0 &&
+                    LiveGeometryGuard.isFrameOrientationMismatched(matchedScreenW, matchedScreenH, screenW, screenH)
+                ) {
+                    return JSONObject()
+                        .put("ok", false)
+                        .put("orientationMismatch", true)
+                        .put(
+                            "error",
+                            "Orientasi snapshot elemen '$matchedLabel' (${matchedScreenW}x$matchedScreenH) tidak cocok dengan layar aktif (${screenW}x$screenH). Panggil observe_screen ulang.",
+                        )
+                }
+                val endSpace = explicitSpace ?: LiveGeometryGuard.CoordSpace.PIXEL
+                val (resolvedEndPx, resolvedEndPy, endErr) = resolveArrowEndpoint(endSpace)
+                if (endErr != null) return endErr
+                val padPx = 16.0
+                val defaultW = (matchedRect.width().coerceAtLeast(48) + padPx * 2.0)
+                val defaultH = (matchedRect.height().coerceAtLeast(48) + padPx * 2.0)
+                val (annW, annH, sizeErr) = resolveAnnotationSize(defaultW, defaultH, explicitSpace ?: LiveGeometryGuard.CoordSpace.PIXEL)
+                if (sizeErr != null) return sizeErr
+                return emitAnnotationResult(
+                    centerPx = matchedRect.centerX().coerceIn(0, screenW - 1).toFloat(),
+                    centerPy = matchedRect.centerY().coerceIn(0, screenH - 1).toFloat(),
+                    annW = annW,
+                    annH = annH,
+                    endX = resolvedEndPx,
+                    endY = resolvedEndPy,
+                    coordSpaceUsed = "node_target",
+                    effectiveLabel = label.ifBlank { matchedLabel },
+                    targetResolved = matchedLabel,
+                )
+            }
+            val hasFallbackCoords = (xNorm != null && !xNorm.isNaN() && yNorm != null && !yNorm.isNaN()) ||
+                (px != null && !px.isNaN() && py != null && !py.isNaN())
+            if (!hasFallbackCoords) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("error", "Elemen target '$cleanTarget' tidak ditemukan di layar aktif. Panggil observe_screen atau kirim koordinat x/y (0..1000, coord_space='normalized').")
+            }
+        }
+
+        // 4) Explicit coordinate annotation (unified canonical resolver)
         val resolved = LiveGeometryGuard.resolvePointToPixel(
             x = xNorm,
             y = yNorm,
             px = px,
             py = py,
             coordSpaceRaw = coordSpace,
-            screenW = metrics.widthPx,
-            screenH = metrics.heightPx,
+            screenW = screenW,
+            screenH = screenH,
             frameW = frameW,
             frameH = frameH,
         ) ?: return JSONObject()
             .put("ok", false)
-            .put("error", "Koordinat anotasi tidak valid. Kirim px/py atau x/y (0–1000).")
+            .put("error", "Koordinat anotasi tidak valid. Kirim target/index, x/y (0–1000), atau px/py.")
         if (resolved.frameOrientationMismatch) {
             return JSONObject()
                 .put("ok", false)
                 .put("orientationMismatch", true)
                 .put(
                     "error",
-                    "Orientasi frame tangkapan (${frameW}x$frameH) tidak cocok dengan orientasi layar aktif (${metrics.widthPx}x${metrics.heightPx}). Re-observe layar terlebih dahulu.",
+                    "Orientasi frame tangkapan (${frameW}x$frameH) tidak cocok dengan orientasi layar aktif (${screenW}x$screenH). Re-observe layar terlebih dahulu.",
                 )
         }
-        val explicitSpace = LiveGeometryGuard.parseCoordSpace(coordSpace)
-        val (resolvedEndPx, resolvedEndPy) = if (endPx != null && endPy != null) {
-            if (explicitSpace == LiveGeometryGuard.CoordSpace.FRAME_PIXEL && frameW > 0 && frameH > 0) {
-                LiveGeometryGuard.resolvePointToPixel(
-                    px = endPx,
-                    py = endPy,
-                    coordSpaceRaw = coordSpace,
-                    screenW = metrics.widthPx,
-                    screenH = metrics.heightPx,
-                    frameW = frameW,
-                    frameH = frameH,
-                )?.let { it.px.toFloat() to it.py.toFloat() } ?: (endPx.toFloat() to endPy.toFloat())
-            } else {
-                endPx.toFloat() to endPy.toFloat()
-            }
-        } else {
-            Float.NaN to Float.NaN
+        if (resolved.frameDimensionsMissing) {
+            return JSONObject()
+                .put("ok", false)
+                .put("frameDimensionsMissing", true)
+                .put("coordSpaceUsed", resolved.coordSpace.wireName)
+                .put(
+                    "error",
+                    "Dimensi frame tangkapan belum tersedia untuk coord_space='frame_pixel'. Gunakan target/index atau x/y ternormalisasi (0..1000, coord_space='normalized').",
+                )
         }
-        val ann = controller.showAnnotation(
-            styleRaw = cleanStyle,
-            px = resolved.px.toFloat(),
-            py = resolved.py.toFloat(),
-            widthPx = (widthPx ?: 180.0).toFloat(),
-            heightPx = (heightPx ?: widthPx ?: 180.0).toFloat(),
-            endPx = resolvedEndPx,
-            endPy = resolvedEndPy,
-            label = label,
-            colorKey = colorKey,
-            durationMs = durationMs,
-        ) ?: return JSONObject()
-            .put("ok", false)
-            .put("error", "Gaya anotasi '$style' tidak dikenal. Gunakan circle, box, arrow, atau clear.")
-        return JSONObject()
-            .put("ok", true)
-            .put("annotationId", ann.id)
-            .put("style", ann.style)
-            .put("px", ann.px.roundToInt())
-            .put("py", ann.py.roundToInt())
-            .apply {
-                if (!resolvedEndPx.isNaN() && !resolvedEndPy.isNaN()) {
-                    put("endPx", resolvedEndPx.roundToInt())
-                    put("endPy", resolvedEndPy.roundToInt())
-                }
-            }
-            .put("label", ann.label)
-            .put("color", ann.colorKey)
-            .put("durationMs", (ann.expiresAtMs - ann.createdAtMs).coerceAtLeast(0L))
+        val (resolvedEndPx, resolvedEndPy, endErr) = resolveArrowEndpoint(resolved.coordSpace)
+        if (endErr != null) return endErr
+        val (annW, annH, sizeErr) = resolveAnnotationSize(180.0, 180.0, resolved.coordSpace)
+        if (sizeErr != null) return sizeErr
+        val warning = if (
+            resolved.coordSpace == LiveGeometryGuard.CoordSpace.PIXEL &&
+            explicitSpace != LiveGeometryGuard.CoordSpace.PIXEL &&
+            px != null && py != null &&
+            LiveGeometryGuard.isLikelyNormalizedCoordPassedAsPixel(resolved.px, resolved.py, screenW, screenH)
+        ) {
+            "Koordinat (${resolved.px},${resolved.py}) tampak seperti nilai normalized (0..1000) yang dikirim ke px/py tanpa coord_space='normalized'. Jika posisi meleset, kirim ulang memakai x/y (0..1000, coord_space='normalized') atau target/index."
+        } else {
+            null
+        }
+        return emitAnnotationResult(
+            centerPx = resolved.px.toFloat(),
+            centerPy = resolved.py.toFloat(),
+            annW = annW,
+            annH = annH,
+            endX = resolvedEndPx,
+            endY = resolvedEndPy,
+            coordSpaceUsed = resolved.coordSpace.wireName,
+            effectiveLabel = label,
+            warning = warning,
+        )
     }
 
     open fun clearScreenAnnotations() {
@@ -750,9 +995,12 @@ open class LiveDeviceControlService : AccessibilityService() {
         if (missionFrameOverrideW > 0 && missionFrameOverrideH > 0) {
             return missionFrameOverrideW to missionFrameOverrideH
         }
-        val bridgeGeo = LiveScreenShareBridge.getActiveCaptureGeometry()
-        if (LiveScreenShareBridge.isScreenSharing.value && bridgeGeo.frameWidthPx > 0 && bridgeGeo.frameHeightPx > 0) {
-            return bridgeGeo.frameWidthPx to bridgeGeo.frameHeightPx
+        if (LiveScreenShareBridge.isScreenSharing.value) {
+            val bridgeGeo = LiveScreenShareBridge.getActiveCaptureGeometry()
+            if (bridgeGeo.frameWidthPx > 0 && bridgeGeo.frameHeightPx > 0) {
+                return bridgeGeo.frameWidthPx to bridgeGeo.frameHeightPx
+            }
+            return 0 to 0
         }
         if (lastScreenshotFrameW > 0 && lastScreenshotFrameH > 0) {
             return lastScreenshotFrameW to lastScreenshotFrameH
@@ -1774,6 +2022,16 @@ open class LiveDeviceControlService : AccessibilityService() {
                     "Orientasi frame (${frameW}x$frameH) tidak sesuai orientasi layar aktif (${screenW}x$screenH). Panggil observe_screen ulang sebelum mengetuk.",
                 )
         }
+        if (resolved.frameDimensionsMissing) {
+            return JSONObject()
+                .put("ok", false)
+                .put("frameDimensionsMissing", true)
+                .put("coordSpaceUsed", resolved.coordSpace.wireName)
+                .put(
+                    "error",
+                    "Dimensi frame tangkapan belum tersedia untuk coord_space='frame_pixel'. Gunakan tap_node(index) atau x/y ternormalisasi (0..1000, coord_space='normalized').",
+                )
+        }
 
         val candidates = collectClickableCandidates(screenW, screenH)
         val snap = LiveGeometryGuard.snapPointToNearbyClickable(
@@ -1802,6 +2060,17 @@ open class LiveDeviceControlService : AccessibilityService() {
             frameH = frameH,
         )
 
+        val explicitSpace = LiveGeometryGuard.parseCoordSpace(coordSpace)
+        val coordSpaceWarning = if (
+            resolved.coordSpace == LiveGeometryGuard.CoordSpace.PIXEL &&
+            explicitSpace != LiveGeometryGuard.CoordSpace.PIXEL &&
+            px != null && py != null &&
+            LiveGeometryGuard.isLikelyNormalizedCoordPassedAsPixel(resolved.px, resolved.py, screenW, screenH)
+        ) {
+            "Koordinat (${resolved.px},${resolved.py}) tampak seperti nilai normalized (0..1000) yang dikirim ke px/py tanpa coord_space='normalized'."
+        } else {
+            null
+        }
         val result = tapPixel(snap.px, snap.py, durationMs)
             .put("coordSpaceUsed", resolved.coordSpace.wireName)
             .put("snapped", snap.snapped)
@@ -1812,6 +2081,9 @@ open class LiveDeviceControlService : AccessibilityService() {
                     put("rawPy", resolved.py)
                     put("snapDx", snap.dx)
                     put("snapDy", snap.dy)
+                }
+                if (!coordSpaceWarning.isNullOrBlank()) {
+                    put("coordSpaceWarning", coordSpaceWarning)
                 }
             }
         return result
@@ -2124,6 +2396,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         val zone: String = "",
         val inWebView: Boolean = false,
         val hitRect: Rect? = null,
+        val frameDimensionsMissing: Boolean = false,
     )
 
     data class MatchedNodePeek(
@@ -2161,6 +2434,15 @@ open class LiveDeviceControlService : AccessibilityService() {
             return TapTargetPeek(
                 resolved = true,
                 orientationMismatch = true,
+                coordSpaceUsed = resolved.coordSpace.wireName,
+                screenH = screenH,
+                screenW = screenW,
+            )
+        }
+        if (resolved.frameDimensionsMissing) {
+            return TapTargetPeek(
+                resolved = true,
+                frameDimensionsMissing = true,
                 coordSpaceUsed = resolved.coordSpace.wireName,
                 screenH = screenH,
                 screenW = screenW,
@@ -2609,6 +2891,16 @@ open class LiveDeviceControlService : AccessibilityService() {
                     "Orientasi frame (${frameW}x$frameH) tidak sesuai orientasi layar aktif (${screenW}x$screenH). Panggil observe_screen ulang sebelum double-tap.",
                 )
         }
+        if (resolved.frameDimensionsMissing) {
+            return JSONObject()
+                .put("ok", false)
+                .put("frameDimensionsMissing", true)
+                .put("coordSpaceUsed", resolved.coordSpace.wireName)
+                .put(
+                    "error",
+                    "Dimensi frame tangkapan belum tersedia untuk coord_space='frame_pixel'. Gunakan x/y ternormalisasi (0..1000, coord_space='normalized').",
+                )
+        }
 
         val origin = cursorOverlayController?.getOverlayOriginPx() ?: (0 to 0)
         cursorOverlayController?.showTargetDebugOverlay(
@@ -2652,6 +2944,17 @@ open class LiveDeviceControlService : AccessibilityService() {
                 frameH = frameH,
             ),
         )
+        val explicitSpace = LiveGeometryGuard.parseCoordSpace(coordSpace)
+        val coordSpaceWarning = if (
+            resolved.coordSpace == LiveGeometryGuard.CoordSpace.PIXEL &&
+            explicitSpace != LiveGeometryGuard.CoordSpace.PIXEL &&
+            px != null && py != null &&
+            LiveGeometryGuard.isLikelyNormalizedCoordPassedAsPixel(resolved.px, resolved.py, screenW, screenH)
+        ) {
+            "Koordinat (${resolved.px},${resolved.py}) tampak seperti nilai normalized (0..1000) yang dikirim ke px/py tanpa coord_space='normalized'."
+        } else {
+            null
+        }
         return JSONObject()
             .put("ok", ok)
             .put("x", resolved.xNorm)
@@ -2664,7 +2967,10 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("rotationDegrees", metrics.rotationDegrees)
             .put("coordSpaceUsed", resolved.coordSpace.wireName)
             .put("overlayOriginPx", "${origin.first},${origin.second}")
-            .apply { if (!ok) put("error", "Double tap dibatalkan oleh sistem.") }
+            .apply {
+                if (!coordSpaceWarning.isNullOrBlank()) put("coordSpaceWarning", coordSpaceWarning)
+                if (!ok) put("error", "Double tap dibatalkan oleh sistem.")
+            }
     }
 
     suspend fun doubleTapNormalized(xNorm: Double, yNorm: Double): JSONObject {
@@ -2709,8 +3015,11 @@ open class LiveDeviceControlService : AccessibilityService() {
         val screenH = metrics.heightPx.coerceAtLeast(320)
         val (frameW, frameH) = activeFrameDimensions()
         val effectiveCoordSpace = coordSpace?.trim()?.takeIf { it.isNotEmpty() } ?: run {
-            val anyExceedsNorm = listOfNotNull(startX, startY, endX, endY).any { !it.isNaN() && it > 1000.0 }
-            if (anyExceedsNorm) LiveGeometryGuard.CoordSpace.PIXEL.wireName else null
+            val hasAnyPx = (startPx != null && !startPx.isNaN() && startPy != null && !startPy.isNaN()) ||
+                (endPx != null && !endPx.isNaN() && endPy != null && !endPy.isNaN())
+            val anyExceedsNorm = listOfNotNull(startX, startY, endX, endY, startPx, startPy, endPx, endPy)
+                .any { !it.isNaN() && it > 1000.0 }
+            if (hasAnyPx || anyExceedsNorm) LiveGeometryGuard.CoordSpace.PIXEL.wireName else null
         }
         val resolvedStart = LiveGeometryGuard.resolvePointToPixel(
             x = startX,
@@ -2748,7 +3057,18 @@ open class LiveDeviceControlService : AccessibilityService() {
                     "Orientasi frame (${frameW}x$frameH) tidak sesuai orientasi layar aktif (${screenW}x$screenH). Panggil observe_screen ulang sebelum menggeser.",
                 )
         }
+        if (resolvedStart.frameDimensionsMissing || resolvedEnd.frameDimensionsMissing) {
+            return JSONObject()
+                .put("ok", false)
+                .put("frameDimensionsMissing", true)
+                .put("coordSpaceUsed", resolvedStart.coordSpace.wireName)
+                .put(
+                    "error",
+                    "Dimensi frame tangkapan belum tersedia untuk coord_space='frame_pixel'. Gunakan start_x/start_y/end_x/end_y ternormalisasi (0..1000, coord_space='normalized').",
+                )
+        }
 
+        val origin = cursorOverlayController?.getOverlayOriginPx() ?: (0 to 0)
         val boundedMs = durationMs.coerceIn(120L, 1_500L)
         cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
         cursorOverlayController?.moveToAndAwait(resolvedStart.px.toFloat(), resolvedStart.py.toFloat(), awaitArrival = true, actionLabel = "")
@@ -2770,6 +3090,27 @@ open class LiveDeviceControlService : AccessibilityService() {
         } finally {
             cursorOverlayController?.finishDrag(resolvedEnd.px.toFloat(), resolvedEnd.py.toFloat())
         }
+        LiveDeviceControlBridge.recordCoordinateLog(
+            LiveCoordinateLogEntry(
+                timestampMs = System.currentTimeMillis(),
+                tool = "drag_swipe",
+                coordSpace = resolvedStart.coordSpace.wireName,
+                rawPx = resolvedStart.px,
+                rawPy = resolvedStart.py,
+                finalPx = resolvedEnd.px,
+                finalPy = resolvedEnd.py,
+                snapped = false,
+                dx = resolvedEnd.px - resolvedStart.px,
+                dy = resolvedEnd.py - resolvedStart.py,
+                tappedElement = findBestNodeAtPixel(resolvedStart.px, resolvedStart.py),
+                overlayMode = LiveDeviceControlBridge.cursorOverlayMode.value,
+                overlayOriginX = origin.first,
+                overlayOriginY = origin.second,
+                orientation = metrics.orientation,
+                frameW = frameW,
+                frameH = frameH,
+            ),
+        )
         return JSONObject()
             .put("ok", ok)
             .put("from", JSONArray().put(resolvedStart.xNorm).put(resolvedStart.yNorm))
