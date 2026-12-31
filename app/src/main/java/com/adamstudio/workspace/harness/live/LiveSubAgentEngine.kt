@@ -35,11 +35,14 @@ internal object LiveSubAgentEngine {
     const val DEFAULT_UI_MAX_STEPS = 16
     const val HARD_MAX_UI_STEPS = 32
     const val HIGH_RES_RETRY_EDGE_PX = 1_024
+    const val VISUAL_DISAMBIGUATION_MAX_TOKENS = 768
+    private const val FRESH_FRAME_WAIT_TIMEOUT_MS = 240L
     private const val MAX_PLANNER_ATTEMPTS_PER_STEP = 3
 
     private val UI_NAVIGATOR_ALLOWED_TOOLS = setOf(
         "observe_screen",
         "extract_screen_digest",
+        "tap_mark",
         "tap_node",
         "tap_element",
         "tap_screen",
@@ -187,8 +190,20 @@ internal object LiveSubAgentEngine {
                 val useHighResRetryFrame = lastStepOk == false ||
                     lastActionEffectDetected == false ||
                     unchangedScreenStreak > 0
+                val wantsFreshVisualFrame = useHighResRetryFrame ||
+                    LiveSetOfMarkAnnotator.hasVisualOrOrdinalIntent(goal) ||
+                    lastPlannedTool in setOf("swipe_scroll", "drag_swipe", "scroll_until_found", "tap_mark", "tap_node", "tap_screen", "open_app")
+                val frameSeqBeforeStep = runCatching { runtime.frameSeqProvider?.invoke() ?: -1L }.getOrDefault(-1L)
                 val fetchFrame: suspend () -> ByteArray? = {
-                    if (useHighResRetryFrame) {
+                    if (wantsFreshVisualFrame && runtime.freshFrameProvider != null) {
+                        runtime.freshFrameProvider.invoke(
+                            frameSeqBeforeStep,
+                            FRESH_FRAME_WAIT_TIMEOUT_MS,
+                            HIGH_RES_RETRY_EDGE_PX,
+                            LiveSetOfMarkAnnotator.DEFAULT_ANNOTATED_JPEG_QUALITY,
+                        )?.takeIf { it.isNotEmpty() }
+                            ?: runtime.latestFrameJpegProvider?.invoke()?.takeIf { it.isNotEmpty() }
+                    } else if (useHighResRetryFrame) {
                         runtime.retryHighResFrameProvider?.invoke(HIGH_RES_RETRY_EDGE_PX)
                             ?.takeIf { it.isNotEmpty() }
                             ?: runtime.latestFrameJpegProvider?.invoke()?.takeIf { it.isNotEmpty() }
@@ -338,7 +353,34 @@ internal object LiveSubAgentEngine {
                 dump.put("frameWidthPx", attachedFrameDims.first)
                     .put("frameHeightPx", attachedFrameDims.second)
             }
-            if (frameJpeg != null) {
+            val displayWForSom = dump.optInt("screenWidthPx", dump.optInt("screenWidth", 0))
+                .takeIf { it > 0 } ?: (attachedFrameDims?.first ?: 1080)
+            val displayHForSom = dump.optInt("screenHeightPx", dump.optInt("screenHeight", 0))
+                .takeIf { it > 0 } ?: (attachedFrameDims?.second ?: 2400)
+            val isBrowserWithWeb = dump.optBoolean("hasWebContent", false)
+            val somPlan = if (frameJpeg != null && frameJpeg.isNotEmpty()) {
+                LiveSetOfMarkAnnotator.buildPlan(
+                    goal = goal,
+                    nodes = lastCurrentNodes,
+                    screenW = displayWForSom,
+                    screenH = displayHForSom,
+                    isBrowserWithWebContent = isBrowserWithWeb,
+                    forceActive = useHighResRetryFrame && lastCurrentNodes.isNotEmpty(),
+                    hasVisualImage = true,
+                )
+            } else {
+                LiveSetOfMarkAnnotator.SomAnnotationPlan.INACTIVE
+            }
+            val plannerFrameJpeg = if (somPlan.active && frameJpeg != null) {
+                LiveSetOfMarkAnnotator.annotateJpeg(
+                    jpegBytes = frameJpeg,
+                    plan = somPlan,
+                    jpegQuality = LiveSetOfMarkAnnotator.DEFAULT_ANNOTATED_JPEG_QUALITY,
+                ) ?: frameJpeg
+            } else {
+                frameJpeg
+            }
+            if (plannerFrameJpeg != null) {
                 visionFramesSent += 1
             }
 
@@ -390,10 +432,11 @@ internal object LiveSubAgentEngine {
                     history = history,
                     failedSignatures = failedActionsInPkg,
                     unchangedScreenStreak = unchangedScreenStreak,
-                    frameJpeg = frameJpeg,
+                    frameJpeg = plannerFrameJpeg,
                     runtime = runtime,
                     parseWarning = parseWarning,
                     navStateSummary = navStateSummary,
+                    somPlan = somPlan,
                 )
                 currentCoroutineContext().ensureActive()
                 val failureCause = planRaw.exceptionOrNull()
@@ -529,9 +572,49 @@ internal object LiveSubAgentEngine {
                 break
             }
 
+            var resolvedTool = plannedTool
+            var resolvedArgs = plannedArgs
+            if (plannedTool == "tap_mark") {
+                val markId = plannedArgs.optInt("id", plannedArgs.optInt("mark_id", plannedArgs.optInt("mark", -1)))
+                val mark = somPlan.resolveMark(markId)
+                if (mark == null) {
+                    failedActionsInPkg.add(actionSignature)
+                    consecutiveFailures += 1
+                    history.put(
+                        JSONObject()
+                            .put("step", step)
+                            .put("package", fgPkg)
+                            .put("tool", "tap_mark")
+                            .put("args", plannedArgs)
+                            .put("ok", false)
+                            .put("error", "Mark [$markId] tidak ditemukan di SOM_MARKS saat ini. Pilih ID valid 1..${somPlan.marks.size}."),
+                    )
+                    if (step >= effectiveMaxSteps || consecutiveFailures >= 3) {
+                        finalSummary = "Mark visual [$markId] tidak valid."
+                        break
+                    }
+                    step += 1
+                    continue
+                }
+                // Prefer exact node index tap; fallback to canonical normalized center coordinates if synthetic/unindexed.
+                if (mark.nodeIndex >= 0) {
+                    resolvedTool = "tap_node"
+                    resolvedArgs = JSONObject()
+                        .put("index", mark.nodeIndex)
+                        .put("scope", if (mark.inWebView) "content" else "auto")
+                } else {
+                    resolvedTool = "tap_screen"
+                    resolvedArgs = JSONObject()
+                        .put("x", mark.centerXNorm)
+                        .put("y", mark.centerYNorm)
+                        .put("coord_space", "normalized")
+                        .put("scope", if (mark.inWebView) "content" else "auto")
+                }
+            }
+
             val preActionFrameHash = frameJpeg?.contentHashCode() ?: 0
             lastPlannedTool = plannedTool
-            runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · ${humanizeSubStep(plannedTool)}")
+            runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · ${humanizeSubStep(resolvedTool)}")
             val stepRes = try {
                 LiveDeviceControlBridge.markAiGestureDispatch(1_500L)
                 if (attachedFrameDims != null) {
@@ -539,12 +622,12 @@ internal object LiveSubAgentEngine {
                 } else {
                     svc.clearMissionFrameDimensionsOverride()
                 }
-                executeStepFn(plannedTool, plannedArgs.toString())
+                executeStepFn(resolvedTool, resolvedArgs.toString())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 LiveActionExecutionResult(
-                    summaryLabel = "Gagal $plannedTool",
+                    summaryLabel = "Gagal $resolvedTool",
                     responseJson = JSONObject().put("ok", false).put("error", e.message ?: "error"),
                 )
             } finally {
@@ -875,6 +958,7 @@ internal object LiveSubAgentEngine {
         runtime: LiveHarnessRuntime,
         parseWarning: String = "",
         navStateSummary: String = "",
+        somPlan: LiveSetOfMarkAnnotator.SomAnnotationPlan = LiveSetOfMarkAnnotator.SomAnnotationPlan.INACTIVE,
     ): Result<String> {
         val compactScreen = if (screenDump.optBoolean("ok", false)) {
             LiveHarnessOrchestrator.compactSnapshotSafe(screenDump, 8_000).toString()
@@ -943,10 +1027,13 @@ internal object LiveSubAgentEngine {
             if (parseWarning.isNotBlank()) {
                 appendLine("FORMAT FIX: $parseWarning")
             }
-            appendLine("TOOLS: tap_node(index,scope='auto'|'content'|'chrome'|'overlay'), tap_element(text,scope='auto'|'content'|'chrome'|'overlay'), tap_screen(x,y,coord_space='normalized',scope=... | px,py,coord_space='pixel'|'frame_pixel'), drag_swipe(start_x,start_y,end_x,end_y,coord_space='normalized',duration_ms | start_px,start_py,end_px,end_py,coord_space='pixel'|'frame_pixel'), swipe_scroll(direction,amount), type_text(text,target_index,clear_existing,press_enter), long_press, double_tap, press_key(key), global_action(action), scroll_until_found(query,direction,amount,max_scrolls,tap_if_found), wait_and_tap(query,timeout_ms), search_in_app(app_name,query), open_app(app_name), wait_ms(ms).")
+            appendLine("TOOLS: tap_mark(id), tap_node(index,scope='auto'|'content'|'chrome'|'overlay'), tap_element(text,scope='auto'|'content'|'chrome'|'overlay'), tap_screen(x,y,coord_space='normalized',scope=... | px,py,coord_space='pixel'|'frame_pixel'), drag_swipe(start_x,start_y,end_x,end_y,coord_space='normalized',duration_ms | start_px,start_py,end_px,end_py,coord_space='pixel'|'frame_pixel'), swipe_scroll(direction,amount), type_text(text,target_index,clear_existing,press_enter), long_press, double_tap, press_key(key), global_action(action), scroll_until_found(query,direction,amount,max_scrolls,tap_if_found), wait_and_tap(query,timeout_ms), search_in_app(app_name,query), open_app(app_name), wait_ms(ms).")
             appendLine("HISTORY: $recentHistory")
             if (failedSignatures.isNotEmpty()) {
                 appendLine("AVOID FAILED: ${failedSignatures.joinToString("; ")}")
+            }
+            if (somPlan.active) {
+                appendLine(somPlan.formatPromptBlock())
             }
             if (digestText.isNotBlank()) {
                 appendLine("TEXT:\n$digestText")
@@ -973,20 +1060,36 @@ internal object LiveSubAgentEngine {
             reviewModelOverride = settings.tieredWorkerModel,
             fallbackModel = settings.fallbackModel,
         )
-        val plannerThinking = ModelCatalog.resolveValidThinkingLevel(
+        val baseThinking = ModelCatalog.resolveValidThinkingLevel(
             plannerModel,
             settings.liveUiSubAgentThinkingLevel,
         )
+        // Promote reasoning depth & token budget automatically ONLY when visual disambiguation
+        // is genuinely needed (duplicate generic labels like "Pin", visual/ordinal goal, or retry),
+        // keeping routine text/app-launch steps ultra-fast at the user's configured default.
+        val effectiveThinking = if (somPlan.needsDeepVisualReasoning && baseThinking == com.adamstudio.workspace.data.model.ThinkingLevel.OFF) {
+            ModelCatalog.resolveValidThinkingLevel(
+                plannerModel,
+                com.adamstudio.workspace.data.model.ThinkingLevel.LOW,
+            )
+        } else {
+            baseThinking
+        }
+        val effectiveMaxTokens = if (somPlan.needsDeepVisualReasoning) {
+            maxOf(LiveConfigRegistry.tuning.subAgentMaxTokens, VISUAL_DISAMBIGUATION_MAX_TOKENS)
+        } else {
+            LiveConfigRegistry.tuning.subAgentMaxTokens
+        }
         return SingleTurnAiService.generateSingleTurnText(
             runtime = harnessRuntime,
             prompt = prompt,
             preferredModel = plannerModel,
             rawApiKeys = settings.apiKey,
-            maxTokens = LiveConfigRegistry.tuning.subAgentMaxTokens,
+            maxTokens = effectiveMaxTokens,
             geminiBaseUrl = settings.geminiBaseUrl,
             inlineImageJpeg = frameJpeg,
             inlineImageMimeType = "image/jpeg",
-            thinkingLevel = plannerThinking,
+            thinkingLevel = effectiveThinking,
             callTimeoutMs = LiveConfigRegistry.tuning.subAgentCallTimeoutMs,
             maxKeyAttempts = LiveConfigRegistry.tuning.subAgentMaxKeyAttempts,
         )

@@ -239,6 +239,15 @@ internal class LiveSessionCoordinator(
     private var activeAssistantTranscriptId: String? = null
     private var usedOutputTranscriptionInTurn = false
     @Volatile
+    private var currentTurnHadToolCall = false
+    private val currentTurnAssistantText = StringBuilder()
+    @Volatile
+    private var emptyPromiseNudgedUtteranceNorm = ""
+    @Volatile
+    private var lastAutoRecoveryKey = ""
+    @Volatile
+    private var lastSentCalibrationKey = ""
+    @Volatile
     private var latestMemorySnapshot: JarvisMemorySnapshot = JarvisMemorySnapshot()
     private var lastProactiveNotifKey: String = ""
     private var lastProactiveNotifAtMs: Long = 0L
@@ -444,6 +453,7 @@ internal class LiveSessionCoordinator(
                 LiveScreenShareBridge.resolutionLabel.collect { label ->
                     if (_uiState.value.isScreenSharing) {
                         _uiState.update { it.copy(screenResolutionLabel = label) }
+                        maybePushDynamicCalibrationUpdate()
                     }
                 }
             }
@@ -1144,6 +1154,7 @@ internal class LiveSessionCoordinator(
         }
         val resolvedMaxEdgePx = settings.liveMaxFrameEdgePx.coerceIn(384, 1280)
         val displayContext = buildDisplayCalibrationContext(resolvedMaxEdgePx)
+        lastSentCalibrationKey = computeCurrentCalibrationKey(resolvedMaxEdgePx)
         val resolvedSystemInstruction = LivePromptCatalog.buildSystemInstruction(
             personaStyle = settings.livePersonaStyle,
             customInstruction = settings.liveSystemInstruction,
@@ -1408,6 +1419,11 @@ internal class LiveSessionCoordinator(
         suppressModelAudioForTurn = false
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
+        currentTurnHadToolCall = false
+        synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
+        emptyPromiseNudgedUtteranceNorm = ""
+        lastAutoRecoveryKey = ""
+        lastSentCalibrationKey = ""
 
         persistTranscriptIfNeeded()
 
@@ -1616,6 +1632,13 @@ internal class LiveSessionCoordinator(
 
                 override fun onTextPart(text: String) {
                     if (myGen != transportGeneration.get()) return
+                    if (text.isNotEmpty()) {
+                        synchronized(currentTurnAssistantText) {
+                            if (currentTurnAssistantText.length < 600) {
+                                currentTurnAssistantText.append(text.take(600 - currentTurnAssistantText.length))
+                            }
+                        }
+                    }
                     if (!usedOutputTranscriptionInTurn && !suppressModelAudioForTurn) {
                         appendAssistantDelta(text, finished = false)
                     }
@@ -1660,6 +1683,7 @@ internal class LiveSessionCoordinator(
                                 val effectiveCompleted = recordRetainedUserUtterance(completedText)
                                 lastCompletedUserUtterance = effectiveCompleted
                                 actionExecutor.activeUserUtterance = effectiveCompleted
+                                maybeInjectAutoRecoveryDirective(effectiveCompleted)
                                 val allowSpeech = LiveInteractionModePolicy.shouldSpeakForUserUtterance(
                                     _uiState.value.interactionMode,
                                     completedText,
@@ -1678,6 +1702,13 @@ internal class LiveSessionCoordinator(
                 override fun onOutputTranscription(text: String, finished: Boolean) {
                     if (myGen != transportGeneration.get()) return
                     usedOutputTranscriptionInTurn = true
+                    if (text.isNotEmpty()) {
+                        synchronized(currentTurnAssistantText) {
+                            if (currentTurnAssistantText.length < 600) {
+                                currentTurnAssistantText.append(text.take(600 - currentTurnAssistantText.length))
+                            }
+                        }
+                    }
                     if (!suppressModelAudioForTurn && (text.isNotEmpty() || finished)) {
                         appendAssistantDelta(text, finished)
                     }
@@ -1685,6 +1716,9 @@ internal class LiveSessionCoordinator(
 
                 override fun onToolCalls(calls: List<LiveToolCall>) {
                     if (myGen != transportGeneration.get()) return
+                    if (calls.isNotEmpty()) {
+                        currentTurnHadToolCall = true
+                    }
                     handleIncomingToolCalls(calls)
                 }
 
@@ -1744,8 +1778,21 @@ internal class LiveSessionCoordinator(
 
                 override fun onTurnComplete() {
                     if (myGen != transportGeneration.get()) return
+                    val turnUserUtterance = lastCompletedUserUtterance.ifBlank { lastFinalizedUserTranscript }
+                    val turnAssistantText = synchronized(currentTurnAssistantText) {
+                        val copy = currentTurnAssistantText.toString().trim()
+                        currentTurnAssistantText.clear()
+                        copy
+                    }
+                    val turnHadTool = currentTurnHadToolCall
+                    currentTurnHadToolCall = false
                     finalizeActiveUserTranscript()
                     finalizeActiveAssistantTranscript()
+                    maybeNudgeEmptyPromise(
+                        userUtterance = turnUserUtterance,
+                        assistantText = turnAssistantText,
+                        hadToolCall = turnHadTool,
+                    )
                     lastFinalizedUserTranscript = ""
                     lastCompletedUserUtterance = ""
                     actionExecutor.activeUserUtterance = ""
@@ -3034,6 +3081,130 @@ internal class LiveSessionCoordinator(
             "ALWAYS prefer `tap_node(index)` or `tap_element(text)` for actions, and `highlight_screen_area(style, target=<label|'cursor'> | index=...)` for callouts first. " +
             "For ALL coordinate tools (`tap_screen`, `highlight_screen_area`, `long_press`, `double_tap`, `drag_swipe`), DEFAULT to normalized `x`/`y` (0..1000, `coord_space=\"normalized\"`); " +
             "ONLY use `px`/`py` when copying exact physical pixels returned by `observe_screen`/`screenAfter` (or exact image pixels with known frame size using `coord_space=\"frame_pixel\"`) — NEVER pass 0..1000 numbers into `px`/`py`."
+    }
+
+    internal fun computeCurrentCalibrationKey(maxFrameEdgePx: Int): String {
+        val dm = LiveDisplayGeometry.resolveRealDisplayMetrics(host.application)
+        val geo = LiveScreenShareBridge.getActiveCaptureGeometry()
+        val orient = geo.orientation.ifBlank {
+            dm.orientation.ifBlank {
+                if (dm.widthPx > dm.heightPx) LiveDisplayGeometry.ORIENTATION_LANDSCAPE else LiveDisplayGeometry.ORIENTATION_PORTRAIT
+            }
+        }
+        return "${dm.widthPx}x${dm.heightPx}_${geo.frameWidthPx}x${geo.frameHeightPx}_${dm.rotationDegrees}_${orient}_$maxFrameEdgePx"
+    }
+
+    internal fun maybePushDynamicCalibrationUpdate(): Boolean {
+        val curState = _uiState.value
+        if (curState.connectionState != LiveConnectionState.LIVE || !curState.isScreenSharing) return false
+        val geo = LiveScreenShareBridge.getActiveCaptureGeometry()
+        if (geo.frameWidthPx <= 0 || geo.frameHeightPx <= 0) return false
+        val maxEdgePx = curState.streamMaxEdgePx.coerceIn(384, 1280)
+        val newKey = computeCurrentCalibrationKey(maxEdgePx)
+        if (newKey == lastSentCalibrationKey) return false
+        val msg = "[DISPLAY_CALIBRATION_UPDATE] ${buildDisplayCalibrationContext(maxEdgePx)}"
+        val sent = runCatching { activeTransport.sendTextMessage(msg) }.getOrDefault(false)
+        if (sent) {
+            lastSentCalibrationKey = newKey
+        }
+        return sent
+    }
+
+    internal fun buildAutoRecoveryCorrectionDirective(
+        userUtterance: String,
+        foregroundPackage: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String? {
+        val norm = LiveFastCommandRouter.normalizeUtterance(userUtterance)
+        if (norm.isEmpty()) return null
+        val correctionMarkers = listOf(
+            "salah", "bukan di situ", "bukan disitu", "bukan itu", "bukan yang itu",
+            "maksudnya", "maksud gua", "maksud saya", "maksud aku", "balik ke",
+            "yang tadi", "kok diem", "kok diam", "gak usah nanya", "jangan nanya",
+            "langsung aja", "langsung eksekusi", "wrong app", "wrong screen", "not there", "i meant",
+        )
+        val isCorrection = correctionMarkers.any { marker ->
+            norm.contains(marker)
+        }
+        if (!isCorrection) return null
+        val origin = actionExecutor.navigationMemory.lastOriginAppBeforeJump(nowMs = nowMs) ?: return null
+        val curPkg = foregroundPackage.trim()
+        if (curPkg.isNotEmpty() && curPkg.equals(origin.packageName, ignoreCase = true)) return null
+        return "[AUTO-RECOVERY] Pengguna mengoreksi bahwa layar aktif ($curPkg) bukan tempat yang dimaksud. " +
+            "SEGERA kembali ke aplikasi asal (${origin.packageName}) memakai open_app(app_name=\"${origin.packageName}\") lalu langsung lanjutkan perintah pengguna — TANPA bertanya konfirmasi atau meminta maaf panjang!"
+    }
+
+    private fun maybeInjectAutoRecoveryDirective(userUtterance: String) {
+        if (_uiState.value.connectionState != LiveConnectionState.LIVE || !_uiState.value.deviceControlEnabled) return
+        val fgPkg = LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage()
+            ?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.foregroundPackage
+        val directive = buildAutoRecoveryCorrectionDirective(userUtterance, fgPkg) ?: return
+        val dedupeKey = "${LiveFastCommandRouter.normalizeUtterance(userUtterance)}|$fgPkg"
+        if (dedupeKey == lastAutoRecoveryKey) return
+        val sent = runCatching { activeTransport.sendTextMessage(directive) }.getOrDefault(false)
+        if (sent) {
+            lastAutoRecoveryKey = dedupeKey
+        }
+    }
+
+    internal fun shouldSendEmptyPromiseNudge(
+        userUtterance: String,
+        assistantText: String,
+        hadToolCall: Boolean,
+    ): Boolean {
+        if (hadToolCall) return false
+        val normUser = LiveFastCommandRouter.normalizeUtterance(userUtterance)
+        val normAssistant = LiveFastCommandRouter.normalizeUtterance(assistantText)
+        if (normUser.isEmpty() || normAssistant.isEmpty()) return false
+        val actionOrCorrectionMarkers = listOf(
+            "buka", "bukain", "klik", "ketuk", "tap", "pencet", "tekan", "pilih",
+            "masuk", "pergi", "pindah", "kembali", "balik", "scroll", "geser", "cari",
+            "ketik", "tulis", "ubah", "ganti", "nyalain", "matikan", "aktifkan", "nonaktifkan",
+            "tutup", "salah", "bukan di situ", "bukan disitu", "bukan itu", "maksudnya",
+            "langsung aja", "langsung eksekusi", "kok diem", "kok diam",
+            "open", "click", "select", "go to", "switch", "back", "find", "search", "type",
+            "turn on", "turn off", "close", "wrong", "not there", "i meant",
+        )
+        val isImperativeOrCorrection = actionOrCorrectionMarkers.any { marker ->
+            normUser.contains(marker)
+        }
+        if (!isImperativeOrCorrection) return false
+
+        val promiseOrDeferralMarkers = listOf(
+            "sebentar", "tunggu", "oke aku", "oke saya", "oke gua", "baik aku", "baik saya",
+            "siap aku", "siap saya", "siap gua", "saya akan", "aku akan", "gua akan",
+            "saya buka", "aku buka", "saya cek", "aku cek", "saya coba", "aku coba",
+            "saya kembali", "aku kembali", "segera", "mari saya", "mari aku", "akan saya",
+            "akan aku", "saya pindah", "aku pindah", "checking", "opening", "i will", "let me",
+            "apakah saya", "mau saya", "mau aku", "boleh saya", "boleh aku",
+            "apakah kamu mau", "apakah anda ingin", "ingin saya", "perlu saya",
+            "should i", "would you like", "do you want me to",
+        )
+        val looksLikePromiseOrQuestion = assistantText.contains('?') ||
+            promiseOrDeferralMarkers.any { marker -> normAssistant.contains(marker) }
+        return looksLikePromiseOrQuestion
+    }
+
+    private fun maybeNudgeEmptyPromise(
+        userUtterance: String,
+        assistantText: String,
+        hadToolCall: Boolean,
+    ): Boolean {
+        val cur = _uiState.value
+        if (cur.connectionState != LiveConnectionState.LIVE || !cur.deviceControlEnabled) return false
+        val normUser = LiveFastCommandRouter.normalizeUtterance(userUtterance)
+        if (normUser.isEmpty()) return false
+        val fastPathAlreadyCompleted = synchronized(fastPathLock) {
+            lastSingleStepCompletedUtterance.isNotEmpty() && lastSingleStepCompletedUtterance == normUser
+        }
+        if (fastPathAlreadyCompleted) return false
+        if (normUser == emptyPromiseNudgedUtteranceNorm) return false
+        if (!shouldSendEmptyPromiseNudge(userUtterance, assistantText, hadToolCall)) return false
+        emptyPromiseNudgedUtteranceNorm = normUser
+        val nudge = "[EXECUTION_REQUIRED] Kamu belum memanggil tool apa pun untuk perintah \"$userUtterance\". " +
+            "Jangan hanya berbicara, berjanji, atau bertanya konfirmasi — SEGERA panggil tool yang tepat sekarang."
+        return runCatching { activeTransport.sendTextMessage(nudge) }.getOrDefault(false)
     }
 
     private fun recordRetainedUserUtterance(

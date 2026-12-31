@@ -59,6 +59,8 @@ internal open class LiveDeviceActionExecutor(
     private val uiPlannerWithImage: (suspend (prompt: String, frameJpeg: ByteArray?) -> Result<String>)? = null,
     private val latestFrameJpegProvider: (suspend () -> ByteArray?)? = null,
     private val retryHighResFrameProvider: (suspend (maxEdgePx: Int) -> ByteArray?)? = null,
+    private val freshFrameProvider: (suspend (afterSeq: Long, timeoutMs: Long, maxEdgePx: Int, jpegQuality: Int) -> ByteArray?)? = null,
+    private val frameSeqProvider: (() -> Long)? = null,
     private val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
     private val httpClient: OkHttpClient? = null,
 ) {
@@ -120,6 +122,24 @@ internal open class LiveDeviceActionExecutor(
                     LiveDeviceControlBridge.activeService?.captureHighResRetryJpeg(maxEdgePx = maxEdgePx)
                 } ?: LiveScreenShareBridge.captureLatestFrameJpeg()
             },
+            freshFrameProvider = freshFrameProvider ?: if (latestFrameJpegProvider != null) {
+                { _, _, _, _ -> latestFrameJpegProvider.invoke() }
+            } else {
+                { afterSeq, timeoutMs, maxEdgePx, jpegQuality ->
+                    LiveScreenShareBridge.awaitFreshFrameJpeg(
+                        afterSeq = afterSeq,
+                        timeoutMs = timeoutMs,
+                        maxEdgePx = maxEdgePx,
+                        jpegQuality = jpegQuality,
+                    ) ?: kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                        LiveDeviceControlBridge.activeService?.captureScreenshotJpeg(
+                            maxEdgePx = maxEdgePx,
+                            jpegQuality = jpegQuality.coerceIn(60, 92),
+                        )
+                    }
+                }
+            },
+            frameSeqProvider = frameSeqProvider ?: { LiveScreenShareBridge.telemetry.currentFrameSeq() },
             onUiMissionProgress = { label -> onUiMissionProgressListener?.invoke(label) },
             webResearchExecutor = webResearchExecutor,
             activeUserUtteranceProvider = { activeUserUtterance },
@@ -669,14 +689,69 @@ internal open class LiveDeviceActionExecutor(
             val q = query.trim().lowercase()
             if (q.isEmpty() || apps.isEmpty()) return null
             val candidates = LiveConfigRegistry.appAliasCandidates(q)
-            for (cand in candidates) {
-                apps.firstOrNull { it.label.lowercase().startsWith(cand) }?.let { return it }
+            val nonWordRegex = Regex("""[^a-z0-9]+""")
+
+            fun tokenize(raw: String): List<String> =
+                raw.lowercase().split(nonWordRegex).filter { it.isNotEmpty() }
+
+            var bestApp: LaunchableAppInfo? = null
+            var bestScore = Int.MIN_VALUE
+            var bestLabelLen = Int.MAX_VALUE
+
+            for (app in apps) {
+                val labelLow = app.label.trim().lowercase()
+                val pkgLow = app.packageName.trim().lowercase()
+                val labelTokens = tokenize(labelLow)
+                val labelTokenSet = labelTokens.toSet()
+                var appBest = 0
+
+                for (cand in candidates) {
+                    val candClean = cand.trim().lowercase()
+                    if (candClean.isEmpty()) continue
+                    val candTokens = tokenize(candClean)
+                    val score = when {
+                        labelLow == candClean -> 1_000
+                        pkgLow == candClean -> 950
+                        candTokens.isNotEmpty() && candTokens.all { it in labelTokenSet } -> {
+                            // Prefer matching ALL query words with minimal extra words (e.g., "google chrome" -> "Chrome" / "Google Chrome", not "Google").
+                            val matchedCount = candTokens.size
+                            val extraTokens = (labelTokens.size - matchedCount).coerceAtLeast(0)
+                            val startsBoost = if (labelLow.startsWith(candClean)) 30 else 0
+                            700 + matchedCount * 40 - extraTokens * 25 + startsBoost
+                        }
+                        labelLow.startsWith(candClean) -> {
+                            // Penalize extra trailing words heavily so shorter exact prefix wins.
+                            val extraChars = (labelLow.length - candClean.length).coerceAtLeast(0)
+                            500 - extraChars.coerceAtMost(120)
+                        }
+                        candTokens.size >= 2 && candTokens.any { it.length >= 3 && it in labelTokenSet } -> {
+                            // Partial multi-word token overlap (e.g., "Google Chrome" vs "Chrome" when alias didn't fire):
+                            // prefer higher matched ratio and fewer extra tokens.
+                            val matched = candTokens.count { it in labelTokenSet }
+                            val extraTokens = (labelTokens.size - matched).coerceAtLeast(0)
+                            val coveragePct = (matched * 100) / candTokens.size
+                            320 + coveragePct + matched * 20 - extraTokens * 15
+                        }
+                        labelLow.contains(candClean) -> {
+                            val extraChars = (labelLow.length - candClean.length).coerceAtLeast(0)
+                            240 - extraChars.coerceAtMost(100)
+                        }
+                        pkgLow.contains(candClean) -> {
+                            val extraChars = (pkgLow.length - candClean.length).coerceAtLeast(0)
+                            160 - extraChars.coerceAtMost(80)
+                        }
+                        else -> 0
+                    }
+                    if (score > appBest) appBest = score
+                }
+
+                if (appBest > 0 && (appBest > bestScore || (appBest == bestScore && labelLow.length < bestLabelLen))) {
+                    bestScore = appBest
+                    bestApp = app
+                    bestLabelLen = labelLow.length
+                }
             }
-            for (cand in candidates) {
-                apps.firstOrNull { it.label.lowercase().contains(cand) }?.let { return it }
-                apps.firstOrNull { it.packageName.lowercase().contains(cand) }?.let { return it }
-            }
-            return null
+            return bestApp
         }
 
         fun isSafeHttpUrl(raw: String): Boolean {

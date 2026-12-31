@@ -144,7 +144,7 @@ internal class LiveHarnessOrchestrator(
     }
 
     suspend fun executeStep(name: String, argsJson: String): LiveHarnessStepOutcome {
-        return executeStepInternal(name, argsJson, skipPostObserve = false, intentOverride = "")
+        return executeStepInternal(name, argsJson, skipPostObserve = false, intentOverride = "", fromSubAgent = false)
     }
 
     /**
@@ -152,7 +152,7 @@ internal class LiveHarnessOrchestrator(
      * so action dispatch returns immediately (< 50-100 ms target).
      */
     internal suspend fun executeStepFast(name: String, argsJson: String): LiveHarnessStepOutcome {
-        return executeStepInternal(name, argsJson, skipPostObserve = true, intentOverride = "")
+        return executeStepInternal(name, argsJson, skipPostObserve = true, intentOverride = "", fromSubAgent = false)
     }
 
     internal suspend fun executeSubStep(
@@ -165,6 +165,7 @@ internal class LiveHarnessOrchestrator(
             argsJson = argsJson,
             skipPostObserve = true,
             intentOverride = intentOverride,
+            fromSubAgent = true,
         ).result
     }
 
@@ -199,6 +200,9 @@ internal class LiveHarnessOrchestrator(
                     if (decision.suggestedLabel.isNotBlank()) {
                         put("suggestedLabel", decision.suggestedLabel)
                     }
+                    if (decision.requiresVisualSubAgent) {
+                        put("requiresVisualSubAgent", true)
+                    }
                 },
         )
     }
@@ -208,6 +212,7 @@ internal class LiveHarnessOrchestrator(
         argsJson: String,
         skipPostObserve: Boolean,
         intentOverride: String,
+        fromSubAgent: Boolean = false,
     ): LiveHarnessStepOutcome {
         val args = runCatching {
             if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
@@ -318,6 +323,7 @@ internal class LiveHarnessOrchestrator(
                                     hitZone = peek.zone,
                                     hitInWebView = peek.inWebView,
                                     requestedScope = scope,
+                                    allowRawVisualCoordinateTap = fromSubAgent,
                                 )
                                 if (accuracyDecision.blocked) buildBlockedIntentResult(accuracyDecision) else null
                             }
@@ -486,7 +492,7 @@ internal class LiveHarnessOrchestrator(
             }
             "global_action" -> {
                 val act = args.optString("action")
-                withAccessibility("Aksi $act") { svc ->
+                maybeBlockHomeForAppRoot(act) ?: withAccessibility("Aksi $act") { svc ->
                     svc.executeGlobalActionSuspend(act)
                 }
             }
@@ -499,6 +505,11 @@ internal class LiveHarnessOrchestrator(
                     isSettingsTool = false,
                     explicitSystem = explicitSystem,
                 ) ?: openAppHandler(appName)
+                if (res.responseJson.optBoolean("ok", false)) {
+                    val destPkg = res.responseJson.optString("package")
+                        .ifBlank { res.responseJson.optString("foregroundPackage") }
+                    recordOriginIfLeavingThirdParty(preForegroundPkg, destPkg, "open_app:$appName")
+                }
                 if (res.responseJson.optBoolean("ok", false) && !res.responseJson.has("note")) {
                     val verified = res.responseJson.optBoolean("verified", true)
                     res.responseJson.put(
@@ -531,6 +542,12 @@ internal class LiveHarnessOrchestrator(
                     isSettingsTool = true,
                     explicitSystem = explicitSystem,
                 ) ?: LiveDeviceSystemTools.openSettings(runtime.context, page, packageNameRaw = packageName)
+                if (res.responseJson.optBoolean("ok", false)) {
+                    val destPkg = res.responseJson.optString("package")
+                        .ifBlank { res.responseJson.optString("foregroundPackage") }
+                        .ifBlank { "com.android.settings" }
+                    recordOriginIfLeavingThirdParty(preForegroundPkg, destPkg, "open_settings:$page")
+                }
                 if (res.responseJson.optBoolean("ok", false) && !res.responseJson.has("note")) {
                     res.responseJson.put(
                         "note",
@@ -1723,6 +1740,54 @@ internal class LiveHarnessOrchestrator(
         )
     }
 
+    private fun recordOriginIfLeavingThirdParty(
+        fromPkg: String,
+        toPkg: String,
+        reason: String,
+    ) {
+        if (fromPkg.isBlank() || fromPkg.equals(toPkg, ignoreCase = true)) return
+        val ownPkg = runtime.context?.packageName.orEmpty()
+        val launchers = runtime.launcherPackagesProvider?.invoke().orEmpty()
+        val dynamicSystemSettings = querySystemSettingsPackages(runtime.context)
+        if (isThirdPartyForegroundApp(fromPkg, ownPkg, launchers, dynamicSystemSettings)) {
+            runtime.navigationMemory?.recordAppTransition(
+                fromPackage = fromPkg,
+                toPackage = toPkg,
+                reason = reason,
+            )
+        }
+    }
+
+    internal fun maybeBlockHomeForAppRoot(actionRaw: String): LiveActionExecutionResult? {
+        if (!actionRaw.trim().equals("home", ignoreCase = true)) return null
+        val liveUtterance = runtime.activeUserUtteranceProvider?.invoke().orEmpty().trim()
+        if (liveUtterance.isBlank()) return null
+        if (hasExplicitOsHomeIntent(liveUtterance)) return null
+        val backIntent = LiveBackActionBudget.parseBackIntent(liveUtterance)
+        if (backIntent.mode != LiveBackActionBudget.BackIntentMode.RETURN_TO_APP_ROOT) return null
+
+        val fgPkg = runtime.foregroundPackageProvider?.invoke()?.trim().orEmpty()
+            .ifBlank { runtime.accessibilityProvider()?.getCurrentForegroundPackage().orEmpty() }
+        val ownPkg = runtime.context?.packageName.orEmpty()
+        val launchers = runtime.launcherPackagesProvider?.invoke().orEmpty()
+        val dynamicSystemSettings = querySystemSettingsPackages(runtime.context)
+        if (!isThirdPartyForegroundApp(fgPkg, ownPkg, launchers, dynamicSystemSettings)) return null
+
+        return LiveActionExecutionResult(
+            summaryLabel = "Home dicegah (kembali ke root app)",
+            responseJson = JSONObject()
+                .put("ok", false)
+                .put("blockedByContext", true)
+                .put("category", "home_blocked_for_app_root")
+                .put("foregroundPackage", fgPkg)
+                .put(
+                    "error",
+                    "BLOCKED_BY_CONTEXT: Pengguna meminta kembali ke halaman awal/utama DI DALAM aplikasi ($fgPkg), bukan keluar ke Home Screen/Launcher Android! " +
+                        "DILARANG memakai global_action('home'). Ketuk tab Beranda/Home/Utama di aplikasi atau gunakan global_action('back') / delegate_ui_mission.",
+                ),
+        )
+    }
+
     companion object {
         private val AMBIGUOUS_SETTINGS_NAMES = setOf(
             "setting",
@@ -1758,6 +1823,31 @@ internal class LiveHarnessOrchestrator(
             "setelan",
             "umum",
             "general",
+            "privacy",
+            "privasi",
+            "security",
+            "keamanan",
+            "notifications",
+            "notification",
+            "notif",
+            "notifikasi",
+            "account",
+            "accounts",
+            "akun",
+            "storage",
+            "penyimpanan",
+            "data",
+            "language",
+            "bahasa",
+            "chat",
+            "chats",
+            "display",
+            "tampilan",
+            "theme",
+            "tema",
+            "sound",
+            "suara",
+            "audio",
         )
 
         private val SYSTEM_SETTINGS_INTENT_MARKERS = listOf(
@@ -1767,6 +1857,20 @@ internal class LiveHarnessOrchestrator(
             "settings hp", "settings android", "android settings", "system settings", "phone settings", "device settings",
             "hp", "android", "sistem", "system", "ponsel", "device", "phone",
         )
+
+        private val OS_HOME_INTENT_MARKERS = listOf(
+            "home screen", "homescreen", "layar utama hp", "halaman utama hp", "beranda hp",
+            "launcher", "desktop", "keluar ke home", "keluar aplikasi", "tutup ke home",
+            "hp", "ponsel", "android", "perangkat", "device", "phone",
+        )
+
+        fun hasExplicitOsHomeIntent(userUtterance: String): Boolean {
+            val norm = LiveElementMatcher.normalizeDynamicText(userUtterance)
+            if (norm.isEmpty()) return false
+            return OS_HOME_INTENT_MARKERS.any { marker ->
+                LiveElementMatcher.containsWholePhrase(norm, marker)
+            }
+        }
 
         /**
          * Verifies whether a live user utterance genuinely asked for Android OS/system Settings

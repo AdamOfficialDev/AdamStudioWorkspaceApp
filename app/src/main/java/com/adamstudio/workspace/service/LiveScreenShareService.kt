@@ -123,6 +123,9 @@ object LiveScreenShareBridge {
     @Volatile
     internal var latestFrameJpegProvider: (() -> ByteArray?)? = null
 
+    @Volatile
+    internal var sharpFrameJpegProvider: ((maxEdgePx: Int, jpegQuality: Int) -> ByteArray?)? = null
+
     /**
      * Returns the freshest frame directly from the active real-time MediaProjection stream
      * (WebSocket JPEG cache or WebRTC ARGB buffer), returning null when sharing is off or paused
@@ -134,6 +137,40 @@ object LiveScreenShareBridge {
             ?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * Returns a sharper on-demand JPEG snapshot from the live frame buffer (decoupled from
+     * low-FPS WebRTC bitrate caps) for visual disambiguation & Set-of-Mark annotation.
+     */
+    fun captureSharpFrameJpeg(maxEdgePx: Int = 1024, jpegQuality: Int = 84): ByteArray? {
+        if (!_isScreenSharing.value || _isPrivacyPaused.value) return null
+        return runCatching {
+            sharpFrameJpegProvider?.invoke(maxEdgePx, jpegQuality)
+                ?: latestFrameJpegProvider?.invoke()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Requests an immediate frame capture and waits up to [timeoutMs] for [telemetry.currentFrameSeq]
+     * to advance past [afterSeq], returning the newest sharp JPEG (or latest available fallback on timeout).
+     */
+    suspend fun awaitFreshFrameJpeg(
+        afterSeq: Long,
+        timeoutMs: Long = 240L,
+        maxEdgePx: Int = 1024,
+        jpegQuality: Int = 84,
+    ): ByteArray? {
+        if (!_isScreenSharing.value || _isPrivacyPaused.value) return null
+        requestImmediateFrame()
+        val deadlineMs = (System.nanoTime() / 1_000_000L) + timeoutMs.coerceIn(0L, 1_000L)
+        while (afterSeq >= 0L &&
+            telemetry.currentFrameSeq() <= afterSeq &&
+            (System.nanoTime() / 1_000_000L) < deadlineMs
+        ) {
+            kotlinx.coroutines.delay(20L)
+        }
+        return captureSharpFrameJpeg(maxEdgePx = maxEdgePx, jpegQuality = jpegQuality)
+    }
+
     internal fun setSharingActive(active: Boolean, resolution: String = "") {
         _isScreenSharing.value = active
         _resolutionLabel.value = if (active) resolution else ""
@@ -142,6 +179,7 @@ object LiveScreenShareBridge {
             _isPrivacyPaused.value = false
             _isLowBandwidthMode.value = false
             latestFrameJpegProvider = null
+            sharpFrameJpegProvider = null
             activeGeometry = ActiveCaptureGeometry()
         }
     }
@@ -489,6 +527,7 @@ class LiveScreenShareService : Service() {
                         val cached = frameScratch.swapCaptureToCache(frame.width, frame.height) ?: frame
                         lastArgbFrame = cached
                         LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
+                        LiveScreenShareBridge.sharpFrameJpegProvider = ::snapshotSharpFrameJpeg
                         val enqueued = argbCallback(cached.pixels, cached.width, cached.height)
                         val captureMs = (android.os.SystemClock.elapsedRealtime() - captureStartMs).coerceAtLeast(0L)
                         LiveScreenShareBridge.telemetry.recordFrameCapture(
@@ -522,6 +561,7 @@ class LiveScreenShareService : Service() {
                 if (jpeg != null && jpeg.isNotEmpty()) {
                     lastEncodedJpeg = jpeg
                     LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
+                    LiveScreenShareBridge.sharpFrameJpegProvider = ::snapshotSharpFrameJpeg
                     val enqueued = LiveScreenShareBridge.onFrameEncoded?.invoke(jpeg) == true
                     val captureMs = (android.os.SystemClock.elapsedRealtime() - captureStartMs).coerceAtLeast(0L)
                     LiveScreenShareBridge.telemetry.recordFrameCapture(
@@ -700,6 +740,7 @@ class LiveScreenShareService : Service() {
         lastEncodedJpeg = null
         lastArgbFrame = null
         LiveScreenShareBridge.latestFrameJpegProvider = null
+        LiveScreenShareBridge.sharpFrameJpegProvider = null
         activeRawWidth = 0
         activeRawHeight = 0
         activeScaledWidth = 0
@@ -723,6 +764,24 @@ class LiveScreenShareService : Service() {
             jpegQuality = jpegQuality.coerceIn(60, 75),
             maxEdgePx = streamMaxEdge,
         )
+    }
+
+    private fun snapshotSharpFrameJpeg(maxEdgePx: Int, jpegQuality: Int): ByteArray? {
+        if (LiveScreenShareBridge.isPrivacyPaused.value) return null
+        val targetQuality = jpegQuality.coerceIn(60, 92)
+        val cachedArgb = lastArgbFrame
+        if (cachedArgb != null) {
+            val maxEdge = maxEdgePx.coerceIn(480, 1440).coerceAtMost(maxOf(cachedArgb.width, cachedArgb.height))
+            val sharp = LiveScreenFrameEncoder.encodeArgbFrameToJpeg(
+                frame = cachedArgb,
+                jpegQuality = targetQuality,
+                maxEdgePx = maxEdge,
+            )
+            if (sharp != null && sharp.isNotEmpty()) return sharp
+        }
+        val cachedJpeg = lastEncodedJpeg
+        if (cachedJpeg != null && cachedJpeg.isNotEmpty()) return cachedJpeg
+        return null
     }
 
     private fun stopForegroundCompat() {

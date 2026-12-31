@@ -22,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -30,6 +31,11 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w1080dp-h2400dp-mdpi")
 class LiveAnnotationAndCoordinateSpaceE2eTest {
+
+    @Before
+    fun setUp() {
+        LiveDeviceControlBridge.clearCoordinateDebugLog()
+    }
 
     @After
     fun tearDown() {

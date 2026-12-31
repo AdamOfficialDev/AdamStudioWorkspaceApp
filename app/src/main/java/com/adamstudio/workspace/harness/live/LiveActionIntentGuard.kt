@@ -30,6 +30,7 @@ internal object LiveActionIntentGuard {
         val wrongTargetBlocked: Boolean = false,
         val suggestedNodeIndex: Int? = null,
         val suggestedLabel: String = "",
+        val requiresVisualSubAgent: Boolean = false,
     ) {
         companion object {
             val ALLOW = GuardDecision(blocked = false)
@@ -414,6 +415,7 @@ internal object LiveActionIntentGuard {
         tapPx: Int? = null,
         screenW: Int = 0,
         requestedScope: String = "auto",
+        allowRawVisualCoordinateTap: Boolean = false,
     ): GuardDecision {
         val cleanIntent = userIntent.trim()
         val cleanHit = hitLabel.trim()
@@ -520,14 +522,39 @@ internal object LiveActionIntentGuard {
                 .maxByOrNull { node -> (if (node.clickable) 2 else 0) + (if (node.inWebView) 1 else 0) }
         } else null
 
+        val dynamicChromeBottomPx = screenNodes
+            .filter { node ->
+                !node.inWebView &&
+                    LiveGeometryGuard.isBrowserChromeOrOmniboxZone(node.zone) &&
+                    node.rect.bottom > 0 &&
+                    (effectiveScreenH <= 0 || node.rect.bottom <= (effectiveScreenH * 0.42f).toInt())
+            }
+            .maxOfOrNull { it.rect.bottom }
+
         if (isCoordinateTap && !isCompound && isVisualMediaTapIntent(normIntent) && webAlternative == null) {
             val hitMentionsMedia = normHitForMedia.isNotEmpty() && hasAnyPhrase(normHitForMedia, VISUAL_MEDIA_TERMS)
-            // In browsers (Chrome + site header/search bar stacked underneath), top controls reach ~22% of viewport height.
+            // Prefer actual measured browser chrome/omnibox bottom bounds when available so WebView
+            // image cards positioned right beneath a compact browser toolbar are never false-blocked.
             val topHeaderRatio = if (hasBrowserChromeOnScreen) 0.22f else 0.16f
-            val inTopHeaderStrip = (tapPy != null && effectiveScreenH > 0 && tapPy <= (effectiveScreenH * topHeaderRatio).toInt()) ||
-                effectiveHitZone == LiveGeometryGuard.ZONE_TOP_BAR ||
-                hitZoneIsBrowserBar ||
-                (hitNode != null && effectiveScreenH > 0 && hitNode.rect.bottom > 0 && hitNode.rect.bottom <= (effectiveScreenH * topHeaderRatio).toInt())
+            val hitIsSearchInputField = hitNode != null && (
+                hitNode.editable ||
+                    hitNode.viewId.contains("search", ignoreCase = true) ||
+                    hitNode.viewId.contains("omnibox", ignoreCase = true) ||
+                    hitNode.viewId.contains("url_bar", ignoreCase = true)
+                )
+            val inTopHeaderStrip = if (dynamicChromeBottomPx != null && effectiveScreenH > 0) {
+                (tapPy != null && tapPy <= dynamicChromeBottomPx) ||
+                    effectiveHitZone == LiveGeometryGuard.ZONE_TOP_BAR ||
+                    hitZoneIsBrowserBar ||
+                    (hitIsSearchInputField && tapPy != null && tapPy <= (effectiveScreenH * 0.25f).toInt()) ||
+                    (!effectiveHitInWebView && hitNode != null && hitNode.rect.bottom in 1..dynamicChromeBottomPx)
+            } else {
+                (tapPy != null && effectiveScreenH > 0 && tapPy <= (effectiveScreenH * topHeaderRatio).toInt()) ||
+                    effectiveHitZone == LiveGeometryGuard.ZONE_TOP_BAR ||
+                    hitZoneIsBrowserBar ||
+                    (hitIsSearchInputField && tapPy != null && tapPy <= (effectiveScreenH * 0.25f).toInt()) ||
+                    (hitNode != null && effectiveScreenH > 0 && hitNode.rect.bottom > 0 && hitNode.rect.bottom <= (effectiveScreenH * topHeaderRatio).toInt())
+            }
             if ((inTopHeaderStrip || hitZoneIsBrowserBar) && !hitMentionsMedia && !explicitBrowserBarIntent) {
                 val displayHit = cleanHit.ifBlank { if (hitZoneIsBrowserBar) "toolbar/address bar browser" else "area header atas" }
                 return GuardDecision(
@@ -536,6 +563,44 @@ internal object LiveActionIntentGuard {
                     matchedLabel = displayHit,
                     wrongTargetBlocked = true,
                     reason = "WRONG_TARGET_BLOCKED: Pengguna meminta mengetuk gambar/media (\"$cleanIntent\"), bukan header/address bar/kolom pencarian \"$displayHit\". Gunakan koordinat normalized x/y (0..1000) atau observe_screen ulang dan arahkan tap_screen tepat ke area konten gambar — jangan klaim gambar sudah diklik.",
+                )
+            }
+        }
+
+        // 0a) Universal Set-of-Mark redirect for visually ambiguous coordinate guesses from the voice model:
+        //     When the user asks for an image/card/photo/ordinal target and the screen contains duplicate generic
+        //     labels (e.g., repeated "Pin"/"Image"/"Item") or multiple unlabeled visual cards, raw voice-model
+        //     tap_screen guessing is unreliable — delegate immediately to delegate_ui_mission (SoM + visual reasoning).
+        if (isCoordinateTap &&
+            !isCompound &&
+            !allowRawVisualCoordinateTap &&
+            !explicitBrowserBarIntent &&
+            !shouldCheckBrowserScopeBlock &&
+            screenNodes.isNotEmpty()
+        ) {
+            val ambiguity = LiveSetOfMarkAnnotator.assessVisualAmbiguity(
+                goalOrIntent = cleanIntent,
+                nodes = screenNodes,
+                screenW = effectiveScreenW,
+                screenH = effectiveScreenH,
+                isBrowserWithWebContent = hasBrowserChromeOnScreen && hasWebContentOnScreen,
+            )
+            val hitIsDuplicateOnScreen = normHitForMedia.isNotEmpty() && normHitForMedia in ambiguity.duplicateLabels
+            val hitIsGenericOrEmpty = normHitForMedia.isEmpty() ||
+                LiveSetOfMarkAnnotator.isGenericRepeatableLabel(cleanHit) ||
+                hitNode?.bestLabel.orEmpty().isBlank() ||
+                hitIsDuplicateOnScreen
+            if (ambiguity.hasVisualOrOrdinalIntent &&
+                ambiguity.isAmbiguous &&
+                hitIsGenericOrEmpty
+            ) {
+                return GuardDecision(
+                    blocked = true,
+                    category = "visual_ambiguity_use_som",
+                    matchedLabel = cleanHit.ifBlank { "konten visual ambigu" },
+                    wrongTargetBlocked = true,
+                    requiresVisualSubAgent = true,
+                    reason = "VISUAL_DISAMBIGUATION_REQUIRED: Layar memiliki elemen visual/label generik yang berulang (${ambiguity.reason}). DILARANG menebak koordinat tap_screen dari model suara! SEGERA panggil delegate_ui_mission(goal=\"$cleanIntent\") agar sub-agent visual dengan Set-of-Mark ([1],[2],...) memilih item yang persis dimaksud.",
                 )
             }
         }
@@ -646,6 +711,56 @@ internal object LiveActionIntentGuard {
                             "WRONG_TARGET_BLOCKED: Pengguna meminta \"${if (asksForSettings) "Pengaturan/Gerigi" else "Kualitas"}\", bukan kontrol media \"$cleanHit\". Panggil observe_screen ulang dan cari tombol yang benar."
                         },
                     )
+                }
+            }
+            // Universal settings -> overflow/menu opener redirect when user asks for settings in an app
+            // whose Settings entry is hidden behind More options / Menu / ⋮ / Profile/Account, and tap_screen
+            // lands on an unrelated list/chat/content row.
+            if (isCoordinateTap && asksForSettings) {
+                val openerTerms = setOf(
+                    "more options", "opsi lainnya", "menu", "lainnya", "more", "options",
+                    "overflow", "settings", "setting", "pengaturan", "setelan", "gear",
+                    "profile", "profil", "account", "akun", "saya", "me", "navigation drawer",
+                )
+                val hitIsOpenerOrSettings = hasAnyPhrase(normHit, SETTINGS_INTENT_TERMS) ||
+                    hasAnyPhrase(normHit, openerTerms) ||
+                    hitNode?.editable == true
+                if (!hitIsOpenerOrSettings && !hasAnyPhrase(normIntent, setOf(normHit))) {
+                    val directSettingsNode = screenNodes.firstOrNull { node ->
+                        node.index != hitIndex &&
+                            node.enabled &&
+                            node.clickable &&
+                            node.bestLabel.isNotBlank() &&
+                            hasAnyPhrase(LiveElementMatcher.normalizeDynamicText(node.bestLabel), SETTINGS_INTENT_TERMS)
+                    }
+                    val menuOpenerNode = directSettingsNode ?: screenNodes.firstOrNull { node ->
+                        if (node.index == hitIndex || !node.enabled || !node.clickable || node.editable) return@firstOrNull false
+                        val nLabel = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
+                        val isContentZone = node.inWebView && node.zone == LiveGeometryGuard.ZONE_WEBVIEW_CONTENT
+                        val matchesOpener = nLabel.isNotEmpty() && hasAnyPhrase(
+                            nLabel,
+                            setOf("more options", "opsi lainnya", "menu", "lainnya", "more", "options", "overflow", "navigation drawer"),
+                        )
+                        matchesOpener && (!isContentZone || effectiveScope == LiveGeometryGuard.UiScope.CONTENT)
+                    }
+                    if (menuOpenerNode != null &&
+                        (hitNode == null || !LiveGeometryGuard.isOverlayZone(hitNode.zone))
+                    ) {
+                        val isDirectSettings = directSettingsNode != null
+                        return GuardDecision(
+                            blocked = true,
+                            category = if (isDirectSettings) "settings_target_mismatch" else "settings_menu_opener_mismatch",
+                            matchedLabel = cleanHit,
+                            wrongTargetBlocked = true,
+                            suggestedNodeIndex = menuOpenerNode.index,
+                            suggestedLabel = menuOpenerNode.bestLabel,
+                            reason = if (isDirectSettings) {
+                                "WRONG_TARGET_BLOCKED: Pengguna meminta membuka Pengaturan/Settings, bukan baris \"$cleanHit\". Gunakan tap_node(index=${menuOpenerNode.index}) untuk \"${menuOpenerNode.bestLabel}\"."
+                            } else {
+                                "WRONG_TARGET_BLOCKED: Pengguna meminta membuka Pengaturan/Settings, bukan item/baris \"$cleanHit\". Gunakan tap_node(index=${menuOpenerNode.index}) untuk membuka menu \"${menuOpenerNode.bestLabel}\" terlebih dahulu."
+                            },
+                        )
+                    }
                 }
             }
         }

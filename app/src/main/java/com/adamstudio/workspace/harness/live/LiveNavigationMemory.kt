@@ -29,9 +29,17 @@ class LiveNavigationMemory(
         val observedAtMs: Long,
     )
 
+    data class OriginAppRecord(
+        val packageName: String,
+        val toPackageName: String,
+        val reason: String,
+        val recordedAtMs: Long,
+    )
+
     private val lock = Any()
     private val stacksByPackage = LinkedHashMap<String, MutableList<ScreenEntry>>()
     private val rootSignatureByPackage = HashMap<String, Long>()
+    private var lastOriginApp: OriginAppRecord? = null
     @Volatile
     private var lastObservedPackage: String = ""
 
@@ -131,6 +139,40 @@ class LiveNavigationMemory(
         stacksByPackage[packageName.trim()]?.lastOrNull()
     }
 
+    fun recordAppTransition(
+        fromPackage: String,
+        toPackage: String = "",
+        reason: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ) = synchronized(lock) {
+        val from = fromPackage.trim()
+        val to = toPackage.trim()
+        if (from.isEmpty() || LivePrivacyGuard.isSensitivePackage(from)) return@synchronized
+        if (to.isNotEmpty() && from.equals(to, ignoreCase = true)) return@synchronized
+        lastOriginApp = OriginAppRecord(
+            packageName = from,
+            toPackageName = to,
+            reason = reason.trim().take(80),
+            recordedAtMs = nowMs,
+        )
+    }
+
+    fun lastOriginAppBeforeJump(
+        maxAgeMs: Long = DEFAULT_ORIGIN_APP_TTL_MS,
+        nowMs: Long = System.currentTimeMillis(),
+    ): OriginAppRecord? = synchronized(lock) {
+        val rec = lastOriginApp ?: return@synchronized null
+        if (rec.recordedAtMs > 0L && (nowMs - rec.recordedAtMs) > maxAgeMs) {
+            lastOriginApp = null
+            return@synchronized null
+        }
+        rec
+    }
+
+    fun clearOriginApp() = synchronized(lock) {
+        lastOriginApp = null
+    }
+
     fun buildContextSummary(packageName: String = lastObservedPackage): String = synchronized(lock) {
         val pkg = packageName.trim().ifBlank { lastObservedPackage }
         if (pkg.isEmpty()) return ""
@@ -138,10 +180,14 @@ class LiveNavigationMemory(
         val top = stack.lastOrNull() ?: return@synchronized ""
         val depth = (stack.size - 1).coerceAtLeast(0)
         val tabs = top.primaryTabLabels.take(5).joinToString(",")
+        val origin = lastOriginApp?.takeIf {
+            !it.packageName.equals(pkg, ignoreCase = true)
+        }
         buildString {
             append("pkg=$pkg depth=$depth atRoot=${top.looksLikeRoot}")
             if (top.topTitle.isNotBlank()) append(" title=\"${top.topTitle.take(40)}\"")
             if (tabs.isNotEmpty()) append(" rootTabs=[$tabs]")
+            if (origin != null) append(" originApp=${origin.packageName}")
         }
     }
 
@@ -150,15 +196,20 @@ class LiveNavigationMemory(
         stacksByPackage.remove(pkg)
         rootSignatureByPackage.remove(pkg)
         if (lastObservedPackage == pkg) lastObservedPackage = ""
+        if (lastOriginApp?.packageName.equals(pkg, ignoreCase = true)) {
+            lastOriginApp = null
+        }
     }
 
     fun reset() = synchronized(lock) {
         stacksByPackage.clear()
         rootSignatureByPackage.clear()
+        lastOriginApp = null
         lastObservedPackage = ""
     }
 
     companion object {
+        const val DEFAULT_ORIGIN_APP_TTL_MS = 120_000L
         private val UP_ARROW_LABELS = setOf(
             "navigate up", "navigasi ke atas", "kembali", "back", "arrow back", "go back",
             "up", "previous", "mundur", "btn back", "iv back", "toolbar back",

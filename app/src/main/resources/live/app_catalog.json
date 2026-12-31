@@ -17,7 +17,12 @@
     ["jam", "clock"],
     ["kalender", "calendar"],
     ["tokped", "tokopedia"],
-    ["playstore", "play store", "google play"]
+    ["playstore", "play store", "google play"],
+    ["chrome", "google chrome"],
+    ["drive", "google drive"],
+    ["docs", "google docs"],
+    ["sheets", "google sheets"],
+    ["youtube music", "yt music"]
   ],
   "knownDisplayLabels": {
     "com.zhiliaoapp.musically": "TikTok",
