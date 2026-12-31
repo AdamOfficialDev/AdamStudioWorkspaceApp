@@ -193,7 +193,7 @@ class LiveScreenShareService : Service() {
                         consecutiveStaticFrames = consecutiveStaticFrames.get(),
                         isLowBandwidth = LiveScreenShareBridge.isLowBandwidthMode.value,
                     )
-                    handler.postDelayed(this, adaptive.keepaliveMs.coerceIn(450L, 2_500L))
+                    handler.postDelayed(this, adaptive.keepaliveMs.coerceIn(150L, 2_500L))
                 }
             }
         }
@@ -266,7 +266,7 @@ class LiveScreenShareService : Service() {
                     intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
                 val fps = intent.getIntExtra(EXTRA_FPS, LiveModelCatalog.DEFAULT_FPS).coerceIn(1, LiveModelCatalog.MAX_FPS)
-                minFrameIntervalMs = (1000L / fps).coerceIn(200L, 1000L)
+                minFrameIntervalMs = (1000L / fps).coerceIn(33L, 1000L)
                 keepaliveIntervalMs = LiveModelCatalog.DEFAULT_KEEPALIVE_INTERVAL_MS
                 jpegQuality = intent.getIntExtra(EXTRA_JPEG_QUALITY, LiveModelCatalog.DEFAULT_JPEG_QUALITY)
                 maxEdgePx = intent.getIntExtra(EXTRA_MAX_EDGE_PX, LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX)
@@ -414,7 +414,7 @@ class LiveScreenShareService : Service() {
             captureHandler?.post { pushCachedFrameIfDue(fromHeartbeat = false) }
         }
         handler.removeCallbacks(captureHeartbeatRunnable)
-        handler.postDelayed(captureHeartbeatRunnable, keepaliveIntervalMs.coerceIn(350L, 900L))
+        handler.postDelayed(captureHeartbeatRunnable, keepaliveIntervalMs.coerceIn(150L, 900L))
         LiveScreenShareBridge.setSharingActive(true, "${scaled.width}×${scaled.height}")
     }
 
@@ -736,7 +736,7 @@ class LiveScreenShareService : Service() {
     companion object {
         const val CHANNEL_ID = "adam_live_screen_share_channel"
         const val NOTIFICATION_ID = 4208
-        private const val CACHED_REPUSH_MIN_MS = 450L
+        private const val CACHED_REPUSH_MIN_MS = 50L
 
         internal fun shouldCommitFrameState(enqueued: Boolean): Boolean = enqueued
 

@@ -791,10 +791,11 @@ class LiveSessionUiRobolectricTest {
 
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_fps_option_3"))
         composeRule.onNodeWithTag("live_fps_option_3").performClick()
+        val expectedFpsHelper = "FPS hingga 30 FPS mengirim layar real-time non-stop melalui WebRTC VideoTrack (jalur WebSocket memakai latest-frame-wins agar audio tetap lancar). Untuk sinyal lemah, pilih 1–2 FPS · 512px."
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(
-            androidx.compose.ui.test.hasText("FPS & Resolusi mengatur ketajaman dan beban bandwidth berbagi layar (untuk sinyal lemah, pilih 1 FPS · 512px agar suara tetap mulus). Kualitas JPEG berlaku pada WebSocket."),
+            androidx.compose.ui.test.hasText(expectedFpsHelper),
         )
-        composeRule.onNodeWithText("FPS & Resolusi mengatur ketajaman dan beban bandwidth berbagi layar (untuk sinyal lemah, pilih 1 FPS · 512px agar suara tetap mulus). Kualitas JPEG berlaku pada WebSocket.")
+        composeRule.onNodeWithText(expectedFpsHelper)
             .assertIsDisplayed()
         composeRule.onNodeWithTag("live_settings_list").performScrollToNode(hasTestTag("live_quality_option_80"))
         composeRule.onNodeWithTag("live_quality_option_80").performClick()

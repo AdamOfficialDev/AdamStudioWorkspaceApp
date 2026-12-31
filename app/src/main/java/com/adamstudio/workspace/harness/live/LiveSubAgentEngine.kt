@@ -104,8 +104,12 @@ internal object LiveSubAgentEngine {
         var lastStepBlockedByIntentGuard = false
         var lastActionEffectDetected: Boolean? = null
         var lastPlannedTool = ""
-        val missionMaxBackCount = LiveBackActionBudget.parseRequestedBackCount(goal)
+        val missionBackIntent = LiveBackActionBudget.parseBackIntent(goal)
+        val missionMaxBackCount = missionBackIntent.maxAllowed
+        val isRootReturnMission = missionBackIntent.mode == LiveBackActionBudget.BackIntentMode.RETURN_TO_APP_ROOT
+        var originAppPkg = ""
         var missionBackUsed = 0
+        var lastCurrentNodes: List<com.adamstudio.workspace.service.IndexedScreenNode> = emptyList()
 
         LiveDeviceControlBridge.setUiMissionActive(true)
         try {
@@ -253,9 +257,33 @@ internal object LiveSubAgentEngine {
                 val fgPkg = dump.optString("package").ifBlank { knownFgPkg }
 
                 if (LivePrivacyGuard.isSensitivePackage(fgPkg)) {
+                    runtime.navigationMemory?.clearPackage(fgPkg)
                     abortedBySensitive = true
                     finalSummary = "Misi UI dihentikan otomatis karena memasuki aplikasi sensitif ($fgPkg)."
                     break
+                }
+                val currentNodesNow = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList())
+                lastCurrentNodes = currentNodesNow
+                if (fgPkg.isNotBlank() && currentNodesNow.isNotEmpty()) {
+                    runtime.navigationMemory?.recordScreen(fgPkg, currentNodesNow)
+                }
+                if (isRootReturnMission) {
+                    val lowerFgCheck = fgPkg.lowercase()
+                    val dynamicLaunchersCheck = runtime.launcherPackagesProvider?.invoke().orEmpty()
+                    val isLauncherNow = dynamicLaunchersCheck.any { it.equals(fgPkg, ignoreCase = true) } ||
+                        LiveConfigRegistry.appCatalogConfig.launcherPackageTokens.any { it.isNotBlank() && lowerFgCheck.contains(it, ignoreCase = true) }
+                    if (originAppPkg.isEmpty() && fgPkg.isNotBlank() && !isLauncherNow) {
+                        originAppPkg = fgPkg
+                    }
+                    if (LiveNavigationMemory.isExitConfirmDialog(currentNodesNow)) {
+                        finalSummary = "Dialog konfirmasi keluar aplikasi terdeteksi; dihentikan agar tidak keluar dari aplikasi."
+                        break
+                    }
+                    if (originAppPkg.isNotBlank() && missionBackUsed > 0 && isLauncherNow && !fgPkg.equals(originAppPkg, ignoreCase = true)) {
+                        abortedByUserAppSwitch = true
+                        finalSummary = "Dihentikan di batas launcher agar tidak keluar dari $originAppPkg."
+                        break
+                    }
                 }
 
                 val capturedFrame = if (canCaptureFrameConcurrently) {
@@ -331,6 +359,28 @@ internal object LiveSubAgentEngine {
                     runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · Coba ulang ($attempt/$MAX_PLANNER_ATTEMPTS_PER_STEP)…")
                     runtime.settleDelayFn(350L)
                 }
+                val navStateSummary = buildString {
+                    val memSummary = runtime.navigationMemory?.buildContextSummary(fgPkg).orEmpty()
+                    val analyzed = LiveNavigationMemory.analyzeScreen(fgPkg, lastCurrentNodes)
+                    val shortcut = if (isRootReturnMission) {
+                        LiveNavigationMemory.findRootShortcutNode(lastCurrentNodes, missionBackIntent.targetHint)
+                    } else {
+                        null
+                    }
+                    append("mode=${missionBackIntent.mode.name}")
+                    if (missionBackIntent.targetHint.isNotBlank()) append(" targetHint=\"${missionBackIntent.targetHint}\"")
+                    append(" backUsed=$missionBackUsed/$missionMaxBackCount")
+                    append(" atLikelyRoot=${analyzed.looksLikeRoot} hasUpArrow=${analyzed.hasUpArrow}")
+                    if (analyzed.primaryTabLabels.isNotEmpty()) {
+                        append(" rootTabs=[${analyzed.primaryTabLabels.take(5).joinToString(",")}]")
+                    }
+                    if (shortcut != null) {
+                        append(" rootShortcut=index:${shortcut.index} label:\"${shortcut.bestLabel}\"")
+                    }
+                    if (memSummary.isNotBlank()) {
+                        append(" | $memSummary")
+                    }
+                }
                 val planRaw = requestUiNavigatorPlan(
                     goal = goal,
                     step = step,
@@ -343,6 +393,7 @@ internal object LiveSubAgentEngine {
                     frameJpeg = frameJpeg,
                     runtime = runtime,
                     parseWarning = parseWarning,
+                    navStateSummary = navStateSummary,
                 )
                 currentCoroutineContext().ensureActive()
                 val failureCause = planRaw.exceptionOrNull()
@@ -443,6 +494,19 @@ internal object LiveSubAgentEngine {
             val plannedArgs = planObj.optJSONObject("args") ?: JSONObject()
             val isBackAction = plannedTool == "global_action" &&
                 plannedArgs.optString("action").trim().equals("back", ignoreCase = true)
+            if (isBackAction && isRootReturnMission && LiveNavigationMemory.isExitConfirmDialog(lastCurrentNodes)) {
+                history.put(
+                    JSONObject()
+                        .put("step", step)
+                        .put("package", fgPkg)
+                        .put("tool", plannedTool)
+                        .put("args", plannedArgs)
+                        .put("ok", false)
+                        .put("error", "EXIT_DIALOG_GUARD: Dialog konfirmasi keluar aplikasi terdeteksi; dilarang tekan back lagi."),
+                )
+                finalSummary = "Dialog konfirmasi keluar aplikasi terdeteksi; dihentikan agar tidak keluar dari aplikasi."
+                break
+            }
             if (isBackAction && missionBackUsed >= missionMaxBackCount) {
                 history.put(
                     JSONObject()
@@ -525,13 +589,13 @@ internal object LiveSubAgentEngine {
             val openAlreadyVerified = plannedTool == "open_app" &&
                 stepRes.responseJson.optBoolean("verified", false)
             val maxSettleMs = when {
-                openAlreadyVerified -> 120L
-                plannedTool == "open_app" -> 320L
-                plannedTool == "global_action" -> 260L
-                plannedTool == "swipe_scroll" || plannedTool == "scroll_until_found" || plannedTool == "drag_swipe" -> 220L
-                else -> 160L
+                openAlreadyVerified -> 90L
+                plannedTool == "open_app" -> 260L
+                plannedTool == "global_action" -> 140L
+                plannedTool == "swipe_scroll" || plannedTool == "scroll_until_found" || plannedTool == "drag_swipe" -> 130L
+                else -> 100L
             }
-            val pollSliceMs = 40L
+            val pollSliceMs = 25L
             runtime.requestImmediateFrame()
             var waitedMs = 0L
             while (waitedMs < maxSettleMs) {
@@ -810,6 +874,7 @@ internal object LiveSubAgentEngine {
         frameJpeg: ByteArray?,
         runtime: LiveHarnessRuntime,
         parseWarning: String = "",
+        navStateSummary: String = "",
     ): Result<String> {
         val compactScreen = if (screenDump.optBoolean("ok", false)) {
             LiveHarnessOrchestrator.compactSnapshotSafe(screenDump, 8_000).toString()
@@ -868,7 +933,10 @@ internal object LiveSubAgentEngine {
             appendLine("2) WHEEL / ROLLER PICKERS & STOP-AT-TARGET RULE: DO NOT use generic swipe_scroll on hour/minute/date wheels (it scrolls the outer page!). Use drag_swipe strictly INSIDE that wheel column's pixelBounds (px/py with coord_space='pixel') or bounds (0..1000). Drag UP (start_py > end_py) to advance/increase values, drag DOWN (start_py < end_py) to decrease values. CRITICAL: THE MOMENT your target value (e.g. hour '10' / '10:00' / minute '00' / AM-PM) becomes visible & centered in the selection slot, STOP scrolling that column immediately so you NEVER overshoot! Move directly to the next field or tap Save/OK/Set.")
             appendLine("3) SCROLL AXIS INTELLIGENCE (HORIZONTAL vs VERTICAL): Check scrollAxis in SCROLL_CONTAINERS/ELEMENTS BEFORE scrolling! Use left/right (or horizontal drag_swipe) ONLY on 'horizontal'/'both' containers (tabs, image/chip carousels, horizontal date strips, Recents app cards). Use up/down (or vertical drag_swipe) ONLY on 'vertical'/'both' containers (Settings lists, feeds, comments, vertical pickers). Full-screen vertical pager feeds use swipe_scroll('down', 'medium').")
             appendLine("4) EXACT COORDINATES & VISUAL DRAWER FALLBACK (${orientation} ${if (screenW > 0) "${screenW}x${screenH}px" else "display"}): ALWAYS use tap_node(index) or tap_element(text) for ANY labeled button, row, tab, or menu present in ELEMENTS — this guarantees 100% exact center pixel accuracy! NEVER guess tap_screen coordinates for elements already present in ELEMENTS. HOWEVER, if the requested element (e.g., 'Repositories' inside an open GitHub profile drawer/menu) is CLEARLY VISIBLE in the attached live screenshot IMAGE on the topmost layer but MISSING from ELEMENTS (truncated/deep WebView DOM), DO NOT keep scrolling blindly — prefer tap_screen(x=..., y=..., coord_space='normalized') (0..1000), OR pass exact px/py with coord_space='frame_pixel' ONLY for IMAGE_FRAME pixels (never put 0..1000 into px/py, and never reuse portrait coords in landscape!).")
-            appendLine("5) ANDROID SWITCHES, SPINNERS, BROWSER SCOPE, BACK=1X & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. If a switch shows a loading spinner or async update (e.g., WhatsApp Read receipts), NEVER tap it a second time — call wait_ms(500) and verify 'checked' actually matches the goal before returning done=true! When a browser displays a website (hasWebContent=true), default scope is ALWAYS 'content' (zone='webview_content'); NEVER tap duplicate browser toolbar icons (zone='browser_chrome'/'omnibox') unless GOAL explicitly asks for the browser shell (then pass scope='chrome'). global_action('back') is strictly capped at 1x by default (unless GOAL explicitly specifies a count) — NEVER spam back! After finishing the goal, STOP immediately and leave the cursor resting at the last clicked coordinate (never tap extra headers or unrelated rows). Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
+            if (navStateSummary.isNotBlank()) {
+                appendLine("NAV_STATE: $navStateSummary")
+            }
+            appendLine("5) ANDROID SWITCHES, SPINNERS, BROWSER SCOPE, SMART 3-MODE BACK & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. If a switch shows a loading spinner or async update (e.g., WhatsApp Read receipts), NEVER tap it a second time — call wait_ms(500) and verify 'checked' actually matches the goal before returning done=true! When a browser displays a website (hasWebContent=true), default scope is ALWAYS 'content' (zone='webview_content'); NEVER tap duplicate browser toolbar icons (zone='browser_chrome'/'omnibox') unless GOAL explicitly asks for the browser shell (then pass scope='chrome'). SMART BACK (see NAV_STATE): SINGLE_STEP = strictly 1x back; EXPLICIT_COUNT = exact requested count; RETURN_TO_APP_ROOT = if rootShortcut is available in primary bottom/top nav tap that shortcut tab directly, otherwise press global_action('back') step-by-step verifying screenAfter until atLikelyRoot=true (or requested root tab visible) and STOP immediately (NEVER leave the app or press through an exit-confirmation dialog). After finishing the goal, STOP immediately and leave the cursor resting at the last clicked coordinate (never tap extra headers or unrelated rows, and NEVER call double_tap without explicit tap/click verb). Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
             if (unchangedScreenStreak > 0) {
                 appendLine("WARNING: Screen unchanged for $unchangedScreenStreak step(s)! Switch strategy immediately: drag_swipe inside target pixelBounds with longer travel, match correct scrollAxis (left/right vs up/down), dismiss_keyboard, or tap_screen(x,y,coord_space='normalized').")
             }

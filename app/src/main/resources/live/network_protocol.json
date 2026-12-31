@@ -17,7 +17,7 @@
   "remoteSpeakingAudioLevelThreshold": 0.015,
   "defaultPlayoutDelayMinMs": 180,
   "defaultPlayoutDelayMaxMs": 600,
-  "speechOnsetVideoThrottleMs": 450,
+  "speechOnsetVideoThrottleMs": 120,
   "iceServers": [
     { "urls": ["stun:stun.l.google.com:19302"], "username": "", "credential": "" },
     { "urls": ["stun:stun1.l.google.com:19302"], "username": "", "credential": "" }

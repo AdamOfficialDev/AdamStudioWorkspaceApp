@@ -99,8 +99,8 @@ object LiveScreenFrameEncoder {
         consecutiveStaticFrames: Int,
         isLowBandwidth: Boolean,
     ): AdaptiveIntervals {
-        val safeBaseMin = baseMinIntervalMs.coerceIn(200L, 1_000L)
-        val safeBaseKeepalive = baseKeepaliveMs.coerceIn(500L, 3_000L)
+        val safeBaseMin = baseMinIntervalMs.coerceIn(33L, 1_000L)
+        val safeBaseKeepalive = baseKeepaliveMs.coerceIn(250L, 3_000L)
         val staticCount = consecutiveStaticFrames.coerceAtLeast(0)
         val networkMultiplier = if (isLowBandwidth) 2L else 1L
         val staticKeepaliveMs = when {

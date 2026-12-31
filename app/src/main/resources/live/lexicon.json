@@ -125,7 +125,12 @@
     "2": 2, "dua": 2, "two": 2, "twice": 2,
     "3": 3, "tiga": 3, "three": 3, "thrice": 3,
     "4": 4, "empat": 4, "four": 4,
-    "5": 5, "lima": 5, "five": 5
+    "5": 5, "lima": 5, "five": 5,
+    "6": 6, "enam": 6, "six": 6,
+    "7": 7, "tujuh": 7, "seven": 7,
+    "8": 8, "delapan": 8, "eight": 8,
+    "9": 9, "sembilan": 9, "nine": 9,
+    "10": 10, "sepuluh": 10, "ten": 10
   },
   "backFillerTokens": [
     "kembali", "back", "mundur", "balik", "go", "ke", "belakang",
@@ -133,13 +138,27 @@
     "tolong", "coba", "dong", "deh", "ya", "yuk", "aja", "saja", "dulu",
     "pencet", "tekan", "klik", "ketuk", "tap", "press", "tombol", "button",
     "sekali", "once", "twice", "thrice", "kali", "x", "time", "times",
-    "1", "2", "3", "4", "5", "satu", "dua", "tiga", "empat", "lima",
-    "one", "two", "three", "four", "five",
-    "1x", "2x", "3x", "4x", "5x", "di", "nya", "sini", "itu", "ini"
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+    "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan", "sembilan", "sepuluh",
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x", "9x", "10x",
+    "di", "nya", "sini", "itu", "ini", "lagi", "again"
   ],
   "nonSystemBackTargets": [
     "home", "beranda", "atas", "bawah", "top", "bottom", "awal", "utama", "depan",
     "aplikasi", "app", "chrome", "browser", "whatsapp", "instagram", "youtube", "tiktok"
+  ],
+  "backRootReturnTargetTokens": [
+    "awal", "utama", "beranda", "depan", "root", "main", "home", "feed", "fyp",
+    "chat", "chats", "obrolan", "daftar chat", "halaman utama", "halaman awal",
+    "layar utama", "menu utama", "tab utama", "first page", "start page", "main page",
+    "main screen", "home screen", "top level"
+  ],
+  "backRepeatFollowUpTerms": [
+    "lagi", "again", "once more", "one more", "sekali lagi", "terus"
+  ],
+  "doubleTapActionVerbs": [
+    "tap", "klik", "ketuk", "click", "pencet", "tekan", "press", "double", "ganda"
   ],
   "questionOrSpeechPhrases": [
     "apa ", "apakah", "siapa", "kapan", "di mana", "dimana", "berapa",
@@ -271,6 +290,7 @@
   "explicitDoubleTapMarkers": [
     "double tap", "double click", "ketuk dua kali", "klik dua kali", "tap dua kali",
     "pencet dua kali", "tekan dua kali", "ketuk 2 kali", "klik 2 kali", "tap 2 kali",
-    "2x", "2 kali", "perbesar", "zoom in", "zoom"
+    "tap 2x", "klik 2x", "ketuk 2x", "click 2x", "press 2x", "double-tap", "double-click",
+    "perbesar gambar", "perbesar foto", "zoom in"
   ]
 }

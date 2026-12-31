@@ -252,10 +252,27 @@ object GeminiLiveWebRtcProtocol {
     ): VideoRtpBudget {
         val ladder = LiveConfigRegistry.networkConfig.videoRtpLadder
         val clampedFps = fps.coerceIn(1, LiveModelCatalog.MAX_FPS)
-        val baseBps = when {
-            maxEdgePx <= ladder.smallEdgeThresholdPx -> ladder.smallBaseBps + (clampedFps - 1) * ladder.smallStepBps
-            maxEdgePx <= ladder.mediumEdgeThresholdPx -> ladder.mediumBaseBps + (clampedFps - 1) * ladder.mediumStepBps
-            else -> ladder.largeBaseBps + (clampedFps - 1) * ladder.largeStepBps
+        val tierBaseBps = when {
+            maxEdgePx <= ladder.smallEdgeThresholdPx -> ladder.smallBaseBps
+            maxEdgePx <= ladder.mediumEdgeThresholdPx -> ladder.mediumBaseBps
+            else -> ladder.largeBaseBps
+        }
+        val tierStepBps = when {
+            maxEdgePx <= ladder.smallEdgeThresholdPx -> ladder.smallStepBps
+            maxEdgePx <= ladder.mediumEdgeThresholdPx -> ladder.mediumStepBps
+            else -> ladder.largeStepBps
+        }
+        val maxHighFpsExtraBps = when {
+            maxEdgePx <= ladder.smallEdgeThresholdPx -> 680_000
+            maxEdgePx <= ladder.mediumEdgeThresholdPx -> 1_060_000
+            else -> 1_520_000
+        }
+        val baseBps = if (clampedFps <= 5) {
+            tierBaseBps + (clampedFps - 1) * tierStepBps
+        } else {
+            val fps5Bps = tierBaseBps + 4 * tierStepBps
+            val extraRatio = ((clampedFps - 5).toDouble() / 25.0).coerceIn(0.0, 1.0)
+            fps5Bps + (maxHighFpsExtraBps * kotlin.math.sqrt(extraRatio)).toInt()
         }
         return when (quality) {
             LiveNetworkQuality.POOR -> VideoRtpBudget(

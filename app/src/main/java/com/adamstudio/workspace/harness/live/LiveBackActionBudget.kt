@@ -3,24 +3,43 @@ package com.adamstudio.workspace.harness.live
 import com.adamstudio.workspace.data.local.LiveConfigRegistry
 
 /**
- * Per-user-command execution budget for `global_action("back")`.
+ * Per-user-command navigation brain & execution budget for `global_action("back")`.
  *
- * Enforces the mandatory invariant:
- * - Every single user command gets **strictly `1` back press by default**.
- * - Higher budgets (`2..5`) are unlocked **only** when the user explicitly states a repeat count
- *   (e.g., `"kembali dua kali"`, `"back 2x"`, `"mundur 3 kali"`, `"go back twice"`).
- * - Because budget state is keyed by user command lifecycle (not model turn completion),
- *   a single `"kembali"` command can never fire 2x/3x across fast-path + cloud echo,
- *   same-batch duplicates, or multi-turn `observe -> back -> observe -> back` loops.
+ * Separates three distinct user intents across EVERY Android app (zero app hardcoding):
+ * 1. [BackIntentMode.SINGLE_STEP] — Default (`"kembali"`, `"back"`, `"mundur"`): strictly `1` back press
+ *    so the model can never blindly fire 2x/3x when asked to go back once.
+ * 2. [BackIntentMode.EXPLICIT_COUNT] — User explicitly asked for a repeat count (`"kembali dua kali"`,
+ *    `"back 3x"`, `"go back twice"`): allows strictly `N` (`1..MAX_BACK_COUNT`) presses.
+ * 3. [BackIntentMode.RETURN_TO_APP_ROOT] — User explicitly asked to return to the current app's root/main/chat
+ *    screen (e.g., `"kembali ke halaman awal TikTok"`, `"balik ke halaman chat WhatsApp"`,
+ *    `"kembali ke menu utama"`): unlocks a safe bounded loop (`backRootReturnMaxSteps`) guarded by live
+ *    state verification (root detection, package equality, exit-dialog stop, stuck detection).
+ *
+ * Follow-ups containing `"lagi"` / `"sekali lagi"` / `"again"` always start a fresh command boundary
+ * so they are never swallowed by the duplicate-utterance merge window.
  */
 class LiveBackActionBudget(
     private val defaultClock: () -> Long = { System.currentTimeMillis() },
 ) {
+    enum class BackIntentMode {
+        SINGLE_STEP,
+        EXPLICIT_COUNT,
+        RETURN_TO_APP_ROOT,
+    }
+
+    data class BackIntent(
+        val mode: BackIntentMode,
+        val maxAllowed: Int,
+        val targetHint: String = "",
+    )
+
     data class BudgetDecision(
         val allowed: Boolean,
         val used: Int,
         val maxAllowed: Int,
         val commandId: Long,
+        val mode: BackIntentMode = BackIntentMode.SINGLE_STEP,
+        val targetHint: String = "",
     )
 
     private val lock = Any()
@@ -28,14 +47,20 @@ class LiveBackActionBudget(
     private var activeCommandTranscriptId: String? = null
     private var activeCommandNorm: String = ""
     private var activeCommandStartedAtMs: Long = 0L
+    private var activeMode: BackIntentMode = BackIntentMode.SINGLE_STEP
+    private var activeTargetHint: String = ""
     private var allowedCount: Int = 1
     private var executedCount: Int = 0
     private var lastBackExecutedAtMs: Long = 0L
+    private var rootReachedForCommand: Boolean = false
 
     /**
      * Registers a new user utterance boundary. Interim/final updates belonging to the same
-     * transcript bubble or identical duplicate finalizations keep the current consumed count
+     * transcript bubble or identical non-repeat duplicate finalizations keep the current consumed count
      * intact so split-transcript races cannot reset the budget back to 0.
+     *
+     * Explicit repeat follow-ups (e.g. `"back lagi"`, `"sekali lagi"`, `"go back again"`) on a
+     * new bubble or after a short gap ALWAYS start a fresh command boundary.
      */
     fun onUserUtterance(
         utterance: String,
@@ -46,22 +71,31 @@ class LiveBackActionBudget(
         val norm = LiveFastCommandRouter.normalizeUtterance(utterance)
         if (norm.isEmpty()) return@synchronized commandId
 
-        val parsedCount = parseRequestedBackCount(norm)
+        val intent = parseBackIntent(norm)
         val sameBubble = transcriptId != null && transcriptId == activeCommandTranscriptId
+        val isRepeatFollowUp = isExplicitRepeatFollowUp(norm)
         val isIdenticalFinalization = !sameBubble &&
+            !isRepeatFollowUp &&
             activeCommandNorm.isNotEmpty() &&
             norm == activeCommandNorm &&
             (nowMs - activeCommandStartedAtMs) <= DUPLICATE_UTTERANCE_MERGE_WINDOW_MS &&
-            isFinal &&
-            !isExplicitRepeatFollowUp(norm)
+            isFinal
 
-        // When the same speech bubble extends from interim ("kembali") to final ("kembali dua kali"),
-        // raise allowedCount only if the user explicitly specified a higher count — NEVER reset used.
+        // Same speech bubble extending from interim ("kembali") to final ("kembali dua kali" or
+        // "kembali ke halaman awal..."): upgrade budget/mode only if higher — NEVER reset used.
         if (sameBubble || isIdenticalFinalization) {
             if (transcriptId != null) activeCommandTranscriptId = transcriptId
             activeCommandNorm = norm
-            if (parsedCount > allowedCount) {
-                allowedCount = parsedCount
+            if (intent.maxAllowed > allowedCount) {
+                allowedCount = intent.maxAllowed
+                activeMode = intent.mode
+                activeTargetHint = intent.targetHint
+                rootReachedForCommand = false
+            } else if (intent.mode == BackIntentMode.RETURN_TO_APP_ROOT && activeMode != BackIntentMode.RETURN_TO_APP_ROOT) {
+                activeMode = intent.mode
+                activeTargetHint = intent.targetHint
+                allowedCount = maxOf(allowedCount, intent.maxAllowed)
+                rootReachedForCommand = false
             }
             return@synchronized commandId
         }
@@ -70,8 +104,11 @@ class LiveBackActionBudget(
         activeCommandTranscriptId = transcriptId
         activeCommandNorm = norm
         activeCommandStartedAtMs = nowMs
-        allowedCount = parsedCount
+        activeMode = intent.mode
+        activeTargetHint = intent.targetHint
+        allowedCount = intent.maxAllowed
         executedCount = 0
+        rootReachedForCommand = false
         commandId
     }
 
@@ -80,12 +117,14 @@ class LiveBackActionBudget(
      * Call [releaseOnFailure] if the underlying Android `GLOBAL_ACTION_BACK` call returned `ok=false`.
      */
     fun tryConsume(nowMs: Long = defaultClock()): BudgetDecision = synchronized(lock) {
-        if (executedCount >= allowedCount) {
+        if (rootReachedForCommand || executedCount >= allowedCount) {
             return@synchronized BudgetDecision(
                 allowed = false,
                 used = executedCount,
                 maxAllowed = allowedCount,
                 commandId = commandId,
+                mode = activeMode,
+                targetHint = activeTargetHint,
             )
         }
         executedCount += 1
@@ -95,12 +134,29 @@ class LiveBackActionBudget(
             used = executedCount,
             maxAllowed = allowedCount,
             commandId = commandId,
+            mode = activeMode,
+            targetHint = activeTargetHint,
         )
     }
 
     /**
+     * Closes the active [BackIntentMode.RETURN_TO_APP_ROOT] command immediately once the root
+     * screen has been verified so no extra back press can escape the app.
+     */
+    fun markRootReached(forCommandId: Long? = null) = synchronized(lock) {
+        if (forCommandId != null && forCommandId != commandId) return@synchronized
+        rootReachedForCommand = true
+    }
+
+    fun isRootReturnActive(): Boolean = synchronized(lock) {
+        activeMode == BackIntentMode.RETURN_TO_APP_ROOT && !rootReachedForCommand
+    }
+
+    fun activeMode(): BackIntentMode = synchronized(lock) { activeMode }
+
+    /**
      * Releases 1 consumed slot if the OS call failed before navigating back, so a legitimate
-     * retry can still satisfy the user's single back command.
+     * retry can still satisfy the user's back command.
      */
     fun releaseOnFailure(forCommandId: Long? = null) = synchronized(lock) {
         if (forCommandId != null && forCommandId != commandId) return@synchronized
@@ -118,10 +174,12 @@ class LiveBackActionBudget(
 
     fun snapshot(): BudgetDecision = synchronized(lock) {
         BudgetDecision(
-            allowed = executedCount < allowedCount,
+            allowed = !rootReachedForCommand && executedCount < allowedCount,
             used = executedCount,
             maxAllowed = allowedCount,
             commandId = commandId,
+            mode = activeMode,
+            targetHint = activeTargetHint,
         )
     }
 
@@ -130,14 +188,18 @@ class LiveBackActionBudget(
         activeCommandTranscriptId = null
         activeCommandNorm = ""
         activeCommandStartedAtMs = 0L
+        activeMode = BackIntentMode.SINGLE_STEP
+        activeTargetHint = ""
         allowedCount = 1
         executedCount = 0
         lastBackExecutedAtMs = 0L
+        rootReachedForCommand = false
     }
 
     companion object {
         val MIN_BACK_COUNT: Int get() = LiveConfigRegistry.tuning.backMinCount
         val MAX_BACK_COUNT: Int get() = LiveConfigRegistry.tuning.backMaxCount
+        val ROOT_RETURN_MAX_STEPS: Int get() = LiveConfigRegistry.tuning.backRootReturnMaxSteps.coerceIn(2, MAX_BACK_COUNT)
         val DEFAULT_RECENT_BACK_WINDOW_MS: Long get() = LiveConfigRegistry.tuning.backRecentWindowMs
         private val DUPLICATE_UTTERANCE_MERGE_WINDOW_MS: Long get() = LiveConfigRegistry.tuning.backDuplicateMergeWindowMs
 
@@ -148,12 +210,12 @@ class LiveBackActionBudget(
             get() = LiveConfigRegistry.lexiconConfig.backCoreTerms.toSet()
 
         private val DIGIT_MULTIPLIER_REGEX = Regex(
-            """\b([1-5])\s*(?:x|kali|times?)\b""",
+            """\b(10|[1-9])\s*(?:x|kali|times?)\b""",
             RegexOption.IGNORE_CASE,
         )
 
         private val WORD_MULTIPLIER_REGEX = Regex(
-            """\b(satu|dua|tiga|empat|lima|one|two|three|four|five)\s+(?:kali|x|times?)\b""",
+            """\b(satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:kali|x|times?)\b""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -168,23 +230,105 @@ class LiveBackActionBudget(
         private val NON_SYSTEM_BACK_TARGETS: Set<String>
             get() = LiveConfigRegistry.lexiconConfig.nonSystemBackTargets.toSet()
 
-        private fun isExplicitRepeatFollowUp(norm: String): Boolean {
-            return norm.contains("lagi") || norm.contains("again")
+        private val DEFAULT_ROOT_RETURN_TOKENS = setOf(
+            "awal", "utama", "beranda", "depan", "root", "main", "home", "feed", "fyp",
+            "chat", "chats", "obrolan", "daftar chat", "halaman utama", "halaman awal",
+            "layar utama", "menu utama", "tab utama", "first page", "start page", "main page",
+            "main screen", "home screen", "top level",
+        )
+
+        private val ROOT_RETURN_TARGET_TOKENS: Set<String>
+            get() = LiveConfigRegistry.lexiconConfig.backRootReturnTargetTokens
+                .takeIf { it.isNotEmpty() }
+                ?.toSet()
+                ?: DEFAULT_ROOT_RETURN_TOKENS
+
+        private val DEFAULT_REPEAT_FOLLOW_UP_TERMS = setOf(
+            "lagi", "again", "once more", "one more", "sekali lagi", "terus",
+        )
+
+        private val REPEAT_FOLLOW_UP_TERMS: Set<String>
+            get() = LiveConfigRegistry.lexiconConfig.backRepeatFollowUpTerms
+                .takeIf { it.isNotEmpty() }
+                ?.toSet()
+                ?: DEFAULT_REPEAT_FOLLOW_UP_TERMS
+
+        private val OS_HOME_QUALIFIERS = setOf(
+            "hp", "ponsel", "android", "launcher", "desktop", "phone", "device",
+        )
+
+        private val SCROLL_TOP_EXCLUSIONS = listOf(
+            "ke atas", "paling atas", "ke bawah", "paling bawah", "top of", "scroll", "gulir",
+        )
+
+        fun isExplicitRepeatFollowUp(norm: String): Boolean {
+            if (norm.isEmpty()) return false
+            return REPEAT_FOLLOW_UP_TERMS.any { term ->
+                LiveElementMatcher.containsWholePhrase(norm, term)
+            }
         }
 
         /**
-         * Parses an explicit back repeat count from a normalized/raw user utterance.
-         * Returns `1` unless the user explicitly specified a count (`2x`, `dua kali`, `twice`, etc.)
-         * paired with a back/navigation intent.
+         * Classifies a user utterance into [BackIntentMode.SINGLE_STEP], [BackIntentMode.EXPLICIT_COUNT],
+         * or [BackIntentMode.RETURN_TO_APP_ROOT] without hardcoding any app names.
          */
-        fun parseRequestedBackCount(rawUtterance: String): Int {
+        fun parseBackIntent(rawUtterance: String): BackIntent {
             val norm = LiveFastCommandRouter.normalizeUtterance(rawUtterance)
-            if (norm.isEmpty()) return MIN_BACK_COUNT
+            if (norm.isEmpty()) return BackIntent(BackIntentMode.SINGLE_STEP, MIN_BACK_COUNT)
             val words = norm.split(' ').filter { it.isNotBlank() }
-            if (words.none { it in BACK_CORE_TERMS }) return MIN_BACK_COUNT
+            if (words.none { it in BACK_CORE_TERMS }) {
+                return BackIntent(BackIntentMode.SINGLE_STEP, MIN_BACK_COUNT)
+            }
 
-            // Support compact forms like "back 2x" or "kembali 3x" directly.
-            val compactX = Regex("""\b([1-5])x\b""").find(norm)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            // 1) Explicit repeat count always takes top priority ("kembali dua kali", "back 3x", "mundur 6 kali").
+            val explicitCount = parseExplicitRepeatCountOrNull(norm)
+            if (explicitCount != null) {
+                return if (explicitCount > 1) {
+                    BackIntent(BackIntentMode.EXPLICIT_COUNT, explicitCount)
+                } else {
+                    BackIntent(BackIntentMode.SINGLE_STEP, MIN_BACK_COUNT)
+                }
+            }
+
+            // 2) Universal in-app root return ("kembali ke halaman awal ...", "balik ke halaman chat ...",
+            //    "kembali ke menu utama", "go back to main screen"). Exclude compound commands, scroll-to-top,
+            //    and explicit OS launcher home requests ("kembali ke beranda hp").
+            if (!LiveFastCommandRouter.isCompoundUtterance(norm) &&
+                SCROLL_TOP_EXCLUSIONS.none { norm.contains(it) } &&
+                words.none { it in OS_HOME_QUALIFIERS }
+            ) {
+                val matchedTarget = matchRootReturnTarget(norm, words)
+                if (matchedTarget != null) {
+                    return BackIntent(
+                        mode = BackIntentMode.RETURN_TO_APP_ROOT,
+                        maxAllowed = ROOT_RETURN_MAX_STEPS,
+                        targetHint = matchedTarget,
+                    )
+                }
+            }
+
+            return BackIntent(BackIntentMode.SINGLE_STEP, MIN_BACK_COUNT)
+        }
+
+        private fun matchRootReturnTarget(norm: String, words: List<String>): String? {
+            // Check multi-word phrases first for accurate targetHint extraction.
+            val phrases = ROOT_RETURN_TARGET_TOKENS.filter { it.contains(' ') }
+            for (phrase in phrases) {
+                if (LiveElementMatcher.containsWholePhrase(norm, phrase)) {
+                    return phrase
+                }
+            }
+            // Single-word targets require a return cue ("ke ..." / "to ..." / "halaman ..." / "tab ..." / "menu ...").
+            val hasDestinationCue = words.any {
+                it in setOf("ke", "to", "halaman", "layar", "menu", "tab", "page", "screen")
+            }
+            if (!hasDestinationCue) return null
+            val singleTargets = ROOT_RETURN_TARGET_TOKENS.filterNot { it.contains(' ') }
+            return words.firstOrNull { it in singleTargets }
+        }
+
+        private fun parseExplicitRepeatCountOrNull(norm: String): Int? {
+            val compactX = Regex("""\b(10|[1-9])x\b""").find(norm)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (compactX != null) return compactX.coerceIn(MIN_BACK_COUNT, MAX_BACK_COUNT)
 
             val digitMul = DIGIT_MULTIPLIER_REGEX.find(norm)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -199,15 +343,22 @@ class LiveBackActionBudget(
             if (standalone != null) {
                 NUMBER_WORDS_TO_INT[standalone]?.let { return it.coerceIn(MIN_BACK_COUNT, MAX_BACK_COUNT) }
             }
-
-            return MIN_BACK_COUNT
+            return null
         }
+
+        /**
+         * Parses the effective back allowance from a normalized/raw user utterance:
+         * - `1` for default single back (`"kembali"`, `"back sekali"`)
+         * - `2..MAX_BACK_COUNT` for explicit repeat counts (`"2x"`, `"dua kali"`, `"twice"`)
+         * - [ROOT_RETURN_MAX_STEPS] for universal in-app root return requests (`"kembali ke halaman awal ..."`)
+         */
+        fun parseRequestedBackCount(rawUtterance: String): Int = parseBackIntent(rawUtterance).maxAllowed
 
         /**
          * Recognizes natural single-step back commands without forcing an exact 5-word dictionary match
          * (e.g., `"kembali dong"`, `"pencet tombol back"`, `"kembali sekali"`, `"kembali dulu"`),
-         * while rejecting compound instructions (`"kembali lalu buka..."`) and non-back destinations
-         * (`"kembali ke home"`, `"kembali ke atas"`).
+         * while rejecting compound instructions (`"kembali lalu buka..."`) and destination targets
+         * (`"kembali ke home"`, `"kembali ke halaman awal"`, `"kembali ke atas"`).
          */
         fun isPureBackCommand(normalized: String): Boolean {
             val norm = normalized.trim().lowercase()

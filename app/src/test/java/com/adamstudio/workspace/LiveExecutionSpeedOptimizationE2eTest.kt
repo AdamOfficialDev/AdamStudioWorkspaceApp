@@ -124,7 +124,7 @@ class LiveExecutionSpeedOptimizationE2eTest {
 
         val unverifiedRes = adaptiveOrch.executeStep("open_app", """{"app_name":"Instagram"}""")
         assertTrue(unverifiedRes.result.responseJson.optBoolean("ok"))
-        assertEquals(50L, delays.sum())
+        assertEquals(30L, delays.sum())
         assertEquals("com.instagram.android", unverifiedRes.result.responseJson.getJSONObject("screenAfter").getString("package"))
     }
 
@@ -178,7 +178,7 @@ class LiveExecutionSpeedOptimizationE2eTest {
         val changedRes = orch.executeStep("tap_node", """{"index":0}""")
         assertTrue(changedRes.result.responseJson.optBoolean("ok"))
         assertTrue(changedRes.result.responseJson.optBoolean("actionEffectDetected"))
-        assertEquals(50L, delays.sum())
+        assertEquals(30L, delays.sum())
         assertEquals("Should reuse candidate dump without calling dumpScreenElements twice", 1, dumpCalls.get())
 
         // No-change path waits up to tightened 180ms ceiling and truthfully sets actionEffectDetected=false.
@@ -398,7 +398,7 @@ class LiveExecutionSpeedOptimizationE2eTest {
 
         val res = orch.executeStep("delegate_ui_mission", """{"goal":"Buka aplikasi Clock","max_steps":4}""")
         assertTrue(res.result.responseJson.optBoolean("ok"))
-        assertEquals(40L, delays.sum())
+        assertEquals(25L, delays.sum())
 
         val payload = requireNotNull(capturedPayload)
         val genConfig = payload.getJSONObject("generationConfig")

@@ -105,11 +105,18 @@ class LiveFinalScopeAndBackBudgetVerificationE2eTest {
             client.lastCallbacks?.onToolCalls(listOf(LiveToolCall("b2", "global_action", """{"action":"back"}""")))
             awaitTrue { client.toolResponses.any { it.first == "b2" } }
             val r2 = client.toolResponses.first { it.first == "b2" }.third
-            assertTrue(r2.optBoolean("ok", false))
             assertTrue(
                 "2nd back must be blocked by fast-path dedup or back budget",
                 r2.optBoolean("backBudgetExhausted", false) || r2.optBoolean("deduplicatedByFastPath", false),
             )
+            if (r2.optBoolean("backBudgetExhausted", false)) {
+                assertFalse("Honest back-budget block must never fake ok=true", r2.optBoolean("ok", true))
+                assertFalse(r2.optBoolean("executed", true))
+                assertFalse(r2.optBoolean("verified", true))
+                assertEquals("BLOCKED_BY_BACK_BUDGET", r2.optString("taskState"))
+            } else {
+                assertTrue(r2.optBoolean("ok", false))
+            }
             assertEquals("SILENT_MODE_NO_AUDIO", r2.optString("speechPolicy"))
             assertTrue(r2.optBoolean("skipReply", false))
 

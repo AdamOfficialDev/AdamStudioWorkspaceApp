@@ -786,7 +786,18 @@ object LiveFastCommandRouter {
                         }
                         else -> false
                     }
-                    if (matched) return true
+                    val isDistinctBackFollowUpOrMulti = canonicalTool == LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION &&
+                        incomingKey == "back" &&
+                        activeUtterance.isNotBlank() &&
+                        run {
+                            val normActive = normalizeUtterance(activeUtterance)
+                            normActive.isNotEmpty() && normActive != entry.utteranceKey && (
+                                com.adamstudio.workspace.harness.live.LiveBackActionBudget.isExplicitRepeatFollowUp(normActive) ||
+                                    com.adamstudio.workspace.harness.live.LiveBackActionBudget.parseBackIntent(activeUtterance).mode !=
+                                    com.adamstudio.workspace.harness.live.LiveBackActionBudget.BackIntentMode.SINGLE_STEP
+                                )
+                        }
+                    if (matched && !isDistinctBackFollowUpOrMulti) return true
                 }
             }
 

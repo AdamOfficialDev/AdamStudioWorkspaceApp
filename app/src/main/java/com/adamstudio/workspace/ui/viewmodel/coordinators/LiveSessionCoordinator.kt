@@ -1404,6 +1404,7 @@ internal class LiveSessionCoordinator(
         }
         fastPathDeduplicator.clear()
         backActionBudget.reset()
+        actionExecutor.navigationMemory.reset()
         suppressModelAudioForTurn = false
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
@@ -2065,7 +2066,9 @@ internal class LiveSessionCoordinator(
                 ) {
                     runCatching { runWatcherPass(svc) }
                 }
-                withTimeoutOrNull(350L) {
+                withTimeoutOrNull(
+                    LiveConfigRegistry.tuning.watcherPollIntervalMs.coerceIn(50L, 350L),
+                ) {
                     watcherWakeChannel.receive()
                 }
             }
@@ -2119,9 +2122,17 @@ internal class LiveSessionCoordinator(
 
         val actionKey = "${match.toolName}:${match.targetKey}"
         val nowMs = System.currentTimeMillis()
+        val isBackMatch = match.toolName == LiveDeviceActionExecutor.TOOL_GLOBAL_ACTION &&
+            match.targetKey.equals("back", ignoreCase = true)
+        val isBackRepeatFollowUp = isBackMatch &&
+            com.adamstudio.workspace.harness.live.LiveBackActionBudget.isExplicitRepeatFollowUp(
+                LiveFastCommandRouter.normalizeUtterance(utterance),
+            )
         synchronized(fastPathLock) {
             val sameBubble = transcriptId != null && transcriptId == lastFastPathTranscriptId && actionKey == lastFastPathActionKey
-            val tooSoonSameAction = actionKey == lastFastPathActionKey && (nowMs - lastFastPathAtMs) < 2_800L
+            val tooSoonSameAction = actionKey == lastFastPathActionKey &&
+                (nowMs - lastFastPathAtMs) < 2_800L &&
+                !(isBackRepeatFollowUp && !sameBubble)
             if (sameBubble || tooSoonSameAction) return
             lastFastPathTranscriptId = transcriptId
             lastFastPathActionKey = actionKey
@@ -2246,15 +2257,17 @@ internal class LiveSessionCoordinator(
 
             if (LivePrivacyGuard.isSensitivePackage(fgPkg)) {
                 svc.clearStandbySnapshot()
+                actionExecutor.navigationMemory.clearPackage(fgPkg)
                 lastMonitoredPackage = ""
                 lastMonitorSignature = 0L
                 return
             }
 
             // Always-on cross-app standby tracking: keeps foregroundPackage, standby node cache,
-            // and MediaProjection frames continuously fresh BEFORE the user even speaks.
+            // navigation trail memory, and MediaProjection frames continuously fresh BEFORE the user speaks.
             if (fgPkg.isNotBlank()) {
                 svc.updateStandbySnapshot(fgPkg, nodes)
+                actionExecutor.navigationMemory.recordScreen(fgPkg, nodes)
                 if (fgPkg != cur.foregroundPackage) {
                     _uiState.update { state ->
                         if (state.foregroundPackage == fgPkg) state else state.copy(foregroundPackage = fgPkg)
@@ -2436,7 +2449,7 @@ internal class LiveSessionCoordinator(
                             )
                             return@withLock
                         }
-                        if (isMutatingTapTool && isNonCompoundUtterance) {
+                        if (isMutatingTapTool && isNonCompoundUtterance && !backActionBudget.isRootReturnActive()) {
                             val nowLockMs = System.currentTimeMillis()
                             val completedPreviouslyForSameUtterance = synchronized(fastPathLock) {
                                 val withinWindow = lastSingleStepCompletedAtMs > 0L && (nowLockMs - lastSingleStepCompletedAtMs) <= 8_000L
@@ -2567,23 +2580,34 @@ internal class LiveSessionCoordinator(
                         if (isBackGlobalAction) {
                             val budget = backActionBudget.tryConsume()
                             if (!budget.allowed) {
+                                val noteText = when (budget.mode) {
+                                    com.adamstudio.workspace.harness.live.LiveBackActionBudget.BackIntentMode.RETURN_TO_APP_ROOT ->
+                                        "TIDAK DIEKSEKUSI: Batas aman kembali ke halaman awal (${budget.used}/${budget.maxAllowed}) tercapai atau halaman awal sudah tercapai. Jangan katakan layar sudah berpindah; laporkan kondisi layar saat ini secara jujur."
+                                    com.adamstudio.workspace.harness.live.LiveBackActionBudget.BackIntentMode.EXPLICIT_COUNT ->
+                                        "TIDAK DIEKSEKUSI: Jumlah kembali yang diminta (${budget.used}/${budget.maxAllowed}) sudah terpenuhi. Berhenti sekarang dan jangan katakan layar berpindah lagi."
+                                    com.adamstudio.workspace.harness.live.LiveBackActionBudget.BackIntentMode.SINGLE_STEP ->
+                                        "TIDAK DIEKSEKUSI: Perintah kembali tunggal (${budget.used}/${budget.maxAllowed}) sudah dijalankan. Berhenti sekarang kecuali pengguna meminta kembali lagi / ke halaman awal."
+                                }
                                 activeTransport.sendToolResponse(
                                     call.id,
                                     call.name,
                                     JSONObject()
-                                        .put("ok", true)
-                                        .put("verified", true)
+                                        .put("ok", false)
+                                        .put("executed", false)
+                                        .put("verified", false)
                                         .put("backBudgetExhausted", true)
+                                        .put("backMode", budget.mode.name)
                                         .put("backUsed", budget.used)
                                         .put("backMax", budget.maxAllowed)
-                                        .put("stoppedAfterSingleStep", true)
-                                        .put("taskState", "COMPLETED")
+                                        .put(
+                                            "stoppedAfterSingleStep",
+                                            budget.mode != com.adamstudio.workspace.harness.live.LiveBackActionBudget.BackIntentMode.RETURN_TO_APP_ROOT,
+                                        )
+                                        .put("taskState", "BLOCKED_BY_BACK_BUDGET")
                                         .put("speechPolicy", "SILENT_MODE_NO_AUDIO")
                                         .put("skipReply", true)
-                                        .put(
-                                            "note",
-                                            "WAJIB BERHENTI: Batas back (${budget.used}/${budget.maxAllowed}) untuk perintah pengguna ini sudah tercapai. DILARANG memanggil global_action(action='back') lagi.",
-                                        ),
+                                        .put("error", noteText)
+                                        .put("note", noteText),
                                 )
                                 return@withLock
                             }
@@ -2595,6 +2619,49 @@ internal class LiveSessionCoordinator(
                         val ok = result.responseJson.optBoolean("ok", false)
                         if (isBackGlobalAction && !ok) {
                             backActionBudget.releaseOnFailure(cloudBackCommandId)
+                        }
+                        if (ok && (isBackGlobalAction || canonicalTool == "observe_screen")) {
+                            val svcNow = LiveDeviceControlBridge.activeService
+                            val postNodes = svcNow?.let { runCatching { it.getSnapshotNodes() }.getOrDefault(emptyList()) }.orEmpty()
+                            val postPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")
+                                ?.takeIf { it.isNotBlank() }
+                                ?: svcNow?.let { runCatching { it.getCurrentForegroundPackage() }.getOrDefault("") }.orEmpty()
+                                    .ifBlank { activePkg }
+                            if (postPkg.isNotBlank() && postNodes.isNotEmpty() && !LivePrivacyGuard.isSensitivePackage(postPkg)) {
+                                actionExecutor.navigationMemory.recordScreen(postPkg, postNodes)
+                                val navSummary = actionExecutor.navigationMemory.buildContextSummary(postPkg)
+                                if (navSummary.isNotBlank()) {
+                                    result.responseJson.put("navContext", navSummary)
+                                }
+                            }
+                            if (isBackGlobalAction && backActionBudget.isRootReturnActive()) {
+                                val lowerPost = postPkg.lowercase()
+                                val leftToLauncher = LiveConfigRegistry.appCatalogConfig.launcherPackageTokens.any {
+                                    it.isNotBlank() && lowerPost.contains(it, ignoreCase = true)
+                                }
+                                when {
+                                    com.adamstudio.workspace.harness.live.LiveNavigationMemory.isExitConfirmDialog(postNodes) -> {
+                                        backActionBudget.markRootReached(cloudBackCommandId)
+                                        result.responseJson
+                                            .put("exitDialogDetected", true)
+                                            .put("reachedAppRoot", false)
+                                            .put("note", "Dialog konfirmasi keluar aplikasi terdeteksi; berhenti segera agar tidak keluar dari aplikasi.")
+                                    }
+                                    leftToLauncher -> {
+                                        backActionBudget.markRootReached(cloudBackCommandId)
+                                        result.responseJson
+                                            .put("leftAppToLauncher", true)
+                                            .put("reachedAppRoot", false)
+                                            .put("note", "Berhenti otomatis karena navigasi sudah mencapai launcher.")
+                                    }
+                                    actionExecutor.navigationMemory.isAtLikelyRoot(postPkg, postNodes) -> {
+                                        backActionBudget.markRootReached(cloudBackCommandId)
+                                        result.responseJson
+                                            .put("reachedAppRoot", true)
+                                            .put("note", "Halaman awal aplikasi terverifikasi tercapai; berhenti sekarang.")
+                                    }
+                                }
+                            }
                         }
                         val actionBlocked = result.responseJson.optBoolean("wrongTargetBlocked", false) ||
                             result.responseJson.optBoolean("blocked", false)

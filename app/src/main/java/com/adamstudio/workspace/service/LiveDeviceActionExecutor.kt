@@ -15,6 +15,7 @@ import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.harness.live.LiveGeometryGuard
 import com.adamstudio.workspace.harness.live.LiveHarnessOrchestrator
 import com.adamstudio.workspace.harness.live.LiveHarnessRuntime
+import com.adamstudio.workspace.harness.live.LiveNavigationMemory
 import com.adamstudio.workspace.harness.live.LiveToggleSnapshot
 import com.adamstudio.workspace.harness.live.LiveToolRegistry
 import com.adamstudio.workspace.harness.live.LiveWatchRuleEngine
@@ -46,6 +47,7 @@ internal open class LiveDeviceActionExecutor(
     private val onRequestImmediateFrame: () -> Unit = { LiveScreenShareBridge.requestImmediateFrame() },
     private val screenSnapshotProvider: ((Int) -> JSONObject?)? = null,
     val watchRuleEngine: LiveWatchRuleEngine = LiveWatchRuleEngine(),
+    val navigationMemory: LiveNavigationMemory = LiveNavigationMemory(),
     private val onWatchRulesChanged: () -> Unit = {},
     val memoryStore: JarvisMemoryStore? = null,
     private val onMemoryStoreChanged: () -> Unit = {},
@@ -121,6 +123,7 @@ internal open class LiveDeviceActionExecutor(
             onUiMissionProgress = { label -> onUiMissionProgressListener?.invoke(label) },
             webResearchExecutor = webResearchExecutor,
             activeUserUtteranceProvider = { activeUserUtterance },
+            navigationMemory = navigationMemory,
             httpClient = httpClient,
         ),
         openAppHandler = ::handleOpenApp,

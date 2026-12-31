@@ -125,6 +125,7 @@ internal data class LiveHarnessRuntime(
     val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
     val isInsideRoutineExecution: Boolean = false,
     val activeUserUtteranceProvider: (() -> String)? = null,
+    val navigationMemory: LiveNavigationMemory? = null,
     val httpClient: OkHttpClient? = null,
 )
 

@@ -345,7 +345,7 @@ class LiveAutonomousAgentAndOverlayE2eTest {
 
     @Test
     fun `streaming continuity constants, keepalive cadence, and 5 FPS WebRTC budgets work cleanly`() {
-        assertEquals(5, LiveModelCatalog.MAX_FPS)
+        assertEquals(30, LiveModelCatalog.MAX_FPS)
         assertTrue(LiveModelCatalog.DEFAULT_KEEPALIVE_INTERVAL_MS <= 1000L)
         assertTrue(LiveModelCatalog.DEFAULT_MIN_CHANGE_INTERVAL_MS <= 250L)
 

@@ -280,11 +280,38 @@ internal object LiveActionIntentGuard {
     private val EXPLICIT_DOUBLE_TAP_MARKERS: List<String>
         get() = LiveConfigRegistry.lexiconConfig.explicitDoubleTapMarkers
 
+    private val DEFAULT_DOUBLE_TAP_ACTION_VERBS = setOf(
+        "tap", "klik", "ketuk", "click", "pencet", "tekan", "press", "double", "ganda",
+    )
+
+    private val DOUBLE_TAP_ACTION_VERBS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.doubleTapActionVerbs
+            .takeIf { it.isNotEmpty() }
+            ?.toSet()
+            ?: DEFAULT_DOUBLE_TAP_ACTION_VERBS
+
+    private val GENERIC_MULTIPLIER_MARKERS = setOf("2x", "2 kali", "dua kali", "two times", "twice", "zoom", "perbesar")
+
     internal fun hasExplicitDoubleTapIntent(userIntent: String): Boolean {
         val norm = LiveElementMatcher.normalizeDynamicText(userIntent)
         if (norm.isEmpty()) return false
         if (isComplaintOrMetaFeedbackUtterance(norm)) return false
-        return EXPLICIT_DOUBLE_TAP_MARKERS.any { LiveElementMatcher.containsWholePhrase(norm, it) }
+        val tokens = norm.split(' ').filter { it.isNotEmpty() }.toSet()
+        val hasTapVerb = tokens.any { it in DOUBLE_TAP_ACTION_VERBS }
+        val isVisualZoom = (norm.contains("zoom in") || norm.contains("perbesar gambar") || norm.contains("perbesar foto")) &&
+            !norm.contains("kembali") && !norm.contains("back") && !norm.contains("scroll") && !norm.contains("volume")
+        if (isVisualZoom) return true
+        return EXPLICIT_DOUBLE_TAP_MARKERS.any { marker ->
+            val cleanMarker = marker.trim().lowercase()
+            if (cleanMarker.isEmpty()) return@any false
+            if (!LiveElementMatcher.containsWholePhrase(norm, cleanMarker)) return@any false
+            // Guard against legacy or custom configs containing bare "2x"/"2 kali"/"zoom" on non-tap commands.
+            if (cleanMarker in GENERIC_MULTIPLIER_MARKERS) {
+                hasTapVerb
+            } else {
+                true
+            }
+        }
     }
 
     /**

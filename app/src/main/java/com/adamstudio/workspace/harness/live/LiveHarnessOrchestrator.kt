@@ -30,6 +30,90 @@ internal class LiveHarnessOrchestrator(
     private val openUrlHandler: (String) -> LiveActionExecutionResult,
     private val openUrlWithBrowserHandler: ((String, String) -> LiveActionExecutionResult)? = null,
 ) {
+    private val tapGuardLock = Any()
+    private var lastTapUtteranceNorm: String = ""
+    private var lastTapLabelNorm: String = ""
+    private var lastTapScope: String = ""
+    private var lastTapPx: Int? = null
+    private var lastTapPy: Int? = null
+    private var lastTapAtMs: Long = 0L
+
+    private fun checkDuplicateSingleTap(
+        effectiveIntent: String,
+        targetLabel: String,
+        tapPx: Int?,
+        tapPy: Int?,
+        scope: String = "auto",
+        nowMs: Long = System.currentTimeMillis(),
+    ): LiveActionExecutionResult? {
+        val normIntent = LiveFastCommandRouter.normalizeUtterance(effectiveIntent)
+        if (normIntent.isEmpty()) return null
+        if (LiveFastCommandRouter.isCompoundUtterance(normIntent)) return null
+        if (LiveActionIntentGuard.hasExplicitDoubleTapIntent(effectiveIntent)) return null
+        if (isExplicitRetryOrRepeatUtterance(normIntent)) return null
+        if (LiveBackActionBudget.parseBackIntent(effectiveIntent).mode == LiveBackActionBudget.BackIntentMode.RETURN_TO_APP_ROOT) {
+            return null
+        }
+
+        val normLabel = LiveElementMatcher.normalizeDynamicText(targetLabel)
+        val normScope = scope.trim().lowercase().ifEmpty { "auto" }
+        val blocked = synchronized(tapGuardLock) {
+            if (lastTapAtMs <= 0L || (nowMs - lastTapAtMs) > DUPLICATE_SINGLE_TAP_WINDOW_MS) {
+                return@synchronized false
+            }
+            if (lastTapUtteranceNorm != normIntent) return@synchronized false
+            if (lastTapScope.isNotEmpty() && lastTapScope != normScope) return@synchronized false
+            val sameLabel = normLabel.isNotEmpty() && lastTapLabelNorm.isNotEmpty() && normLabel == lastTapLabelNorm
+            val hasBothCoords = tapPx != null && tapPy != null && lastTapPx != null && lastTapPy != null
+            if (hasBothCoords) {
+                kotlin.math.abs(tapPx - lastTapPx!!) <= DUPLICATE_SINGLE_TAP_RADIUS_PX &&
+                    kotlin.math.abs(tapPy - lastTapPy!!) <= DUPLICATE_SINGLE_TAP_RADIUS_PX
+            } else {
+                sameLabel
+            }
+        }
+        if (!blocked) return null
+        return LiveActionExecutionResult(
+            summaryLabel = "Tap ganda dicegah",
+            responseJson = JSONObject()
+                .put("ok", false)
+                .put("blockedByIntentGuard", true)
+                .put("duplicateTapBlocked", true)
+                .put("category", "DUPLICATE_SINGLE_TAP")
+                .put("matchedLabel", targetLabel)
+                .put(
+                    "error",
+                    "BLOCKED_DUPLICATE_SINGLE_TAP: Target '$targetLabel' baru saja diketuk untuk perintah yang sama. Dilarang mengetuk dua kali tanpa perintah eksplisit — biarkan kursor diam di titik terakhir.",
+                ),
+        )
+    }
+
+    private fun recordSuccessfulSingleTap(
+        effectiveIntent: String,
+        targetLabel: String,
+        tapPx: Int?,
+        tapPy: Int?,
+        scope: String = "auto",
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val normIntent = LiveFastCommandRouter.normalizeUtterance(effectiveIntent)
+        if (normIntent.isEmpty()) return
+        synchronized(tapGuardLock) {
+            lastTapUtteranceNorm = normIntent
+            lastTapLabelNorm = LiveElementMatcher.normalizeDynamicText(targetLabel)
+            lastTapScope = scope.trim().lowercase().ifEmpty { "auto" }
+            lastTapPx = tapPx
+            lastTapPy = tapPy
+            lastTapAtMs = nowMs
+        }
+    }
+
+    private fun isExplicitRetryOrRepeatUtterance(norm: String): Boolean {
+        return RETRY_REPEAT_TOKENS.any { token ->
+            LiveElementMatcher.containsWholePhrase(norm, token)
+        }
+    }
+
     suspend fun executeStep(name: String, argsJson: String): LiveHarnessStepOutcome {
         return executeStepInternal(name, argsJson, skipPostObserve = false, intentOverride = "")
     }
@@ -211,8 +295,29 @@ internal class LiveHarnessOrchestrator(
                         } else {
                             null
                         }
-                        guardBlocked ?: withAccessibility("Tap ($labelX, $labelY)") { activeSvc ->
-                            activeSvc.tapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                        val dupBlocked = checkDuplicateSingleTap(
+                            effectiveIntent = effectiveIntent,
+                            targetLabel = peek?.hitLabel.orEmpty(),
+                            tapPx = peek?.px ?: px?.roundToInt(),
+                            tapPy = peek?.py ?: py?.roundToInt(),
+                            scope = scope,
+                        )
+                        if (dupBlocked != null) {
+                            dupBlocked
+                        } else {
+                            guardBlocked ?: withAccessibility("Tap ($labelX, $labelY)") { activeSvc ->
+                                activeSvc.tapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                            }.also { tapOutcome ->
+                                if (tapOutcome.responseJson.optBoolean("ok", false)) {
+                                    recordSuccessfulSingleTap(
+                                        effectiveIntent = effectiveIntent,
+                                        targetLabel = peek?.hitLabel.orEmpty(),
+                                        tapPx = peek?.px ?: px?.roundToInt(),
+                                        tapPy = peek?.py ?: py?.roundToInt(),
+                                        scope = scope,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -687,7 +792,7 @@ internal class LiveHarnessOrchestrator(
                 snapshot = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
             } else {
                 var waitedMs = 0L
-                val pollStepMs = 50L
+                val pollStepMs = 30L
                 while (waitedMs < settleMs) {
                     val chunk = minOf(pollStepMs, settleMs - waitedMs)
                     runtime.settleDelayFn(chunk)
@@ -830,11 +935,28 @@ internal class LiveHarnessOrchestrator(
             if (accuracyDecision.blocked) {
                 return LiveHarnessStepOutcome(result = buildBlockedIntentResult(accuracyDecision))
             }
+            val dupBlocked = checkDuplicateSingleTap(
+                effectiveIntent = effectiveIntent,
+                targetLabel = targetLabel,
+                tapPx = prevSnapshot.px,
+                tapPy = prevSnapshot.py,
+                scope = scope,
+            )
+            if (dupBlocked != null) {
+                return LiveHarnessStepOutcome(result = dupBlocked)
+            }
         }
         val firstRes = runCatching { svc.tapNodeByIndex(index) }.getOrElse { err ->
             JSONObject().put("ok", false).put("error", err.message ?: "Gagal mengetuk elemen.")
         }
         if (firstRes.optBoolean("ok", false)) {
+            recordSuccessfulSingleTap(
+                effectiveIntent = effectiveIntent,
+                targetLabel = prevSnapshot?.bestLabel ?: firstRes.optString("matched"),
+                tapPx = prevSnapshot?.px,
+                tapPy = prevSnapshot?.py,
+                scope = scope,
+            )
             return LiveHarnessStepOutcome(
                 result = LiveActionExecutionResult(summaryLabel = "Tap elemen #$index", responseJson = firstRes),
             )
@@ -900,6 +1022,16 @@ internal class LiveHarnessOrchestrator(
                             JSONObject().put("ok", false).put("error", err.message ?: "Retry tap gagal.")
                         }
                         if (retryRes.optBoolean("ok", false)) {
+                            val recoveredMatch = retryRes.optString("matched")
+                                .ifBlank { recoveredNode?.bestLabel.orEmpty() }
+                                .ifBlank { labelToFind }
+                            recordSuccessfulSingleTap(
+                                effectiveIntent = effectiveIntent,
+                                targetLabel = recoveredMatch,
+                                tapPx = recoveredNode?.px ?: prevSnapshot?.px,
+                                tapPy = recoveredNode?.py ?: prevSnapshot?.py,
+                                scope = scope,
+                            )
                             return LiveHarnessStepOutcome(
                                 result = LiveActionExecutionResult(
                                     summaryLabel = "Tap \"$labelToFind\"",
@@ -965,11 +1097,29 @@ internal class LiveHarnessOrchestrator(
             }
         }
 
+        val dupBlocked = checkDuplicateSingleTap(
+            effectiveIntent = effectiveIntent,
+            targetLabel = labelToCheck,
+            tapPx = previewInfo?.rect?.centerX(),
+            tapPy = previewInfo?.rect?.centerY(),
+            scope = scope,
+        )
+        if (dupBlocked != null) {
+            return LiveHarnessStepOutcome(result = dupBlocked)
+        }
+
         val firstRes = runCatching { svc.tapElementByText(query, scope = scope, userIntent = effectiveIntent) }.getOrElse { err ->
             JSONObject().put("ok", false).put("error", err.message ?: "Gagal mengetuk elemen.")
         }
         if (firstRes.optBoolean("ok", false)) {
             val matched = firstRes.optString("matched").ifBlank { query }
+            recordSuccessfulSingleTap(
+                effectiveIntent = effectiveIntent,
+                targetLabel = matched,
+                tapPx = previewInfo?.rect?.centerX(),
+                tapPy = previewInfo?.rect?.centerY(),
+                scope = scope,
+            )
             return LiveHarnessStepOutcome(
                 result = LiveActionExecutionResult(summaryLabel = "Tap \"$matched\"", responseJson = firstRes),
             )
@@ -1015,6 +1165,13 @@ internal class LiveHarnessOrchestrator(
             }
             if (retryRes.optBoolean("ok", false)) {
                 val matched = retryRes.optString("matched").ifBlank { query }
+                recordSuccessfulSingleTap(
+                    effectiveIntent = effectiveIntent,
+                    targetLabel = matched,
+                    tapPx = retryInfo?.rect?.centerX(),
+                    tapPy = retryInfo?.rect?.centerY(),
+                    scope = scope,
+                )
                 return LiveHarnessStepOutcome(
                     result = LiveActionExecutionResult(summaryLabel = "Tap \"$matched\"", responseJson = retryRes),
                     retried = true,
@@ -1927,5 +2084,12 @@ internal class LiveHarnessOrchestrator(
             }
             return wrapper
         }
+
+        internal const val DUPLICATE_SINGLE_TAP_WINDOW_MS = 2_500L
+        internal const val DUPLICATE_SINGLE_TAP_RADIUS_PX = 48
+        private val RETRY_REPEAT_TOKENS = listOf(
+            "ulangi", "ulang", "coba lagi", "klik lagi", "tap lagi", "ketuk lagi",
+            "retry", "try again", "tap again", "click again", "lagi", "sekali lagi",
+        )
     }
 }

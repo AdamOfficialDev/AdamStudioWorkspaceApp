@@ -151,6 +151,8 @@ internal data class LiveSettingsSnapshot(
 )
 
 internal fun bandwidthProfileLabel(fps: Int, jpegQuality: Int, maxEdgePx: Int): String {
+    if (fps >= 24) return "Real-Time"
+    if (fps >= 10) return "Ultra"
     val score = fps * 2 + when {
         jpegQuality >= 80 -> 3
         jpegQuality >= 60 -> 2
@@ -1787,21 +1789,22 @@ internal fun LiveSessionSettingsPanel(
                     accent = colors.primary,
                     badge = profileLabel,
                 ) {
-                    Row(
+                    StudioBalancedGrid(
+                        items = LiveModelCatalog.FPS_OPTIONS,
+                        columns = 4,
+                        horizontalSpacing = 6.dp,
+                        verticalSpacing = 6.dp,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LiveModelCatalog.FPS_OPTIONS.forEach { fps ->
-                            OptionChip48(
-                                label = "$fps FPS",
-                                selected = snapshot.streamFps == fps,
-                                enabled = editable,
-                                onClick = { onSelectFps(fps) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("live_fps_option_$fps"),
-                            )
-                        }
+                    ) { fps ->
+                        OptionChip48(
+                            label = "$fps FPS",
+                            selected = snapshot.streamFps == fps,
+                            enabled = editable,
+                            onClick = { onSelectFps(fps) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_fps_option_$fps"),
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1836,7 +1839,7 @@ internal fun LiveSessionSettingsPanel(
                         }
                     }
                     Text(
-                        text = "FPS & Resolusi mengatur ketajaman dan beban bandwidth berbagi layar (untuk sinyal lemah, pilih 1 FPS · 512px agar suara tetap mulus). Kualitas JPEG berlaku pada WebSocket.",
+                        text = "FPS hingga 30 FPS mengirim layar real-time non-stop melalui WebRTC VideoTrack (jalur WebSocket memakai latest-frame-wins agar audio tetap lancar). Untuk sinyal lemah, pilih 1–2 FPS · 512px.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.mutedForeground,
                     )
