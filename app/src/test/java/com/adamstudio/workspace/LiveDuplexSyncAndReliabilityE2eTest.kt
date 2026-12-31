@@ -85,7 +85,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [35])
 class LiveDuplexSyncAndReliabilityE2eTest {
 
     private lateinit var app: Application
@@ -342,7 +342,7 @@ class LiveDuplexSyncAndReliabilityE2eTest {
             val webRtcTransport = FakeTransport(ownsAudioPipeline = true, supportsRawVideoTrack = true, supportsTextInput = false)
             val wsTransport = FakeTransport(ownsAudioPipeline = false, supportsRawVideoTrack = false, supportsTextInput = true)
             val missionStarted = CountDownLatch(1)
-            val missionCancelled = AtomicBoolean(false)
+            val missionCancelledLatch = CountDownLatch(1)
 
             val executor = object : LiveDeviceActionExecutor(app) {
                 override suspend fun execute(name: String, argsJson: String): LiveActionExecutionResult {
@@ -351,7 +351,7 @@ class LiveDuplexSyncAndReliabilityE2eTest {
                         try {
                             awaitCancellation()
                         } catch (e: kotlinx.coroutines.CancellationException) {
-                            missionCancelled.set(true)
+                            missionCancelledLatch.countDown()
                             throw e
                         }
                     }
@@ -414,14 +414,20 @@ class LiveDuplexSyncAndReliabilityE2eTest {
             runCurrent()
             webRtcTransport.lastCallbacks!!.onInterrupted()
             runCurrent()
-            assertFalse("Spurious echo interrupt during model speech must NOT cancel duplex UI mission", missionCancelled.get())
+            assertFalse(
+                "Spurious echo interrupt during model speech must NOT cancel duplex UI mission",
+                missionCancelledLatch.await(150, TimeUnit.MILLISECONDS),
+            )
 
             // Simulate REAL user speech barge-in (activeUserTranscriptId!=null) -> MUST cancel the mission!
             webRtcTransport.lastCallbacks!!.onInputTranscription("berhenti dulu", finished = false)
             runCurrent()
             webRtcTransport.lastCallbacks!!.onInterrupted()
             runCurrent()
-            assertTrue("Real user speech interrupt MUST cancel duplex UI mission", missionCancelled.get())
+            assertTrue(
+                "Real user speech interrupt MUST cancel duplex UI mission",
+                missionCancelledLatch.await(1, TimeUnit.SECONDS),
+            )
 
             // Unit verification for Bidi vs Duplex helper parity.
             assertFalse(
