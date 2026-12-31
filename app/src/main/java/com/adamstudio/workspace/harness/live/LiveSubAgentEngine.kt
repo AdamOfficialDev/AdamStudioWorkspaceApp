@@ -50,6 +50,8 @@ internal object LiveSubAgentEngine {
         "double_tap",
         "swipe_scroll",
         "drag_swipe",
+        "execute_action_batch",
+        "draw_strokes",
         "type_text",
         "press_key",
         "global_action",
@@ -566,7 +568,7 @@ internal object LiveSubAgentEngine {
             }
             val actionSignature = "$fgPkg|$curFingerprint|$plannedTool|${plannedArgs.toString().take(120)}"
             if (actionSignature in failedActionsInPkg &&
-                plannedTool !in setOf("observe_screen", "swipe_scroll", "drag_swipe", "scroll_until_found", "wait_ms")
+                plannedTool !in setOf("observe_screen", "swipe_scroll", "drag_swipe", "execute_action_batch", "draw_strokes", "scroll_until_found", "wait_ms")
             ) {
                 finalSummary = "Menghindari pengulangan aksi gagal yang sama ($plannedTool)."
                 break
@@ -666,6 +668,20 @@ internal object LiveSubAgentEngine {
                     .apply {
                         val err = stepRes.responseJson.optString("error")
                         if (!stepOk && err.isNotBlank()) put("error", err.take(180))
+                        if (stepRes.responseJson.has("executedCount")) {
+                            put("executedCount", stepRes.responseJson.optInt("executedCount"))
+                            put("totalCount", stepRes.responseJson.optInt("totalCount"))
+                        }
+                        if (stepRes.responseJson.has("strokesCompleted")) {
+                            put("strokesCompleted", stepRes.responseJson.optInt("strokesCompleted"))
+                            put("totalStrokes", stepRes.responseJson.optInt("totalStrokes"))
+                        }
+                        if (stepRes.responseJson.has("stoppedAtIndex")) {
+                            put("stoppedAtIndex", stepRes.responseJson.optInt("stoppedAtIndex"))
+                        }
+                        if (stepRes.responseJson.has("stoppedAtStrokeIndex")) {
+                            put("stoppedAtStrokeIndex", stepRes.responseJson.optInt("stoppedAtStrokeIndex"))
+                        }
                     },
             )
             currentCoroutineContext().ensureActive()
@@ -675,6 +691,7 @@ internal object LiveSubAgentEngine {
                 openAlreadyVerified -> 90L
                 plannedTool == "open_app" -> 260L
                 plannedTool == "global_action" -> 140L
+                plannedTool == "execute_action_batch" || plannedTool == "draw_strokes" -> 220L
                 plannedTool == "swipe_scroll" || plannedTool == "scroll_until_found" || plannedTool == "drag_swipe" -> 130L
                 else -> 100L
             }
@@ -936,6 +953,8 @@ internal object LiveSubAgentEngine {
     private fun humanizeSubStep(tool: String): String = when (tool) {
         "tap_node", "tap_element", "tap_screen" -> "Mengetuk…"
         "drag_swipe" -> "Menggeser…"
+        "execute_action_batch" -> "Menjalankan batch…"
+        "draw_strokes" -> "Menggambar…"
         "swipe_scroll", "scroll_until_found" -> "Menggulir…"
         "type_text" -> "Mengetik…"
         "press_key" -> "Tombol…"
@@ -1011,6 +1030,8 @@ internal object LiveSubAgentEngine {
             if (scrollContainers != null && scrollContainers.length() > 0) {
                 appendLine("SCROLL_CONTAINERS: $scrollContainers")
             }
+            val surfaceHint = LiveCanvasAndBatchPlanner.classifyDisplaySurfaceHint(screenDump)
+            appendLine(surfaceHint.promptLine)
             appendLine("RULES:")
             appendLine("0) STRICT INTENT & HARD STOP BOUNDARY (NO EXTRA ACTIONS): Listen -> execute ONLY what GOAL explicitly asks -> STOP IMMEDIATELY (done=true). If GOAL only asks to open/view/enter a page, tab, or list (e.g. 'buka update available', 'masuk ke manage app', 'lihat downloads'), return done=true THE INSTANT that page is visibly open! NEVER click bulk/commit/action buttons inside it (e.g. 'Update all', 'Download all', 'Install all', 'Delete all', 'Clear all', 'Buy', 'Pay', 'Send', 'Post', 'Submit', 'Confirm') unless GOAL explicitly requested BOTH the action verb AND scope (e.g. 'masuk ke update available terus update all'). NEVER tap unrequested options (e.g. NEVER tap 'New Incognito tab'/'Tab Samaran' when asked for 'New tab'; NEVER tap a single row 'X'/'Cancel' when asked to 'cancel all'/'cancel semua'). Inside a browser showing a website (hasWebContent=true or activePageHost non-empty), search INSIDE the webpage (zone='webview_content' / inWebView=true), NOT the URL/omnibox bar (zone='omnibox'), unless GOAL explicitly asks to visit a URL or search the browser bar.")
             appendLine("1) done=true ONLY when the exact GOAL is visibly confirmed on screen (e.g., target page opened for navigation goals; desired time/option checked=true/false for mutation goals). Never press Save/OK with wrong/default values, and never take an extra step after a navigation goal is already on screen.")
@@ -1021,13 +1042,14 @@ internal object LiveSubAgentEngine {
                 appendLine("NAV_STATE: $navStateSummary")
             }
             appendLine("5) ANDROID SWITCHES, SPINNERS, BROWSER SCOPE, SMART 3-MODE BACK & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. If a switch shows a loading spinner or async update (e.g., WhatsApp Read receipts), NEVER tap it a second time — call wait_ms(500) and verify 'checked' actually matches the goal before returning done=true! When a browser displays a website (hasWebContent=true), default scope is ALWAYS 'content' (zone='webview_content'); NEVER tap duplicate browser toolbar icons (zone='browser_chrome'/'omnibox') unless GOAL explicitly asks for the browser shell (then pass scope='chrome'). SMART BACK (see NAV_STATE): SINGLE_STEP = strictly 1x back; EXPLICIT_COUNT = exact requested count; RETURN_TO_APP_ROOT = if rootShortcut is available in primary bottom/top nav tap that shortcut tab directly, otherwise press global_action('back') step-by-step verifying screenAfter until atLikelyRoot=true (or requested root tab visible) and STOP immediately (NEVER leave the app or press through an exit-confirmation dialog). After finishing the goal, STOP immediately and leave the cursor resting at the last clicked coordinate (never tap extra headers or unrelated rows, and NEVER call double_tap without explicit tap/click verb). Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
+            appendLine("6) DYNAMIC STRATEGY ROUTING (ZERO HARDCODING — choose strictly from GOAL + SURFACE_HINT): (a) UI_NAVIGATE (default for rich node trees): tap_node/tap_element/swipe_scroll one step at a time. (b) BATCH_SEQUENCE (repetitive multi-cell grids, boards, puzzles, repeated coordinate taps): plan a verified sequence once and execute via execute_action_batch(actions=[...], coord_space='normalized', snap_to_node=false), then verify the fresh frame on the next step (1 batch counts as 1 step). (c) FREEFORM_CANVAS (drawing, sketching, handwriting, vector shapes): define target_region enclosing ONLY the drawable canvas (exclude toolbars!) and execute multi-point polylines via draw_strokes(strokes=[...], target_region={...}, smooth=true|false), then inspect the fresh frame to refine or stop. Always pass snap_to_node=false on tap_screen when hitting exact cells or visual canvas pixels.")
             if (unchangedScreenStreak > 0) {
-                appendLine("WARNING: Screen unchanged for $unchangedScreenStreak step(s)! Switch strategy immediately: drag_swipe inside target pixelBounds with longer travel, match correct scrollAxis (left/right vs up/down), dismiss_keyboard, or tap_screen(x,y,coord_space='normalized').")
+                appendLine("WARNING: Screen unchanged for $unchangedScreenStreak step(s)! Switch strategy immediately: drag_swipe inside target pixelBounds with longer travel, match correct scrollAxis (left/right vs up/down), dismiss_keyboard, or tap_screen(x,y,coord_space='normalized',snap_to_node=false).")
             }
             if (parseWarning.isNotBlank()) {
                 appendLine("FORMAT FIX: $parseWarning")
             }
-            appendLine("TOOLS: tap_mark(id), tap_node(index,scope='auto'|'content'|'chrome'|'overlay'), tap_element(text,scope='auto'|'content'|'chrome'|'overlay'), tap_screen(x,y,coord_space='normalized',scope=... | px,py,coord_space='pixel'|'frame_pixel'), drag_swipe(start_x,start_y,end_x,end_y,coord_space='normalized',duration_ms | start_px,start_py,end_px,end_py,coord_space='pixel'|'frame_pixel'), swipe_scroll(direction,amount), type_text(text,target_index,clear_existing,press_enter), long_press, double_tap, press_key(key), global_action(action), scroll_until_found(query,direction,amount,max_scrolls,tap_if_found), wait_and_tap(query,timeout_ms), search_in_app(app_name,query), open_app(app_name), wait_ms(ms).")
+            appendLine("TOOLS: tap_mark(id), tap_node(index,scope='auto'|'content'|'chrome'|'overlay'), tap_element(text,scope='auto'|'content'|'chrome'|'overlay'), tap_screen(x,y,coord_space='normalized',scope=...,snap_to_node=true|false | px,py,coord_space='pixel'|'frame_pixel'), drag_swipe(start_x,start_y,end_x,end_y,coord_space='normalized',duration_ms | start_px,start_py,end_px,end_py,coord_space='pixel'|'frame_pixel'), execute_action_batch(actions,coord_space='normalized',default_delay_ms=90,snap_to_node=false), draw_strokes(strokes,target_region={left,top,right,bottom,coord_space},coord_space='normalized',stroke_duration_ms=450,pause_between_strokes_ms=80,smooth=true|false), swipe_scroll(direction,amount), type_text(text,target_index,clear_existing,press_enter), long_press, double_tap, press_key(key), global_action(action), scroll_until_found(query,direction,amount,max_scrolls,tap_if_found), wait_and_tap(query,timeout_ms), search_in_app(app_name,query), open_app(app_name), wait_ms(ms).")
             appendLine("HISTORY: $recentHistory")
             if (failedSignatures.isNotEmpty()) {
                 appendLine("AVOID FAILED: ${failedSignatures.joinToString("; ")}")

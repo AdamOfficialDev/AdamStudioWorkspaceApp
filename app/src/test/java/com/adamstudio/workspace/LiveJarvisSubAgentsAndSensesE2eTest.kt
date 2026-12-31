@@ -304,11 +304,11 @@ class LiveJarvisSubAgentsAndSensesE2eTest {
     }
 
     @Test
-    fun `51 tools parity, legacy AppSettings JSON deserialization, and JarvisMemoryStore CRUD work cleanly`() = runTest {
-        assertEquals(51, LiveToolRegistry.DESCRIPTORS.size)
-        assertEquals(51, LiveDeviceActionExecutor.ALL_CANONICAL_TOOLS.size)
-        assertEquals(51, GeminiLiveProtocol.buildDeviceControlToolsJson().getJSONObject(0).getJSONArray("functionDeclarations").length())
-        assertEquals(51, GeminiLiveInteractionsProtocol.buildToolsJsonArray().length())
+    fun `53 tools parity, legacy AppSettings JSON deserialization, and JarvisMemoryStore CRUD work cleanly`() = runTest {
+        assertEquals(53, LiveToolRegistry.DESCRIPTORS.size)
+        assertEquals(53, LiveDeviceActionExecutor.ALL_CANONICAL_TOOLS.size)
+        assertEquals(53, GeminiLiveProtocol.buildDeviceControlToolsJson().getJSONObject(0).getJSONArray("functionDeclarations").length())
+        assertEquals(53, GeminiLiveInteractionsProtocol.buildToolsJsonArray().length())
         assertTrue(LiveToolRegistry.resolve("global_action")!!.description.contains("split_screen"))
 
         // Legacy JSON missing all Phase 2 J.A.R.V.I.S. fields must deserialize with safe defaults.
@@ -779,7 +779,7 @@ class LiveJarvisSubAgentsAndSensesE2eTest {
             val cfg = requireNotNull(capturedConfig) { "capturedConfig should be populated after startLiveSession" }
             assertTrue(cfg.systemInstruction.contains("CURRENT LIVE CAPABILITIES"))
             assertTrue(cfg.systemInstruction.contains("Coding Kotlin"))
-            assertTrue(cfg.systemInstruction.contains("51 TOOLS"))
+            assertTrue(cfg.systemInstruction.contains("53 TOOLS"))
 
             val cb = requireNotNull(capturedCallbacks) { "capturedCallbacks should be populated after connect" }
             cb.onSetupComplete()

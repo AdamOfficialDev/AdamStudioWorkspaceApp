@@ -23,7 +23,9 @@ import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.LiveFailureKind
 import com.adamstudio.workspace.harness.live.LiveElementMatcher
 import com.adamstudio.workspace.harness.live.LiveGeometryGuard
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -2005,6 +2007,24 @@ open class LiveDeviceControlService : AccessibilityService() {
         py: Double? = null,
         coordSpace: String? = null,
         durationMs: Long = 80L,
+    ): JSONObject = tapAtWithOptions(
+        x = x,
+        y = y,
+        px = px,
+        py = py,
+        coordSpace = coordSpace,
+        durationMs = durationMs,
+        snapToNode = true,
+    )
+
+    open suspend fun tapAtWithOptions(
+        x: Double? = null,
+        y: Double? = null,
+        px: Double? = null,
+        py: Double? = null,
+        coordSpace: String? = null,
+        durationMs: Long = 80L,
+        snapToNode: Boolean = true,
     ): JSONObject {
         val metrics = resolveActiveDisplayMetrics()
         val screenW = metrics.widthPx.coerceAtLeast(320)
@@ -2045,15 +2065,27 @@ open class LiveDeviceControlService : AccessibilityService() {
                 )
         }
 
-        val candidates = collectClickableCandidates(screenW, screenH)
-        val snap = LiveGeometryGuard.snapPointToNearbyClickable(
-            px = resolved.px,
-            py = resolved.py,
-            candidates = candidates,
-            screenW = screenW,
-            screenH = screenH,
-            densityDpi = metrics.densityDpi,
-        )
+        val snap = if (snapToNode) {
+            val candidates = collectClickableCandidates(screenW, screenH)
+            LiveGeometryGuard.snapPointToNearbyClickable(
+                px = resolved.px,
+                py = resolved.py,
+                candidates = candidates,
+                screenW = screenW,
+                screenH = screenH,
+                densityDpi = metrics.densityDpi,
+            )
+        } else {
+            LiveGeometryGuard.SnapResult(
+                px = resolved.px,
+                py = resolved.py,
+                snapped = false,
+                dx = 0,
+                dy = 0,
+                label = "",
+                targetRect = null,
+            )
+        }
         val targetLabel = snap.label.ifBlank { findBestNodeAtPixel(snap.px, snap.py) }
         val origin = recordUnifiedTapDiagnostics(
             tool = if (durationMs >= 450L) "long_press" else "tap_screen",
@@ -2086,6 +2118,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         val result = tapPixel(snap.px, snap.py, durationMs)
             .put("coordSpaceUsed", resolved.coordSpace.wireName)
             .put("snapped", snap.snapped)
+            .put("snapToNode", snapToNode)
             .put("overlayOriginPx", "${origin.first},${origin.second}")
             .apply {
                 if (snap.snapped) {
@@ -3136,6 +3169,417 @@ open class LiveDeviceControlService : AccessibilityService() {
             .put("coordSpaceUsed", resolvedStart.coordSpace.wireName)
             .put("durationMs", boundedMs)
             .apply { if (!ok) put("error", "Gesture geser gagal dijalankan sistem.") }
+    }
+
+    /**
+     * Executes a validated sequence of actions (`tap`, `double_tap`, `long_press`, `drag`, `wait`)
+     * in one round-trip with strict per-action safety checkpoints (privacy screen, foreground app
+     * switch, display orientation change, and coroutine cancellation).
+     */
+    open suspend fun executeActionBatch(
+        actionsRaw: JSONArray?,
+        defaultCoordSpace: String? = null,
+        defaultDelayMs: Long = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.DEFAULT_BATCH_DELAY_MS,
+        defaultSnapToNode: Boolean = false,
+        delayFn: suspend (Long) -> Unit = { delay(it) },
+    ): JSONObject {
+        val parse = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.parseBatchActions(
+            actionsRaw = actionsRaw,
+            defaultCoordSpace = defaultCoordSpace,
+            defaultDelayMs = defaultDelayMs,
+            defaultSnapToNode = defaultSnapToNode,
+        )
+        if (parse is com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.BatchParseResult.Invalid) {
+            return JSONObject()
+                .put("ok", false)
+                .put("executedCount", 0)
+                .put("totalCount", actionsRaw?.length() ?: 0)
+                .put("error", parse.error)
+        }
+        val actions = (parse as com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.BatchParseResult.Valid).actions
+        val initialMetrics = resolveActiveDisplayMetrics()
+        val initialOrientation = initialMetrics.orientation
+        val initialPkg = getCurrentForegroundPackage().trim()
+        if (com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(initialPkg)) {
+            return JSONObject()
+                .put("ok", false)
+                .put("abortedBySensitiveScreen", true)
+                .put("executedCount", 0)
+                .put("totalCount", actions.size)
+                .put("stoppedAtIndex", 0)
+                .put("error", "Batch dihentikan karena layar sensitif sedang aktif.")
+        }
+
+        var executedCount = 0
+        var abortedBySensitive = false
+        var abortedByAppSwitch = false
+        var orientationChanged = false
+        var stoppedAtIndex = -1
+        var stopError: String? = null
+        val stepErrors = JSONArray()
+
+        for ((idx, action) in actions.withIndex()) {
+            currentCoroutineContext().ensureActive()
+
+            val curPkg = getCurrentForegroundPackage().trim()
+            if (com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(curPkg)) {
+                abortedBySensitive = true
+                stoppedAtIndex = idx
+                stopError = "Batch dihentikan di aksi #$idx karena layar sensitif aktif ($curPkg)."
+                break
+            }
+            if (initialPkg.isNotBlank() && curPkg.isNotBlank() && !curPkg.equals(initialPkg, ignoreCase = true)) {
+                abortedByAppSwitch = true
+                stoppedAtIndex = idx
+                stopError = "Batch dihentikan di aksi #$idx karena aplikasi berpindah dari $initialPkg ke $curPkg."
+                break
+            }
+            val curMetrics = resolveActiveDisplayMetrics()
+            if (curMetrics.orientation != initialOrientation) {
+                orientationChanged = true
+                stoppedAtIndex = idx
+                stopError = "Batch dihentikan di aksi #$idx karena orientasi layar berubah ($initialOrientation -> ${curMetrics.orientation})."
+                break
+            }
+
+            LiveDeviceControlBridge.markAiGestureDispatch(1_200L)
+            val outcome = when (action.type) {
+                com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.BatchActionType.WAIT -> {
+                    if (action.waitMs > 0L) delayFn(action.waitMs)
+                    JSONObject().put("ok", true)
+                }
+                com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.BatchActionType.TAP -> tapAtWithOptions(
+                    x = action.x,
+                    y = action.y,
+                    px = action.px,
+                    py = action.py,
+                    coordSpace = action.coordSpace,
+                    durationMs = action.durationMs ?: com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.DEFAULT_TAP_DURATION_MS,
+                    snapToNode = action.snapToNode,
+                )
+                com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.BatchActionType.DOUBLE_TAP -> doubleTapAt(
+                    x = action.x,
+                    y = action.y,
+                    px = action.px,
+                    py = action.py,
+                    coordSpace = action.coordSpace,
+                )
+                com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.BatchActionType.LONG_PRESS -> tapAtWithOptions(
+                    x = action.x,
+                    y = action.y,
+                    px = action.px,
+                    py = action.py,
+                    coordSpace = action.coordSpace,
+                    durationMs = action.durationMs ?: com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.DEFAULT_LONG_PRESS_DURATION_MS,
+                    snapToNode = action.snapToNode,
+                )
+                com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.BatchActionType.DRAG -> dragGestureCalibrated(
+                    startX = action.x,
+                    startY = action.y,
+                    endX = action.endX,
+                    endY = action.endY,
+                    startPx = action.px,
+                    startPy = action.py,
+                    endPx = action.endPx,
+                    endPy = action.endPy,
+                    coordSpace = action.coordSpace,
+                    durationMs = action.durationMs ?: com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.DEFAULT_DRAG_DURATION_MS,
+                )
+            }
+
+            if (!outcome.optBoolean("ok", false)) {
+                stoppedAtIndex = idx
+                val errMsg = outcome.optString("error").ifBlank { "Aksi ${action.type.wireName} pada indeks $idx gagal dijalankan." }
+                stopError = errMsg
+                stepErrors.put(JSONObject().put("index", idx).put("type", action.type.wireName).put("error", errMsg))
+                if (outcome.optBoolean("orientationMismatch", false)) orientationChanged = true
+                break
+            }
+            executedCount += 1
+            if (idx < actions.lastIndex && action.delayAfterMs > 0L) {
+                delayFn(action.delayAfterMs)
+            }
+        }
+
+        val allSucceeded = executedCount == actions.size && stopError == null
+        return JSONObject()
+            .put("ok", allSucceeded)
+            .put("executedCount", executedCount)
+            .put("totalCount", actions.size)
+            .put("partial", executedCount in 1 until actions.size)
+            .put("abortedBySensitiveScreen", abortedBySensitive)
+            .put("abortedByUserAppSwitch", abortedByAppSwitch)
+            .put("orientationMismatch", orientationChanged)
+            .put("orientation", initialOrientation)
+            .put("screenWidthPx", initialMetrics.widthPx)
+            .put("screenHeightPx", initialMetrics.heightPx)
+            .apply {
+                if (stoppedAtIndex >= 0) put("stoppedAtIndex", stoppedAtIndex)
+                if (!stopError.isNullOrBlank()) put("error", stopError)
+                if (stepErrors.length() > 0) put("stepErrors", stepErrors)
+            }
+    }
+
+    /**
+     * Draws one or more multi-point polylines/curves on the active screen via chunked
+     * `GestureDescription.StrokeDescription` chains (`continueStroke`), strictly bypassing node
+     * snapping and clamping points inside `targetRegion` when provided.
+     */
+    open suspend fun drawStrokes(
+        strokesRaw: JSONArray?,
+        targetRegionObj: JSONObject? = null,
+        coordSpace: String? = null,
+        defaultStrokeDurationMs: Long = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.DEFAULT_STROKE_DURATION_MS,
+        pauseBetweenStrokesMs: Long = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.DEFAULT_PAUSE_BETWEEN_STROKES_MS,
+        smooth: Boolean = true,
+        delayFn: suspend (Long) -> Unit = { delay(it) },
+    ): JSONObject {
+        val strokeParse = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.parseStrokes(
+            strokesRaw = strokesRaw,
+            defaultDurationMs = defaultStrokeDurationMs,
+        )
+        if (strokeParse is com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.StrokeParseResult.Invalid) {
+            return JSONObject()
+                .put("ok", false)
+                .put("strokesCompleted", 0)
+                .put("totalStrokes", strokesRaw?.length() ?: 0)
+                .put("error", strokeParse.error)
+        }
+        val strokes = (strokeParse as com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.StrokeParseResult.Valid).strokes
+
+        val initialMetrics = resolveActiveDisplayMetrics()
+        val screenW = initialMetrics.widthPx.coerceAtLeast(320)
+        val screenH = initialMetrics.heightPx.coerceAtLeast(320)
+        val initialOrientation = initialMetrics.orientation
+        val (frameW, frameH) = activeFrameDimensions()
+        val initialPkg = getCurrentForegroundPackage().trim()
+
+        if (com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(initialPkg)) {
+            return JSONObject()
+                .put("ok", false)
+                .put("abortedBySensitiveScreen", true)
+                .put("strokesCompleted", 0)
+                .put("totalStrokes", strokes.size)
+                .put("stoppedAtStrokeIndex", 0)
+                .put("error", "Menggambar dihentikan karena layar sensitif sedang aktif.")
+        }
+
+        val regionParse = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.parseTargetRegion(targetRegionObj)
+        val regionPx = when (regionParse) {
+            is com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.RegionParseResult.Absent -> null
+            is com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.RegionParseResult.Invalid -> {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("strokesCompleted", 0)
+                    .put("totalStrokes", strokes.size)
+                    .put("error", regionParse.error)
+            }
+            is com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.RegionParseResult.Valid -> {
+                val (resolvedRegion, err) = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.resolveTargetRegionToPx(
+                    region = regionParse.region,
+                    screenW = screenW,
+                    screenH = screenH,
+                    frameW = frameW,
+                    frameH = frameH,
+                )
+                if (resolvedRegion == null) {
+                    return JSONObject()
+                        .put("ok", false)
+                        .put("strokesCompleted", 0)
+                        .put("totalStrokes", strokes.size)
+                        .put("error", err ?: "target_region tidak valid.")
+                }
+                resolvedRegion
+            }
+        }
+
+        val resolvedStrokesPx = ArrayList<Pair<List<Pair<Float, Float>>, Long>>(strokes.size)
+        for ((sIdx, strokeSpec) in strokes.withIndex()) {
+            val ptsPx = ArrayList<Pair<Float, Float>>(strokeSpec.points.size)
+            for (pt in strokeSpec.points) {
+                val resolvedPt = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.resolveStrokePointToPixel(
+                    point = pt,
+                    regionPx = regionPx,
+                    coordSpaceRaw = coordSpace,
+                    screenW = screenW,
+                    screenH = screenH,
+                    frameW = frameW,
+                    frameH = frameH,
+                )
+                if (!resolvedPt.ok) {
+                    return JSONObject()
+                        .put("ok", false)
+                        .put("strokesCompleted", 0)
+                        .put("totalStrokes", strokes.size)
+                        .put("orientationMismatch", resolvedPt.orientationMismatch)
+                        .put("frameDimensionsMissing", resolvedPt.frameDimensionsMissing)
+                        .put("stoppedAtStrokeIndex", sIdx)
+                        .put("error", resolvedPt.error ?: "Titik pada stroke #$sIdx tidak valid.")
+                }
+                ptsPx.add(resolvedPt.px to resolvedPt.py)
+            }
+            resolvedStrokesPx.add(ptsPx to strokeSpec.durationMs)
+        }
+
+        val boundedPauseMs = pauseBetweenStrokesMs.coerceIn(0L, com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.MAX_PAUSE_BETWEEN_STROKES_MS)
+        val origin = cursorOverlayController?.getOverlayOriginPx() ?: (0 to 0)
+        var strokesCompleted = 0
+        var totalChunksDispatched = 0
+        var abortedBySensitive = false
+        var abortedByAppSwitch = false
+        var orientationChanged = false
+        var stoppedAtStrokeIndex = -1
+        var stoppedAtChunkIndex = -1
+        var stopError: String? = null
+
+        for ((sIdx, pair) in resolvedStrokesPx.withIndex()) {
+            val (pointsPx, strokeDurationMs) = pair
+            val chunks = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.chunkStrokePixels(
+                pointsPx = pointsPx,
+                totalDurationMs = strokeDurationMs,
+                strokeIndex = sIdx,
+            )
+            if (chunks.isEmpty()) continue
+
+            val firstPt = pointsPx.first()
+            cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
+            cursorOverlayController?.moveToAndAwait(firstPt.first, firstPt.second, awaitArrival = true, actionLabel = "")
+
+            var prevStrokeDesc: GestureDescription.StrokeDescription? = null
+            var strokeSucceeded = true
+
+            try {
+                for (chunk in chunks) {
+                    currentCoroutineContext().ensureActive()
+
+                    val curPkg = getCurrentForegroundPackage().trim()
+                    if (com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(curPkg)) {
+                        abortedBySensitive = true
+                        stoppedAtStrokeIndex = sIdx
+                        stoppedAtChunkIndex = chunk.chunkIndex
+                        stopError = "Menggambar dihentikan di stroke #$sIdx karena layar sensitif aktif ($curPkg)."
+                        strokeSucceeded = false
+                        break
+                    }
+                    if (initialPkg.isNotBlank() && curPkg.isNotBlank() && !curPkg.equals(initialPkg, ignoreCase = true)) {
+                        abortedByAppSwitch = true
+                        stoppedAtStrokeIndex = sIdx
+                        stoppedAtChunkIndex = chunk.chunkIndex
+                        stopError = "Menggambar dihentikan di stroke #$sIdx karena aplikasi berpindah dari $initialPkg ke $curPkg."
+                        strokeSucceeded = false
+                        break
+                    }
+                    val curMetrics = resolveActiveDisplayMetrics()
+                    if (curMetrics.orientation != initialOrientation) {
+                        orientationChanged = true
+                        stoppedAtStrokeIndex = sIdx
+                        stoppedAtChunkIndex = chunk.chunkIndex
+                        stopError = "Menggambar dihentikan di stroke #$sIdx karena orientasi layar berubah ($initialOrientation -> ${curMetrics.orientation})."
+                        strokeSucceeded = false
+                        break
+                    }
+
+                    val chunkStart = chunk.pointsPx.first()
+                    val chunkEnd = chunk.pointsPx.last()
+                    val path = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.buildGesturePath(
+                        pointsPx = chunk.pointsPx,
+                        smooth = smooth,
+                    )
+                    val strokeDesc = if (prevStrokeDesc != null && prevStrokeDesc.willContinue()) {
+                        runCatching {
+                            prevStrokeDesc.continueStroke(path, 0L, chunk.durationMs, chunk.willContinue)
+                        }.getOrElse {
+                            GestureDescription.StrokeDescription(path, 0L, chunk.durationMs, chunk.willContinue)
+                        }
+                    } else {
+                        GestureDescription.StrokeDescription(path, 0L, chunk.durationMs, chunk.willContinue)
+                    }
+
+                    LiveDeviceControlBridge.markAiGestureDispatch(chunk.durationMs + 900L)
+                    cursorOverlayController?.animateDragAlong(
+                        startPx = chunkStart.first,
+                        startPy = chunkStart.second,
+                        endPx = chunkEnd.first,
+                        endPy = chunkEnd.second,
+                        durationMs = chunk.durationMs,
+                        actionLabel = "Gambar",
+                    )
+
+                    val ok = dispatchGestureAsync(GestureDescription.Builder().addStroke(strokeDesc).build())
+                    if (!ok) {
+                        stoppedAtStrokeIndex = sIdx
+                        stoppedAtChunkIndex = chunk.chunkIndex
+                        stopError = "Gesture stroke #$sIdx (chunk #${chunk.chunkIndex}) ditolak atau dibatalkan oleh sistem."
+                        strokeSucceeded = false
+                        break
+                    }
+                    prevStrokeDesc = strokeDesc
+                    totalChunksDispatched += 1
+                }
+            } finally {
+                val endPt = pointsPx.last()
+                cursorOverlayController?.finishDrag(endPt.first, endPt.second)
+            }
+
+            if (!strokeSucceeded) break
+
+            strokesCompleted += 1
+            LiveDeviceControlBridge.recordCoordinateLog(
+                LiveCoordinateLogEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    tool = "draw_strokes",
+                    coordSpace = if (regionPx != null) "target_region_normalized" else (coordSpace ?: LiveGeometryGuard.CoordSpace.NORMALIZED.wireName),
+                    rawPx = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.roundCoord(pointsPx.first().first),
+                    rawPy = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.roundCoord(pointsPx.first().second),
+                    finalPx = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.roundCoord(pointsPx.last().first),
+                    finalPy = com.adamstudio.workspace.harness.live.LiveCanvasAndBatchPlanner.roundCoord(pointsPx.last().second),
+                    snapped = false,
+                    dx = 0,
+                    dy = 0,
+                    tappedElement = "",
+                    overlayMode = LiveDeviceControlBridge.cursorOverlayMode.value,
+                    overlayOriginX = origin.first,
+                    overlayOriginY = origin.second,
+                    orientation = initialOrientation,
+                    frameW = frameW,
+                    frameH = frameH,
+                ),
+            )
+            if (sIdx < resolvedStrokesPx.lastIndex && boundedPauseMs > 0L) {
+                delayFn(boundedPauseMs)
+            }
+        }
+
+        val allSucceeded = strokesCompleted == strokes.size && stopError == null
+        return JSONObject()
+            .put("ok", allSucceeded)
+            .put("strokesCompleted", strokesCompleted)
+            .put("totalStrokes", strokes.size)
+            .put("chunksDispatched", totalChunksDispatched)
+            .put("partial", strokesCompleted in 1 until strokes.size)
+            .put("snapped", false)
+            .put("smooth", smooth)
+            .put("abortedBySensitiveScreen", abortedBySensitive)
+            .put("abortedByUserAppSwitch", abortedByAppSwitch)
+            .put("orientationMismatch", orientationChanged)
+            .put("orientation", initialOrientation)
+            .put("screenWidthPx", screenW)
+            .put("screenHeightPx", screenH)
+            .apply {
+                if (regionPx != null) {
+                    put(
+                        "targetRegionPx",
+                        JSONObject()
+                            .put("left", regionPx.leftPx.toInt())
+                            .put("top", regionPx.topPx.toInt())
+                            .put("right", regionPx.rightPx.toInt())
+                            .put("bottom", regionPx.bottomPx.toInt()),
+                    )
+                }
+                if (stoppedAtStrokeIndex >= 0) put("stoppedAtStrokeIndex", stoppedAtStrokeIndex)
+                if (stoppedAtChunkIndex >= 0) put("stoppedAtChunkIndex", stoppedAtChunkIndex)
+                if (!stopError.isNullOrBlank()) put("error", stopError)
+            }
     }
 
     open suspend fun swipeDirection(direction: String, amount: String = "medium"): JSONObject {

@@ -256,7 +256,7 @@ class LiveAndroidHumanControlE2eTest {
     }
 
     @Test
-    fun `Android OS close_app protects host app, clear_recents taps Hapus semua, open_settings handles extended pages, and registry stays 51 tools`() = runBlocking {
+    fun `Android OS close_app protects host app, clear_recents taps Hapus semua, open_settings handles extended pages, and registry stays 53 tools`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
 
         // 1. close_app closes third-party app via Recents swipe-dismiss, while protecting Adam Studio's own host
@@ -384,14 +384,14 @@ class LiveAndroidHumanControlE2eTest {
         assertTrue(allowScore >= 85)
         assertTrue(whileUsingScore >= 85)
 
-        // 4. Registry contract remains locked at 51 canonical tools (including highlight_screen_area)
-        assertEquals(51, LiveToolRegistry.DESCRIPTORS.size)
+        // 4. Registry contract remains locked at 53 canonical tools (including highlight_screen_area, execute_action_batch, draw_strokes)
+        assertEquals(53, LiveToolRegistry.DESCRIPTORS.size)
         assertEquals(LiveToolRegistry.ALL_CANONICAL_NAMES, LiveDeviceActionExecutor.ALL_CANONICAL_TOOLS)
         val declCount = GeminiLiveProtocol.buildDeviceControlToolsJson()
             .getJSONObject(0)
             .getJSONArray("functionDeclarations")
             .length()
-        assertEquals(51, declCount)
+        assertEquals(53, declCount)
         assertTrue(LivePromptCatalog.DEFAULT_SYSTEM_INSTRUCTION.contains("close_app"))
     }
 

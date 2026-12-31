@@ -17,6 +17,8 @@ object LiveToolNames {
     const val PRESS_KEY = "press_key"
     const val DRAG_SWIPE = "drag_swipe"
     const val SWIPE_SCROLL = "swipe_scroll"
+    const val EXECUTE_ACTION_BATCH = "execute_action_batch"
+    const val DRAW_STROKES = "draw_strokes"
     const val GLOBAL_ACTION = "global_action"
     const val OPEN_APP = "open_app"
     const val LIST_APPS = "list_apps"

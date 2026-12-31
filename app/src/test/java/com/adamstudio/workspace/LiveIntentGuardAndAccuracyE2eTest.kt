@@ -582,7 +582,7 @@ class LiveIntentGuardAndAccuracyE2eTest {
 
     @Test
     fun promptsAndRegistry_enforceAntiOverreachTapNodeFirstAndNoLecturing() {
-        assertEquals(51, LiveToolRegistry.ALL_CANONICAL_NAMES.size)
+        assertEquals(53, LiveToolRegistry.ALL_CANONICAL_NAMES.size)
 
         val defaultPrompt = LivePromptCatalog.DEFAULT_SYSTEM_INSTRUCTION
         assertTrue(defaultPrompt.contains("ANTI-SOK-TAHU"))

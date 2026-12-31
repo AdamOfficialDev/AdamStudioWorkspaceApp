@@ -465,17 +465,17 @@ class SessionFullCycleLiveE2eVerificationTest {
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
-    fun `Portrait 1080x2400 axis detection, adaptive retry continuation, host-safe Android close_app, and 51-tool contract stay intact`() = runBlocking {
+    fun `Portrait 1080x2400 axis detection, adaptive retry continuation, host-safe Android close_app, and 53-tool contract stay intact`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
 
-        // 1. Canonical 51-tool registry invariant
-        assertEquals(51, LiveToolRegistry.DESCRIPTORS.size)
+        // 1. Canonical 53-tool registry invariant
+        assertEquals(53, LiveToolRegistry.DESCRIPTORS.size)
         assertEquals(LiveToolRegistry.ALL_CANONICAL_NAMES, LiveDeviceActionExecutor.ALL_CANONICAL_TOOLS)
         val declCount = GeminiLiveProtocol.buildDeviceControlToolsJson()
             .getJSONObject(0)
             .getJSONArray("functionDeclarations")
             .length()
-        assertEquals(51, declCount)
+        assertEquals(53, declCount)
 
         // 2. Portrait Accessibility dual-axis verification (Horizontal ViewPager2 + Vertical RecyclerView)
         val controller = Robolectric.buildService(LiveDeviceControlService::class.java).create()

@@ -634,8 +634,8 @@ class LiveUniversalIntelligenceE2eTest {
     }
 
     @Test
-    fun `tool registry preserves 51 canonical tools and exposes browser and scope params across protocols`() {
-        assertEquals(51, LiveToolRegistry.DESCRIPTORS.size)
+    fun `tool registry preserves 53 canonical tools and exposes browser and scope params across protocols`() {
+        assertEquals(53, LiveToolRegistry.DESCRIPTORS.size)
 
         val liveTools = GeminiLiveProtocol.buildDeviceControlToolsJson().toString()
         assertTrue(liveTools.contains("\"search_in_app\""))

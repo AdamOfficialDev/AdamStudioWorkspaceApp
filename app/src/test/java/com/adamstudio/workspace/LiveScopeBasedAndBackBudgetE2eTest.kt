@@ -38,9 +38,15 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class LiveScopeBasedAndBackBudgetE2eTest {
 
+    @org.junit.Before
+    fun setUp() {
+        LiveDeviceControlBridge.fallbackAppContext = null
+    }
+
     @After
     fun tearDown() {
         LiveDeviceControlBridge.setService(null)
+        LiveDeviceControlBridge.fallbackAppContext = null
     }
 
     @Test

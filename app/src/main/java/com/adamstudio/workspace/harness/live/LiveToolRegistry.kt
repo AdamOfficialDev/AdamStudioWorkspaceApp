@@ -4,7 +4,7 @@ import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import org.json.JSONArray
 
 /**
- * Single source of truth registry for all 51 canonical Gemini Live J.A.R.V.I.S. device-control,
+ * Single source of truth registry for all 53 canonical Gemini Live J.A.R.V.I.S. device-control,
  * sensory, and sub-agent tools plus backward-compatible aliases (`get_screen_elements` -> `observe_screen`).
  *
  * `GeminiLiveProtocol.buildDeviceControlToolsJson()` and `GeminiLiveInteractionsProtocol`
@@ -54,6 +54,7 @@ object LiveToolRegistry {
                 LiveToolParamSpec("py", "NUMBER", "Opsional: koordinat Y per-piksel fisik persis (mengikuti orientasi portrait/landscape aktif)."),
                 LiveToolParamSpec("coord_space", "STRING", "Opsional: 'pixel' (piksel layar fisik), 'frame_pixel' (piksel frame gambar), atau 'normalized' (0–1000)."),
                 LiveToolParamSpec("scope", "STRING", "Opsional: 'auto' (default Content-First), 'content' (isi web), 'chrome' (toolbar browser), 'overlay' (popup/dialog), atau 'any'."),
+                LiveToolParamSpec("snap_to_node", "BOOLEAN", "Opsional: true (default) untuk snap ke tombol Aksesibilitas terdekat; set false untuk ketukan presisi mentah pada kanvas/grid/custom view."),
             ),
         ),
         LiveToolDescriptor(
@@ -111,6 +112,32 @@ object LiveToolRegistry {
                 LiveToolParamSpec("end_py", "NUMBER", "Opsional: Y akhir per-piksel fisik persis."),
                 LiveToolParamSpec("coord_space", "STRING", "Opsional: 'pixel', 'frame_pixel', atau 'normalized'."),
                 LiveToolParamSpec("duration_ms", "INTEGER", "Durasi geser ms (120–1500, default 350)."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "execute_action_batch",
+            kind = LiveToolKind.UI_MUTATION,
+            settleDelayMs = 220L,
+            description = "Menjalankan rangkaian aksi berurutan dalam satu panggilan (tap, double_tap, long_press, drag, wait) untuk interaksi berulang, pengisian grid/puzzle, atau urutan koordinat presisi (maks 80 aksi per batch). Default snap_to_node=false agar akurat pada custom view/board. Otomatis berhenti aman jika layar sensitif muncul, pengguna berpindah aplikasi, atau orientasi berubah.",
+            params = listOf(
+                LiveToolParamSpec("actions_json", "STRING", "JSON array aksi, contoh: [{\"type\":\"tap\",\"x\":200,\"y\":350},{\"type\":\"wait\",\"ms\":120},{\"type\":\"drag\",\"start_x\":200,\"start_y\":400,\"end_x\":600,\"end_y\":400}].", required = true),
+                LiveToolParamSpec("coord_space", "STRING", "Opsional: coord_space default untuk semua item ('normalized' 0–1000, 'pixel', atau 'frame_pixel')."),
+                LiveToolParamSpec("default_delay_ms", "INTEGER", "Jeda default antar aksi dalam ms (0–2000, default 90)."),
+                LiveToolParamSpec("snap_to_node", "BOOLEAN", "Opsional: default false agar tiap tap di batch mengenai koordinat persis tanpa snap ke tombol terdekat."),
+            ),
+        ),
+        LiveToolDescriptor(
+            name = "draw_strokes",
+            kind = LiveToolKind.UI_MUTATION,
+            settleDelayMs = 220L,
+            description = "Menggambar satu atau lebih garis/kurva multi-titik (polyline/Bezier) secara mulus pada area kanvas/gambar/tulis tangan tanpa snap ke node. Mendukung target_region agar koordinat stroke 0–1000 terkunci di dalam batas kanvas (tidak keluar ke toolbar) serta chunking otomatis aman OS dan pembatalan jika layar sensitif/pindah aplikasi/orientasi berubah.",
+            params = listOf(
+                LiveToolParamSpec("strokes_json", "STRING", "JSON array stroke: tiap stroke berupa array titik [[x,y],[x,y],...] atau objek {\"points\":[[x,y],...],\"duration_ms\":450}. Maks 48 stroke, 256 titik/stroke.", required = true),
+                LiveToolParamSpec("target_region_json", "STRING", "Opsional: JSON bounding box area kanvas {\"left\":100,\"top\":200,\"right\":900,\"bottom\":800,\"coord_space\":\"normalized\"} agar seluruh stroke dipetakan dan dikunci aman di dalam kanvas."),
+                LiveToolParamSpec("coord_space", "STRING", "Opsional: 'normalized' (default 0–1000), 'pixel', atau 'frame_pixel' (diabaikan saat target_region_json dipakai karena titik relatif 0–1000 ke region)."),
+                LiveToolParamSpec("stroke_duration_ms", "INTEGER", "Durasi default per stroke dalam ms (60–10000, default 450)."),
+                LiveToolParamSpec("pause_between_strokes_ms", "INTEGER", "Jeda antar stroke dalam ms (0–1500, default 80)."),
+                LiveToolParamSpec("smooth", "BOOLEAN", "Opsional: true (default) untuk kurva kuadratik halus; false untuk sudut tajam/geometris."),
             ),
         ),
         LiveToolDescriptor(

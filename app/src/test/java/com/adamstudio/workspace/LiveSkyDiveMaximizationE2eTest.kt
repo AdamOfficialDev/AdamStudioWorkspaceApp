@@ -347,8 +347,8 @@ class LiveSkyDiveMaximizationE2eTest {
     }
 
     @Test
-    fun `LiveToolRegistry and LivePromptCatalog stay aligned at 51 tools with max_steps 16 and highlight_screen_area`() {
-        assertEquals(51, LiveToolRegistry.DESCRIPTORS.size)
+    fun `LiveToolRegistry and LivePromptCatalog stay aligned at 53 tools with max_steps 16 and highlight_screen_area`() {
+        assertEquals(53, LiveToolRegistry.DESCRIPTORS.size)
         assertEquals(LiveToolRegistry.ALL_CANONICAL_NAMES, LiveDeviceActionExecutor.ALL_CANONICAL_TOOLS)
         val openAppDesc = LiveToolRegistry.resolve("open_app")!!.description
         val setAlarmDesc = LiveToolRegistry.resolve("set_alarm")!!.description
@@ -366,7 +366,7 @@ class LiveSkyDiveMaximizationE2eTest {
             personaStyle = LivePersonaStyle.JARVIS_ADAM,
             interactionMode = LiveInteractionMode.OBROLAN,
         )
-        assertTrue(prompt.contains("51 TOOLS"))
+        assertTrue(prompt.contains("53 TOOLS"))
         assertTrue(prompt.contains("highlight_screen_area"))
     }
 

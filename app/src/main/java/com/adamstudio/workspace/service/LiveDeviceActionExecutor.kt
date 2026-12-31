@@ -614,6 +614,8 @@ internal open class LiveDeviceActionExecutor(
         const val TOOL_DOUBLE_TAP = "double_tap"
         const val TOOL_SWIPE_SCROLL = "swipe_scroll"
         const val TOOL_DRAG_SWIPE = "drag_swipe"
+        const val TOOL_EXECUTE_ACTION_BATCH = "execute_action_batch"
+        const val TOOL_DRAW_STROKES = "draw_strokes"
         const val TOOL_TYPE_TEXT = "type_text"
         const val TOOL_PRESS_KEY = "press_key"
         const val TOOL_GLOBAL_ACTION = "global_action"

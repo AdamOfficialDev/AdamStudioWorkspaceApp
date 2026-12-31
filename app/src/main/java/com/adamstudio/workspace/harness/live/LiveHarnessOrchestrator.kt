@@ -283,6 +283,11 @@ internal class LiveHarnessOrchestrator(
                 val py = if (args.has("py") && !args.isNull("py")) args.optDouble("py", Double.NaN).takeIf { !it.isNaN() } else null
                 val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
                 val scope = args.optString("scope").trim().ifEmpty { "auto" }
+                val snapToNode = if (args.has("snap_to_node") && !args.isNull("snap_to_node")) {
+                    args.optBoolean("snap_to_node", true)
+                } else {
+                    true
+                }
                 if ((px == null || py == null) && (x == null || y == null)) {
                     LiveActionExecutionResult(
                         summaryLabel = "Tap gagal",
@@ -341,7 +346,24 @@ internal class LiveHarnessOrchestrator(
                             dupBlocked
                         } else {
                             guardBlocked ?: withAccessibility("Tap ($labelX, $labelY)") { activeSvc ->
-                                activeSvc.tapAt(x = x, y = y, px = px, py = py, coordSpace = coordSpace)
+                                if (snapToNode) {
+                                    activeSvc.tapAt(
+                                        x = x,
+                                        y = y,
+                                        px = px,
+                                        py = py,
+                                        coordSpace = coordSpace,
+                                    )
+                                } else {
+                                    activeSvc.tapAtWithOptions(
+                                        x = x,
+                                        y = y,
+                                        px = px,
+                                        py = py,
+                                        coordSpace = coordSpace,
+                                        snapToNode = false,
+                                    )
+                                }
                             }.also { tapOutcome ->
                                 if (tapOutcome.responseJson.optBoolean("ok", false)) {
                                     recordSuccessfulSingleTap(
@@ -463,6 +485,96 @@ internal class LiveHarnessOrchestrator(
                         } else {
                             svc.dragGesture(sx!!, sy!!, ex!!, ey!!, dur)
                         }
+                    }
+                }
+            }
+            "execute_action_batch" -> {
+                val actionsArr = LiveCanvasAndBatchPlanner.parseJsonArrayArg(
+                    rawArray = args.optJSONArray("actions"),
+                    rawString = args.optString("actions_json").takeIf { it.isNotBlank() },
+                )
+                val defaultCoordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
+                val defaultDelayMs = if (args.has("default_delay_ms") && !args.isNull("default_delay_ms")) {
+                    args.optLong("default_delay_ms", LiveCanvasAndBatchPlanner.DEFAULT_BATCH_DELAY_MS)
+                } else {
+                    LiveCanvasAndBatchPlanner.DEFAULT_BATCH_DELAY_MS
+                }
+                val snapToNode = if (args.has("snap_to_node") && !args.isNull("snap_to_node")) {
+                    args.optBoolean("snap_to_node", false)
+                } else {
+                    false
+                }
+                if (actionsArr == null) {
+                    LiveActionExecutionResult(
+                        summaryLabel = "Batch gagal",
+                        responseJson = JSONObject()
+                            .put("ok", false)
+                            .put("executedCount", 0)
+                            .put("error", "Parameter actions / actions_json wajib berupa JSON array yang valid."),
+                    )
+                } else {
+                    withAccessibility("Batch ${actionsArr.length()} aksi") { svc ->
+                        svc.executeActionBatch(
+                            actionsRaw = actionsArr,
+                            defaultCoordSpace = defaultCoordSpace,
+                            defaultDelayMs = defaultDelayMs,
+                            defaultSnapToNode = snapToNode,
+                        )
+                    }
+                }
+            }
+            "draw_strokes" -> {
+                val strokesArr = LiveCanvasAndBatchPlanner.parseJsonArrayArg(
+                    rawArray = args.optJSONArray("strokes"),
+                    rawString = args.optString("strokes_json").takeIf { it.isNotBlank() },
+                )
+                val rawRegionStr = args.optString("target_region_json").takeIf { it.isNotBlank() }
+                val regionObj = LiveCanvasAndBatchPlanner.parseJsonObjectArg(
+                    rawObject = args.optJSONObject("target_region"),
+                    rawString = rawRegionStr,
+                )
+                val coordSpace = args.optString("coord_space").trim().takeIf { it.isNotEmpty() }
+                val strokeDurationMs = if (args.has("stroke_duration_ms") && !args.isNull("stroke_duration_ms")) {
+                    args.optLong("stroke_duration_ms", LiveCanvasAndBatchPlanner.DEFAULT_STROKE_DURATION_MS)
+                } else {
+                    LiveCanvasAndBatchPlanner.DEFAULT_STROKE_DURATION_MS
+                }
+                val pauseMs = if (args.has("pause_between_strokes_ms") && !args.isNull("pause_between_strokes_ms")) {
+                    args.optLong("pause_between_strokes_ms", LiveCanvasAndBatchPlanner.DEFAULT_PAUSE_BETWEEN_STROKES_MS)
+                } else {
+                    LiveCanvasAndBatchPlanner.DEFAULT_PAUSE_BETWEEN_STROKES_MS
+                }
+                val smooth = if (args.has("smooth") && !args.isNull("smooth")) {
+                    args.optBoolean("smooth", true)
+                } else {
+                    true
+                }
+                if (rawRegionStr != null && regionObj == null) {
+                    LiveActionExecutionResult(
+                        summaryLabel = "Gambar gagal",
+                        responseJson = JSONObject()
+                            .put("ok", false)
+                            .put("strokesCompleted", 0)
+                            .put("error", "Parameter target_region_json bukan objek JSON yang valid."),
+                    )
+                } else if (strokesArr == null) {
+                    LiveActionExecutionResult(
+                        summaryLabel = "Gambar gagal",
+                        responseJson = JSONObject()
+                            .put("ok", false)
+                            .put("strokesCompleted", 0)
+                            .put("error", "Parameter strokes / strokes_json wajib berupa JSON array yang valid."),
+                    )
+                } else {
+                    withAccessibility("Gambar ${strokesArr.length()} stroke") { svc ->
+                        svc.drawStrokes(
+                            strokesRaw = strokesArr,
+                            targetRegionObj = regionObj,
+                            coordSpace = coordSpace,
+                            defaultStrokeDurationMs = strokeDurationMs,
+                            pauseBetweenStrokesMs = pauseMs,
+                            smooth = smooth,
+                        )
                     }
                 }
             }
