@@ -13,6 +13,7 @@ import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.data.model.Conversation
+import com.adamstudio.workspace.data.model.LiveConnectionState
 import com.adamstudio.workspace.data.model.LiveInteractionMode
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
@@ -751,9 +752,9 @@ class LiveBrowserPinterestAccuracyAndScrollE2eTest {
 
             // Full session flow: connect -> user speaks media intent -> onTurnComplete -> delayed omnibox tap BLOCKED -> valid retry SUCCEEDS
             coordinator.startLiveSession()
-            runCurrent()
+            awaitUntil { wsClient.lastConfig != null && wsClient.lastCallbacks != null }
             wsClient.markReady()
-            runCurrent()
+            awaitUntil { coordinator.uiState.value.connectionState == LiveConnectionState.LIVE }
             assertTrue(wsClient.lastConfig!!.systemInstruction.contains("ACTIVE DISPLAY & COORDINATE CALIBRATION"))
 
             wsClient.lastCallbacks?.onInputTranscription("gambarnya ada cewek bertiga", finished = true)

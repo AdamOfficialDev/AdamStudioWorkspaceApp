@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.adamstudio.workspace.MainActivity
 import com.adamstudio.workspace.R
 import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.harness.live.LivePipelineTelemetry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +64,8 @@ object LiveScreenShareBridge {
     var onCaptureError: ((String) -> Unit)? = null
 
     val forceNextFrame = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    val telemetry: LivePipelineTelemetry = LivePipelineTelemetry()
 
     @Volatile
     internal var onImmediateFrameRequested: (() -> Unit)? = null
@@ -432,9 +435,28 @@ class LiveScreenShareService : Service() {
                 }
                 val plane = image.planes.firstOrNull() ?: return@setOnImageAvailableListener
                 val buffer = plane.buffer ?: return@setOnImageAvailableListener
+                val captureStartMs = android.os.SystemClock.elapsedRealtime()
                 val now = System.currentTimeMillis()
                 val prevMs = lastFrameSentMs.get()
                 val forced = LiveScreenShareBridge.forceNextFrame.get()
+                val adaptive = LiveScreenFrameEncoder.computeAdaptiveIntervals(
+                    baseMinIntervalMs = minFrameIntervalMs,
+                    baseKeepaliveMs = keepaliveIntervalMs,
+                    consecutiveStaticFrames = consecutiveStaticFrames.get(),
+                    isLowBandwidth = LiveScreenShareBridge.isLowBandwidthMode.value,
+                )
+
+                // Fast pre-gate: avoid scanning pixel buffers when minIntervalMs has not elapsed yet.
+                if (!LiveScreenFrameEncoder.shouldCheckSignature(
+                        nowMs = now,
+                        lastSentMs = prevMs,
+                        minIntervalMs = adaptive.minIntervalMs,
+                        keepaliveMs = adaptive.keepaliveMs,
+                        forced = forced,
+                    )
+                ) {
+                    return@setOnImageAvailableListener
+                }
 
                 val signature = LiveScreenFrameEncoder.computeFrameSignature(
                     buffer = buffer,
@@ -445,12 +467,6 @@ class LiveScreenShareService : Service() {
                 )
                 val hadSig = hasFrameSignature.get()
                 val sigChanged = !hadSig || signature != lastFrameSignature.get()
-                val adaptive = LiveScreenFrameEncoder.computeAdaptiveIntervals(
-                    baseMinIntervalMs = minFrameIntervalMs,
-                    baseKeepaliveMs = keepaliveIntervalMs,
-                    consecutiveStaticFrames = consecutiveStaticFrames.get(),
-                    isLowBandwidth = LiveScreenShareBridge.isLowBandwidthMode.value,
-                )
 
                 if (!LiveScreenFrameEncoder.shouldSendFrame(
                         nowMs = now,
@@ -466,15 +482,21 @@ class LiveScreenShareService : Service() {
 
                 val argbCallback = LiveScreenShareBridge.onFrameArgb
                 if (argbCallback != null) {
+                    val encodeStartMs = android.os.SystemClock.elapsedRealtime()
                     val frame = LiveScreenFrameEncoder.extractArgbPixels(image, frameScratch)
+                    val encodeMs = (android.os.SystemClock.elapsedRealtime() - encodeStartMs).coerceAtLeast(0L)
                     if (frame != null) {
-                        lastArgbFrame = LiveScreenFrameEncoder.ArgbFrame(
-                            pixels = frame.pixels.copyOf(),
-                            width = frame.width,
-                            height = frame.height,
-                        )
+                        val cached = frameScratch.swapCaptureToCache(frame.width, frame.height) ?: frame
+                        lastArgbFrame = cached
                         LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
-                        val enqueued = argbCallback(frame.pixels, frame.width, frame.height)
+                        val enqueued = argbCallback(cached.pixels, cached.width, cached.height)
+                        val captureMs = (android.os.SystemClock.elapsedRealtime() - captureStartMs).coerceAtLeast(0L)
+                        LiveScreenShareBridge.telemetry.recordFrameCapture(
+                            captureMs = captureMs,
+                            encodeMs = encodeMs,
+                            sent = shouldCommitFrameState(enqueued),
+                            nowMs = now,
+                        )
                         if (shouldCommitFrameState(enqueued)) {
                             if (forced) {
                                 LiveScreenShareBridge.forceNextFrame.set(false)
@@ -494,11 +516,20 @@ class LiveScreenShareService : Service() {
                     return@setOnImageAvailableListener
                 }
 
+                val encodeStartMs = android.os.SystemClock.elapsedRealtime()
                 val jpeg = LiveScreenFrameEncoder.encodeImageToJpeg(image, jpegQuality, frameScratch)
+                val encodeMs = (android.os.SystemClock.elapsedRealtime() - encodeStartMs).coerceAtLeast(0L)
                 if (jpeg != null && jpeg.isNotEmpty()) {
                     lastEncodedJpeg = jpeg
                     LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
                     val enqueued = LiveScreenShareBridge.onFrameEncoded?.invoke(jpeg) == true
+                    val captureMs = (android.os.SystemClock.elapsedRealtime() - captureStartMs).coerceAtLeast(0L)
+                    LiveScreenShareBridge.telemetry.recordFrameCapture(
+                        captureMs = captureMs,
+                        encodeMs = encodeMs,
+                        sent = shouldCommitFrameState(enqueued),
+                        nowMs = now,
+                    )
                     if (shouldCommitFrameState(enqueued)) {
                         if (forced) {
                             LiveScreenShareBridge.forceNextFrame.set(false)

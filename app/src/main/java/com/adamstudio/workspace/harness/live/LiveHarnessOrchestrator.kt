@@ -8,6 +8,7 @@ import com.adamstudio.workspace.service.LiveDeviceControlService
 import com.adamstudio.workspace.service.LiveDeviceSystemTools
 import com.adamstudio.workspace.service.LiveNotificationBridge
 import com.adamstudio.workspace.service.LivePersonalSenseTools
+import com.adamstudio.workspace.service.LiveScreenShareBridge
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -34,9 +35,26 @@ internal class LiveHarnessOrchestrator(
     private var lastTapUtteranceNorm: String = ""
     private var lastTapLabelNorm: String = ""
     private var lastTapScope: String = ""
+    private var lastTapPackage: String = ""
+    private var lastTapScreenHash: Long = 0L
     private var lastTapPx: Int? = null
     private var lastTapPy: Int? = null
     private var lastTapAtMs: Long = 0L
+
+    private fun resolveActiveTapContext(): Pair<String, Long> {
+        val svc = runtime.accessibilityProvider() ?: return "" to 0L
+        val pkg = runCatching { svc.getCurrentForegroundPackage() }.getOrDefault("")
+        val nodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList())
+        if (pkg.isBlank() || nodes.isEmpty()) return pkg to 0L
+        val entry = LiveNavigationMemory.analyzeScreen(pkg, nodes, 0L)
+        return pkg to entry.screenHash
+    }
+
+    private fun resolveProximityRadiusPx(): Int {
+        val density = runCatching { runtime.context?.resources?.displayMetrics?.density ?: 0f }.getOrDefault(0f)
+        val effectiveDensity = if (density > 0.5f) density else 2.0f
+        return (DUPLICATE_SINGLE_TAP_RADIUS_DP * effectiveDensity).roundToInt().coerceIn(32, 128)
+    }
 
     private fun checkDuplicateSingleTap(
         effectiveIntent: String,
@@ -57,17 +75,25 @@ internal class LiveHarnessOrchestrator(
 
         val normLabel = LiveElementMatcher.normalizeDynamicText(targetLabel)
         val normScope = scope.trim().lowercase().ifEmpty { "auto" }
+        val (curPkg, curScreenHash) = resolveActiveTapContext()
+        val radiusPx = resolveProximityRadiusPx()
         val blocked = synchronized(tapGuardLock) {
             if (lastTapAtMs <= 0L || (nowMs - lastTapAtMs) > DUPLICATE_SINGLE_TAP_WINDOW_MS) {
                 return@synchronized false
             }
             if (lastTapUtteranceNorm != normIntent) return@synchronized false
             if (lastTapScope.isNotEmpty() && lastTapScope != normScope) return@synchronized false
+            if (lastTapPackage.isNotEmpty() && curPkg.isNotEmpty() && !lastTapPackage.equals(curPkg, ignoreCase = true)) {
+                return@synchronized false
+            }
+            if (lastTapScreenHash != 0L && curScreenHash != 0L && lastTapScreenHash != curScreenHash) {
+                return@synchronized false
+            }
             val sameLabel = normLabel.isNotEmpty() && lastTapLabelNorm.isNotEmpty() && normLabel == lastTapLabelNorm
             val hasBothCoords = tapPx != null && tapPy != null && lastTapPx != null && lastTapPy != null
             if (hasBothCoords) {
-                kotlin.math.abs(tapPx - lastTapPx!!) <= DUPLICATE_SINGLE_TAP_RADIUS_PX &&
-                    kotlin.math.abs(tapPy - lastTapPy!!) <= DUPLICATE_SINGLE_TAP_RADIUS_PX
+                kotlin.math.abs(tapPx - lastTapPx!!) <= radiusPx &&
+                    kotlin.math.abs(tapPy - lastTapPy!!) <= radiusPx
             } else {
                 sameLabel
             }
@@ -98,10 +124,13 @@ internal class LiveHarnessOrchestrator(
     ) {
         val normIntent = LiveFastCommandRouter.normalizeUtterance(effectiveIntent)
         if (normIntent.isEmpty()) return
+        val (curPkg, curScreenHash) = resolveActiveTapContext()
         synchronized(tapGuardLock) {
             lastTapUtteranceNorm = normIntent
             lastTapLabelNorm = LiveElementMatcher.normalizeDynamicText(targetLabel)
             lastTapScope = scope.trim().lowercase().ifEmpty { "auto" }
+            lastTapPackage = curPkg
+            lastTapScreenHash = curScreenHash
             lastTapPx = tapPx
             lastTapPy = tapPy
             lastTapAtMs = nowMs
@@ -858,7 +887,12 @@ internal class LiveHarnessOrchestrator(
         if (result.responseJson.optBoolean("orientationMismatch", false) && !result.responseJson.has("needsReobserve")) {
             result.responseJson.put("needsReobserve", true)
         }
-
+        val currentSeq = LiveScreenShareBridge.telemetry.currentFrameSeq()
+        if (currentSeq > 0L && !result.responseJson.has("frameSeq")) {
+            result.responseJson.put("frameSeq", currentSeq)
+            val ageMs = LiveScreenShareBridge.telemetry.currentFrameAgeMs()
+            if (ageMs >= 0L) result.responseJson.put("frameAgeMs", ageMs)
+        }
         return LiveHarnessStepOutcome(
             result = result,
             retried = retried,
@@ -2086,6 +2120,7 @@ internal class LiveHarnessOrchestrator(
         }
 
         internal const val DUPLICATE_SINGLE_TAP_WINDOW_MS = 2_500L
+        internal const val DUPLICATE_SINGLE_TAP_RADIUS_DP = 24f
         internal const val DUPLICATE_SINGLE_TAP_RADIUS_PX = 48
         private val RETRY_REPEAT_TOKENS = listOf(
             "ulangi", "ulang", "coba lagi", "klik lagi", "tap lagi", "ketuk lagi",

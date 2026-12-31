@@ -2067,7 +2067,7 @@ internal class LiveSessionCoordinator(
                     runCatching { runWatcherPass(svc) }
                 }
                 withTimeoutOrNull(
-                    LiveConfigRegistry.tuning.watcherPollIntervalMs.coerceIn(50L, 350L),
+                    LiveConfigRegistry.tuning.watcherPollIntervalMs.coerceIn(100L, 3_000L),
                 ) {
                     watcherWakeChannel.receive()
                 }
@@ -2338,6 +2338,9 @@ internal class LiveSessionCoordinator(
             toolExecutionMutex.unlock()
         }
     }
+
+    fun telemetrySnapshot(): com.adamstudio.workspace.harness.live.LivePipelineTelemetry.TelemetrySnapshot =
+        LiveScreenShareBridge.telemetry.snapshot()
 
     private fun computeStandbyScreenSignature(
         fgPkg: String,
@@ -2615,12 +2618,29 @@ internal class LiveSessionCoordinator(
                         }
 
                         actionExecutor.activeUserUtterance = effectiveUtterance
+                        val toolStartMs = System.currentTimeMillis()
                         val result = actionExecutor.execute(call.name, call.argsJson)
+                        val toolLatencyMs = (System.currentTimeMillis() - toolStartMs).coerceAtLeast(0L)
                         val ok = result.responseJson.optBoolean("ok", false)
+                        val blockReason = result.responseJson.optString("category")
+                            .takeIf { result.responseJson.optBoolean("blockedByIntentGuard", false) || result.responseJson.optBoolean("wrongTargetBlocked", false) }
+                            .orEmpty()
+                        LiveScreenShareBridge.telemetry.recordToolExecution(
+                            toolName = canonicalTool,
+                            latencyMs = toolLatencyMs,
+                            ok = ok,
+                            blockedReason = blockReason,
+                        )
                         if (isBackGlobalAction && !ok) {
                             backActionBudget.releaseOnFailure(cloudBackCommandId)
                         }
-                        if (ok && (isBackGlobalAction || canonicalTool == "observe_screen")) {
+                        val shouldUpdateNavMemory = isBackGlobalAction ||
+                            isMutatingTapTool ||
+                            canonicalTool == "observe_screen" ||
+                            canonicalTool == "open_app" ||
+                            canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_SETTINGS ||
+                            canonicalTool == "swipe_scroll"
+                        if (ok && shouldUpdateNavMemory) {
                             val svcNow = LiveDeviceControlBridge.activeService
                             val postNodes = svcNow?.let { runCatching { it.getSnapshotNodes() }.getOrDefault(emptyList()) }.orEmpty()
                             val postPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")

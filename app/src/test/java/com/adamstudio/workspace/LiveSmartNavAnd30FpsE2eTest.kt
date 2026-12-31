@@ -107,7 +107,10 @@ class LiveSmartNavAnd30FpsE2eTest {
     fun configAndEncoder_supports30FpsAndSub100msIntervalsWithLegacyJsonCompat() {
         assertEquals(30, LiveConfigRegistry.modelsConfig.maxFps)
         assertTrue(LiveModelCatalog.FPS_OPTIONS.contains(30))
-        assertTrue(LiveConfigRegistry.tuning.watcherPollIntervalMs <= 100L)
+        assertTrue(
+            "Expected event-driven idle heartbeat in 1000..2000ms, got ${LiveConfigRegistry.tuning.watcherPollIntervalMs}",
+            LiveConfigRegistry.tuning.watcherPollIntervalMs in 1_000L..2_000L,
+        )
         assertEquals(8, LiveConfigRegistry.tuning.backRootReturnMaxSteps)
 
         val intervals = LiveScreenFrameEncoder.computeAdaptiveIntervals(

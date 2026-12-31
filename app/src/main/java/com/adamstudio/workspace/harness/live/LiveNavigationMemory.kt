@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.service.IndexedScreenNode
 import kotlin.math.abs
 
@@ -175,6 +176,13 @@ class LiveNavigationMemory(
         private val VOLATILE_NUMBER_REGEX = Regex("""\b\d+(?:[.,:]\d+)*\s*[kKmMbB]?\b""")
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
+        private val ICON_NAV_ID_HINTS = listOf(
+            "tab", "nav", "bottom", "home", "feed", "chat", "profile", "account", "menu", "inbox",
+        )
+        private val EXIT_DIALOG_CANCEL_TERMS = setOf("batal", "cancel", "tidak", "no", "stay", "tetap", "keep")
+        private val EXIT_DIALOG_CONFIRM_TERMS = setOf("keluar", "exit", "quit", "leave", "ya", "yes", "ok", "oke", "tutup")
+        private val MODAL_WINDOW_TYPE_HINTS = listOf("dialog", "alert", "popup", "modal")
+
         /**
          * Pure structural screen classifier usable both in continuous monitoring and
          * inside closed-loop navigation verification.
@@ -184,8 +192,10 @@ class LiveNavigationMemory(
             nodes: List<IndexedScreenNode>,
             nowMs: Long = 0L,
         ): ScreenEntry {
-            val screenH = nodes.firstOrNull { it.observedScreenH > 0 }?.observedScreenH ?: 2400
-            val screenW = nodes.firstOrNull { it.observedScreenW > 0 }?.observedScreenW ?: 1080
+            val defaultW = LiveConfigRegistry.tuning.defaultDisplayWidthPx.coerceAtLeast(320)
+            val defaultH = LiveConfigRegistry.tuning.defaultDisplayHeightPx.coerceAtLeast(480)
+            val screenH = nodes.firstOrNull { it.observedScreenH > 0 }?.observedScreenH ?: defaultH
+            val screenW = nodes.firstOrNull { it.observedScreenW > 0 }?.observedScreenW ?: defaultW
             val hasUpArrow = nodes.any { node -> isTopLeftUpArrowNode(node, screenW, screenH) }
             val bottomTabNodes = findPrimaryBottomNavNodes(nodes, screenH)
             val topTabNodes = findPrimaryTopTabNodes(nodes, screenH)
@@ -217,16 +227,53 @@ class LiveNavigationMemory(
 
         /**
          * Universal exit-confirmation dialog detector across all Android apps.
+         * Guards against false positives inside chat messages, articles, or comments by requiring
+         * either a dialog/modal window type, a compact modal node tree, or a cancel+confirm action pair
+         * alongside short non-prose exit prompt text.
          */
         fun isExitConfirmDialog(nodes: List<IndexedScreenNode>): Boolean {
             if (nodes.isEmpty()) return false
-            val combined = buildString {
-                for (n in nodes.take(40)) {
-                    if (n.text.isNotBlank()) { append(n.text.lowercase()); append(' ') }
-                    if (n.desc.isNotBlank()) { append(n.desc.lowercase()); append(' ') }
-                }
+            val sampled = nodes.take(40)
+            val shortPromptMatches = sampled.any { n ->
+                val textNorm = n.text.trim().lowercase()
+                val descNorm = n.desc.trim().lowercase()
+                val hasShortTextMatch = textNorm.length in 6..90 && EXIT_DIALOG_PHRASES.any { textNorm.contains(it) }
+                val hasShortDescMatch = descNorm.length in 6..90 && EXIT_DIALOG_PHRASES.any { descNorm.contains(it) }
+                hasShortTextMatch || hasShortDescMatch
             }
-            return EXIT_DIALOG_PHRASES.any { combined.contains(it) }
+            if (!shortPromptMatches) return false
+
+            val isToastBackAgainPrompt = sampled.any { n ->
+                val low = n.bestLabel.trim().lowercase()
+                low.length in 10..90 && (
+                    low.contains("tekan kembali lagi untuk keluar") ||
+                        low.contains("press back again to exit") ||
+                        low.contains("tap back again to exit")
+                    )
+            }
+            val hasModalWindowType = sampled.any { n ->
+                val wt = n.windowType.lowercase()
+                MODAL_WINDOW_TYPE_HINTS.any { wt.contains(it) }
+            }
+            val clickableShortLabels = sampled
+                .filter { it.clickable || it.checkable }
+                .map { LiveElementMatcher.normalizeDynamicText(it.bestLabel) }
+                .filter { it.isNotEmpty() && it.length <= 24 }
+            val hasCancelBtn = clickableShortLabels.any { lbl ->
+                lbl in EXIT_DIALOG_CANCEL_TERMS || lbl.split(' ').any { it in EXIT_DIALOG_CANCEL_TERMS }
+            }
+            val hasConfirmBtn = clickableShortLabels.any { lbl ->
+                lbl in EXIT_DIALOG_CONFIRM_TERMS || lbl.split(' ').any { it in EXIT_DIALOG_CONFIRM_TERMS }
+            }
+            val isCompactTree = nodes.size <= 16 && sampled.none { it.text.length > 110 }
+            val hasLongProseFeed = sampled.count { it.text.length > 90 } >= 2
+            val isChatOrListRowLike = hasLongProseFeed && !hasModalWindowType && !(hasCancelBtn && hasConfirmBtn)
+            if (isChatOrListRowLike) return false
+
+            return hasModalWindowType ||
+                (hasCancelBtn && hasConfirmBtn) ||
+                isCompactTree ||
+                (isToastBackAgainPrompt && nodes.size <= 24)
         }
 
         /**
@@ -238,7 +285,8 @@ class LiveNavigationMemory(
             targetHint: String = "",
         ): IndexedScreenNode? {
             if (nodes.isEmpty()) return null
-            val screenH = nodes.firstOrNull { it.observedScreenH > 0 }?.observedScreenH ?: 2400
+            val defaultH = LiveConfigRegistry.tuning.defaultDisplayHeightPx.coerceAtLeast(480)
+            val screenH = nodes.firstOrNull { it.observedScreenH > 0 }?.observedScreenH ?: defaultH
             val navCandidates = (findPrimaryBottomNavNodes(nodes, screenH) + findPrimaryTopTabNodes(nodes, screenH))
                 .distinctBy { it.index }
             if (navCandidates.isEmpty()) return null
@@ -294,7 +342,10 @@ class LiveNavigationMemory(
                 val inBottomStrip = node.zone == LiveGeometryGuard.ZONE_BOTTOM_BAR ||
                     node.yNorm >= 830 ||
                     (screenH > 0 && node.rect.top >= (screenH * 0.80f).toInt() && node.rect.height() < (screenH * 0.16f).toInt())
-                val concise = node.bestLabel.trim().length <= 28
+                val semanticLabel = listOf(node.text, node.desc, node.hint).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                val idTail = node.viewId.substringAfterLast('/').substringAfterLast(':').lowercase()
+                val hasIconNavId = semanticLabel.isEmpty() && ICON_NAV_ID_HINTS.any { idTail.contains(it) }
+                val concise = (semanticLabel.isNotEmpty() && semanticLabel.length <= 28) || hasIconNavId
                 val notFullWidth = node.rect.width() <= 0 || node.observedScreenW <= 0 ||
                     node.rect.width() < (node.observedScreenW * 0.42f).toInt()
                 inBottomStrip && concise && notFullWidth
@@ -344,11 +395,16 @@ class LiveNavigationMemory(
             mix(if (hasBottomNav) "B1" else "B0")
             mix(if (hasUpArrow) "U1" else "U0")
             mix(topTitle)
+            nodes.firstOrNull()?.windowType?.takeIf { it.isNotBlank() }?.let { mix("WT:$it") }
             tabLabels.take(6).forEach { mix(it) }
-            // Include first handful of non-volatile structural labels/viewIds to distinguish sub-pages.
+            // Sample up to 24 evenly distributed nodes across the whole screen (not just top 12)
+            // so bottom sheets, dialogs, and sub-pages sharing a header never collide.
+            val maxSamples = 24
+            val stride = if (nodes.size > maxSamples) (nodes.size / maxSamples).coerceAtLeast(1) else 1
             var sampled = 0
-            for (node in nodes) {
-                if (sampled >= 12) break
+            var idx = 0
+            while (idx < nodes.size && sampled < maxSamples) {
+                val node = nodes[idx]
                 val idTail = node.viewId.substringAfterLast('/').substringAfterLast(':')
                 val lbl = node.bestLabel.trim()
                 if (lbl.isNotEmpty() && lbl.length <= 40) {
@@ -358,6 +414,7 @@ class LiveNavigationMemory(
                     mix(idTail)
                     sampled++
                 }
+                idx += stride
             }
             return hash
         }

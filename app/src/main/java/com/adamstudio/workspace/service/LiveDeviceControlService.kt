@@ -531,14 +531,14 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
         val now = System.currentTimeMillis()
         if (sharingActive) {
-            val minGapMs = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 120L else 280L
+            val minGapMs = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 60L else 120L
             val prev = lastFrameTriggerMs.get()
             if (now - prev >= minGapMs && lastFrameTriggerMs.compareAndSet(prev, now)) {
                 LiveScreenShareBridge.requestImmediateFrame()
             }
         }
         if (watcherCallback != null) {
-            val minWatchGapMs = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 180L else 320L
+            val minWatchGapMs = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 60L else 140L
             val prevWatch = lastWatcherPulseMs.get()
             if (now - prevWatch >= minWatchGapMs && lastWatcherPulseMs.compareAndSet(prevWatch, now)) {
                 watcherCallback.invoke()
@@ -1310,7 +1310,19 @@ open class LiveDeviceControlService : AccessibilityService() {
     }
 
     open fun collectWatcherSnapshot(maxElements: Int = HARD_MAX_ELEMENTS): Pair<String, List<IndexedScreenNode>> {
+        val activePkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }
+            .getOrDefault("")
+            .ifBlank { runCatching { getCurrentForegroundPackage() }.getOrDefault("") }
+        if (activePkg.isNotBlank() &&
+            com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(activePkg)
+        ) {
+            LiveScreenShareBridge.telemetry.recordA11yScan(ipcMs = 0L, skippedSensitive = true)
+            return activePkg to emptyList()
+        }
+        val startedMs = android.os.SystemClock.elapsedRealtime()
         val result = scanScreenTree(maxElements = maxElements, commitToCache = false, includeDigest = false)
+        val ipcMs = (android.os.SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(0L)
+        LiveScreenShareBridge.telemetry.recordA11yScan(ipcMs = ipcMs, skippedSensitive = false)
         return result.primaryPackage to result.nodes
     }
 

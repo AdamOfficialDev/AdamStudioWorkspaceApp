@@ -263,30 +263,41 @@ object GeminiLiveWebRtcProtocol {
             else -> ladder.largeStepBps
         }
         val maxHighFpsExtraBps = when {
-            maxEdgePx <= ladder.smallEdgeThresholdPx -> 680_000
-            maxEdgePx <= ladder.mediumEdgeThresholdPx -> 1_060_000
-            else -> 1_520_000
+            maxEdgePx <= ladder.smallEdgeThresholdPx -> ladder.smallHighFpsExtraBps
+            maxEdgePx <= ladder.mediumEdgeThresholdPx -> ladder.mediumHighFpsExtraBps
+            else -> ladder.largeHighFpsExtraBps
         }
-        val baseBps = if (clampedFps <= 5) {
-            tierBaseBps + (clampedFps - 1) * tierStepBps
-        } else {
-            val fps5Bps = tierBaseBps + 4 * tierStepBps
-            val extraRatio = ((clampedFps - 5).toDouble() / 25.0).coerceIn(0.0, 1.0)
-            fps5Bps + (maxHighFpsExtraBps * kotlin.math.sqrt(extraRatio)).toInt()
+        fun baseBpsForFps(targetFps: Int): Int {
+            val safe = targetFps.coerceIn(1, LiveModelCatalog.MAX_FPS)
+            return if (safe <= 5) {
+                tierBaseBps + (safe - 1) * tierStepBps
+            } else {
+                val fps5Bps = tierBaseBps + 4 * tierStepBps
+                val extraRatio = ((safe - 5).toDouble() / 25.0).coerceIn(0.0, 1.0)
+                fps5Bps + (maxHighFpsExtraBps * kotlin.math.sqrt(extraRatio)).toInt()
+            }
         }
         return when (quality) {
-            LiveNetworkQuality.POOR -> VideoRtpBudget(
-                maxBitrateBps = (baseBps * ladder.poorMultiplier).toInt().coerceAtLeast(ladder.poorMinBps),
-                maxFramerate = ladder.poorMaxFps,
-            )
-            LiveNetworkQuality.DEGRADED -> VideoRtpBudget(
-                maxBitrateBps = (baseBps * ladder.degradedMultiplier).toInt().coerceAtLeast(ladder.degradedMinBps),
-                maxFramerate = clampedFps.coerceAtMost(ladder.degradedMaxFps),
-            )
+            LiveNetworkQuality.POOR -> {
+                val cappedFps = clampedFps.coerceAtMost(ladder.poorMaxFps)
+                val cappedBaseBps = baseBpsForFps(cappedFps)
+                VideoRtpBudget(
+                    maxBitrateBps = (cappedBaseBps * ladder.poorMultiplier).toInt().coerceAtLeast(ladder.poorMinBps),
+                    maxFramerate = cappedFps,
+                )
+            }
+            LiveNetworkQuality.DEGRADED -> {
+                val cappedFps = clampedFps.coerceAtMost(ladder.degradedMaxFps)
+                val cappedBaseBps = baseBpsForFps(cappedFps)
+                VideoRtpBudget(
+                    maxBitrateBps = (cappedBaseBps * ladder.degradedMultiplier).toInt().coerceAtLeast(ladder.degradedMinBps),
+                    maxFramerate = cappedFps,
+                )
+            }
             LiveNetworkQuality.UNKNOWN,
             LiveNetworkQuality.GOOD,
             -> VideoRtpBudget(
-                maxBitrateBps = baseBps,
+                maxBitrateBps = baseBpsForFps(clampedFps),
                 maxFramerate = clampedFps,
             )
         }

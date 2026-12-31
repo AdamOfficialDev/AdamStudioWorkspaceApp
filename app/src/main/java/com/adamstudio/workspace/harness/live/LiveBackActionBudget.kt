@@ -261,11 +261,37 @@ class LiveBackActionBudget(
             "ke atas", "paling atas", "ke bawah", "paling bawah", "top of", "scroll", "gulir",
         )
 
+        private val REPEAT_NEGATION_OR_CONDITIONAL_TERMS = setOf(
+            "jangan", "kalau", "jika", "bila", "tidak", "gak", "nggak", "ndak",
+            "don't", "dont", "never", "if", "when", "kecuali", "unless",
+        )
+
+        private val SPECIFIC_ITEM_TARGET_TOKENS = setOf(
+            "chat", "chats", "obrolan", "pesan", "profil", "profile", "dm", "inbox",
+        )
+
+        private val GENERIC_ROOT_TRAILING_QUALIFIERS = setOf(
+            "aplikasi", "app", "ini", "itu", "nya", "dong", "ya", "deh", "lah", "nih",
+            "aja", "saja", "dulu", "sekarang", "cepat", "cepet", "please", "now", "lagi",
+            "whatsapp", "wa", "tiktok", "instagram", "ig", "youtube", "yt", "telegram",
+            "tg", "facebook", "fb", "twitter", "x", "threads", "shopee", "tokopedia",
+            "gojek", "grab", "chrome", "browser", "awal", "utama", "depan", "home",
+            "page", "screen", "halaman", "layar", "menu", "tab", "list", "daftar",
+        )
+
         fun isExplicitRepeatFollowUp(norm: String): Boolean {
             if (norm.isEmpty()) return false
-            return REPEAT_FOLLOW_UP_TERMS.any { term ->
+            val words = norm.split(' ').filter { it.isNotBlank() }
+            if (words.isEmpty()) return false
+            // Never treat conditional/negated sentences ("kalau salah balik lagi", "jangan keluar lagi")
+            // as fresh repeat back commands.
+            if (words.any { it in REPEAT_NEGATION_OR_CONDITIONAL_TERMS }) return false
+            val matchesTerm = REPEAT_FOLLOW_UP_TERMS.any { term ->
                 LiveElementMatcher.containsWholePhrase(norm, term)
             }
+            if (!matchesTerm) return false
+            val hasBackCore = words.any { it in BACK_CORE_TERMS }
+            return hasBackCore || words.size <= 4
         }
 
         /**
@@ -311,6 +337,7 @@ class LiveBackActionBudget(
         }
 
         private fun matchRootReturnTarget(norm: String, words: List<String>): String? {
+            val hasExplicitPagePhrase = words.any { it in setOf("halaman", "layar", "menu", "tab", "page", "screen", "daftar") }
             // Check multi-word phrases first for accurate targetHint extraction.
             val phrases = ROOT_RETURN_TARGET_TOKENS.filter { it.contains(' ') }
             for (phrase in phrases) {
@@ -319,12 +346,21 @@ class LiveBackActionBudget(
                 }
             }
             // Single-word targets require a return cue ("ke ..." / "to ..." / "halaman ..." / "tab ..." / "menu ...").
-            val hasDestinationCue = words.any {
-                it in setOf("ke", "to", "halaman", "layar", "menu", "tab", "page", "screen")
-            }
+            val hasDestinationCue = hasExplicitPagePhrase || words.any { it in setOf("ke", "to") }
             if (!hasDestinationCue) return null
             val singleTargets = ROOT_RETURN_TARGET_TOKENS.filterNot { it.contains(' ') }
-            return words.firstOrNull { it in singleTargets }
+            val hitIdx = words.indexOfFirst { it in singleTargets }
+            if (hitIdx < 0) return null
+            val hit = words[hitIdx]
+            // Guard: "kembali ke chat Budi" / "balik ke profil Andi" targets a specific item/person,
+            // NOT the app's root screen — unless preceded by an explicit root page word ("halaman chat ...").
+            if (hit in SPECIFIC_ITEM_TARGET_TOKENS && !hasExplicitPagePhrase && hitIdx + 1 < words.size) {
+                val next = words[hitIdx + 1]
+                if (next !in GENERIC_ROOT_TRAILING_QUALIFIERS && next !in BACK_FILLER_TOKENS) {
+                    return null
+                }
+            }
+            return hit
         }
 
         private fun parseExplicitRepeatCountOrNull(norm: String): Int? {

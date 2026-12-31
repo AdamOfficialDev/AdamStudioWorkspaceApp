@@ -288,11 +288,11 @@ class WebRtcQualityAndCoordinatorE2eTest {
         assertEquals(3, good1024.maxFramerate)
 
         val degraded768 = GeminiLiveWebRtcProtocol.computeVideoRtpBudget(fps = 3, maxEdgePx = 768, quality = LiveNetworkQuality.DEGRADED)
-        assertEquals((540_000 * 0.70).toInt(), degraded768.maxBitrateBps)
+        assertEquals((440_000 * 0.70).toInt(), degraded768.maxBitrateBps)
         assertEquals(2, degraded768.maxFramerate)
 
         val poor512 = GeminiLiveWebRtcProtocol.computeVideoRtpBudget(fps = 3, maxEdgePx = 512, quality = LiveNetworkQuality.POOR)
-        assertEquals((380_000 * 0.45).toInt(), poor512.maxBitrateBps)
+        assertEquals(140_000, poor512.maxBitrateBps)
         assertEquals(1, poor512.maxFramerate)
 
         val poorFloor = GeminiLiveWebRtcProtocol.computeVideoRtpBudget(fps = 1, maxEdgePx = 512, quality = LiveNetworkQuality.POOR)

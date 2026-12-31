@@ -23,6 +23,9 @@ object LiveScreenFrameEncoder {
         var paddedBitmap: Bitmap? = null
         var croppedBitmap: Bitmap? = null
         var cropPixels: IntArray? = null
+        var cachedCropPixels: IntArray? = null
+        var cachedWidth: Int = 0
+        var cachedHeight: Int = 0
         val jpegOut = ByteArrayOutputStream(32 * 1024)
 
         fun ensurePadded(width: Int, height: Int): Bitmap {
@@ -53,12 +56,34 @@ object LiveScreenFrameEncoder {
             return IntArray(size).also { cropPixels = it }
         }
 
+        /**
+         * Promotes the active ARGB buffer into the cached snapshot slot via pointer swap
+         * (zero heap allocation after steady-state warmup at 30 FPS).
+         */
+        fun swapCaptureToCache(width: Int, height: Int): ArgbFrame? {
+            val active = cropPixels ?: return null
+            if (width <= 0 || height <= 0 || active.size < width * height) return null
+            val previousCache = cachedCropPixels
+            cachedCropPixels = active
+            cachedWidth = width
+            cachedHeight = height
+            cropPixels = if (previousCache != null && previousCache.size == active.size) {
+                previousCache
+            } else {
+                null
+            }
+            return ArgbFrame(pixels = active, width = width, height = height)
+        }
+
         fun release() {
             croppedBitmap?.let { runCatching { it.recycle() } }
             croppedBitmap = null
             paddedBitmap?.let { runCatching { it.recycle() } }
             paddedBitmap = null
             cropPixels = null
+            cachedCropPixels = null
+            cachedWidth = 0
+            cachedHeight = 0
             jpegOut.reset()
         }
     }
@@ -120,6 +145,22 @@ object LiveScreenFrameEncoder {
      * - Changed screen content sends as soon as [minIntervalMs] elapses (fast visual sync).
      * - Identical static screens skip redundant JPEG uploads until [keepaliveMs] heartbeat elapses.
      */
+    /**
+     * Fast pre-gate executed BEFORE scanning ImageReader pixel buffers so high-FPS compositors
+     * do not waste CPU computing sparse signatures for frames that cannot be sent yet.
+     */
+    fun shouldCheckSignature(
+        nowMs: Long,
+        lastSentMs: Long,
+        minIntervalMs: Long,
+        keepaliveMs: Long,
+        forced: Boolean,
+    ): Boolean {
+        if (lastSentMs <= 0L || forced) return true
+        val elapsed = (nowMs - lastSentMs).coerceAtLeast(0L)
+        return elapsed >= minIntervalMs || elapsed >= keepaliveMs
+    }
+
     fun shouldSendFrame(
         nowMs: Long,
         lastSentMs: Long,
