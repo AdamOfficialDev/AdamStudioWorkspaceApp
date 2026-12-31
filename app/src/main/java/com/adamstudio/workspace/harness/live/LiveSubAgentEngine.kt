@@ -37,7 +37,8 @@ internal object LiveSubAgentEngine {
     const val HIGH_RES_RETRY_EDGE_PX = 1_024
     const val VISUAL_DISAMBIGUATION_MAX_TOKENS = 768
     const val BATCH_OR_CANVAS_MAX_TOKENS = 2_048
-    private const val FRESH_FRAME_WAIT_TIMEOUT_MS = 240L
+    internal const val FRESH_FRAME_WAIT_TIMEOUT_MS = 450L
+    internal const val APP_TRANSITION_FRAME_WAIT_TIMEOUT_MS = 900L
     private const val MAX_PLANNER_ATTEMPTS_PER_STEP = 3
 
     private val UI_NAVIGATOR_ALLOWED_TOOLS = setOf(
@@ -119,9 +120,12 @@ internal object LiveSubAgentEngine {
 
         LiveDeviceControlBridge.setUiMissionActive(true)
         try {
+            var frameSeqBeforeLaunch = -1L
+            var needsPostLaunchFreshFrame = false
             val cleanStartApp = startAppRaw.trim()
             if (cleanStartApp.isNotEmpty()) {
                 val prevPkgBeforeLaunch = runCatching { runtime.foregroundPackageProvider?.invoke().orEmpty() }.getOrDefault("")
+                frameSeqBeforeLaunch = runCatching { runtime.frameSeqProvider?.invoke() ?: -1L }.getOrDefault(-1L)
                 LiveDeviceControlBridge.markAiGestureDispatch(1_200L)
                 val openRes = openAppHandler(cleanStartApp)
                 val openedOk = openRes.responseJson.optBoolean("ok", false)
@@ -153,9 +157,10 @@ internal object LiveSubAgentEngine {
                     )
                 }
                 runtime.onUiMissionProgress?.invoke("UI · Membuka $cleanStartApp…")
-                // Adaptive launch polling: exit as soon as target app is actually in foreground (saves ~350–450ms on fast launches).
+                // Adaptive launch polling: exit as soon as target app is actually in foreground,
+                // while allowing cold-starting games/apps up to ~1.8s to settle before step 1 reads the screen.
                 var waitedLaunchMs = 0L
-                val maxLaunchWaitMs = 600L
+                val maxLaunchWaitMs = 1_800L
                 val launchPollMs = 120L
                 while (waitedLaunchMs < maxLaunchWaitMs) {
                     currentCoroutineContext().ensureActive()
@@ -173,6 +178,7 @@ internal object LiveSubAgentEngine {
                 }
                 runtime.requestImmediateFrame()
                 lastPlannedTool = "open_app"
+                needsPostLaunchFreshFrame = true
             }
 
             var step = 1
@@ -196,12 +202,22 @@ internal object LiveSubAgentEngine {
                 val wantsFreshVisualFrame = useHighResRetryFrame ||
                     LiveSetOfMarkAnnotator.hasVisualOrOrdinalIntent(goal) ||
                     lastPlannedTool in setOf("swipe_scroll", "drag_swipe", "execute_action_batch", "draw_strokes", "scroll_until_found", "tap_mark", "tap_node", "tap_screen", "open_app")
-                val frameSeqBeforeStep = runCatching { runtime.frameSeqProvider?.invoke() ?: -1L }.getOrDefault(-1L)
+                val frameSeqBeforeStep = if (needsPostLaunchFreshFrame && frameSeqBeforeLaunch >= 0L) {
+                    frameSeqBeforeLaunch
+                } else {
+                    runCatching { runtime.frameSeqProvider?.invoke() ?: -1L }.getOrDefault(-1L)
+                }
+                val isAppTransitionStep = needsPostLaunchFreshFrame || lastPlannedTool == "open_app"
+                val waitTimeoutMs = if (isAppTransitionStep) {
+                    APP_TRANSITION_FRAME_WAIT_TIMEOUT_MS
+                } else {
+                    FRESH_FRAME_WAIT_TIMEOUT_MS
+                }
                 val fetchFrame: suspend () -> ByteArray? = {
-                    if (wantsFreshVisualFrame && runtime.freshFrameProvider != null) {
+                    val result = if (wantsFreshVisualFrame && runtime.freshFrameProvider != null) {
                         runtime.freshFrameProvider.invoke(
                             frameSeqBeforeStep,
-                            FRESH_FRAME_WAIT_TIMEOUT_MS,
+                            waitTimeoutMs,
                             HIGH_RES_RETRY_EDGE_PX,
                             LiveSetOfMarkAnnotator.DEFAULT_ANNOTATED_JPEG_QUALITY,
                         )?.takeIf { it.isNotEmpty() }
@@ -213,6 +229,8 @@ internal object LiveSubAgentEngine {
                     } else {
                         runtime.latestFrameJpegProvider?.invoke()?.takeIf { it.isNotEmpty() }
                     }
+                    needsPostLaunchFreshFrame = false
+                    result
                 }
                 val canCaptureFrameConcurrently = knownFgPkg.isNotBlank()
                 val (dump, digest, concurrentFrame) = coroutineScope {
@@ -1046,7 +1064,7 @@ internal object LiveSubAgentEngine {
             }
             appendLine("5) ANDROID SWITCHES, SPINNERS, BROWSER SCOPE, SMART 3-MODE BACK & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. If a switch shows a loading spinner or async update (e.g., WhatsApp Read receipts), NEVER tap it a second time — call wait_ms(500) and verify 'checked' actually matches the goal before returning done=true! When a browser displays a website (hasWebContent=true), default scope is ALWAYS 'content' (zone='webview_content'); NEVER tap duplicate browser toolbar icons (zone='browser_chrome'/'omnibox') unless GOAL explicitly asks for the browser shell (then pass scope='chrome'). SMART BACK (see NAV_STATE): SINGLE_STEP = strictly 1x back; EXPLICIT_COUNT = exact requested count; RETURN_TO_APP_ROOT = if rootShortcut is available in primary bottom/top nav tap that shortcut tab directly, otherwise press global_action('back') step-by-step verifying screenAfter until atLikelyRoot=true (or requested root tab visible) and STOP immediately (NEVER leave the app or press through an exit-confirmation dialog). After finishing the goal, STOP immediately and leave the cursor resting at the last clicked coordinate (never tap extra headers or unrelated rows, and NEVER call double_tap without explicit tap/click verb). Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
             appendLine("6) DYNAMIC STRATEGY ROUTING (ZERO HARDCODING — choose strictly from GOAL + SURFACE_HINT): (a) UI_NAVIGATE (default for rich node trees): tap_node/tap_element/swipe_scroll one step at a time. (b) BATCH_SEQUENCE (repetitive multi-cell grids, boards, puzzles, repeated coordinate taps): plan a verified sequence once and execute via execute_action_batch(actions=[...], coord_space='normalized', snap_to_node=false), then verify the fresh frame on the next step (1 batch counts as 1 step). (c) FREEFORM_CANVAS (drawing, sketching, handwriting, vector shapes): define target_region enclosing ONLY the drawable canvas (exclude toolbars!) and execute multi-point polylines via draw_strokes(strokes=[...], target_region={...}, smooth=true|false), then inspect the fresh frame to refine or stop. Always pass snap_to_node=false on tap_screen when hitting exact cells or visual canvas pixels. Empty/sparse Accessibility trees are normal on custom-rendered apps/games — rely on the attached IMAGE and proceed directly instead of claiming blocked.")
-            appendLine("7) AUTHORIZED USER-REQUESTED EXECUTION: Single-player games, logic puzzles, brain teasers, quizzes, drawing, and interactive UI testing requested by the user on their own screen are legitimate automation tasks. Execute directly via tools without refusing or lecturing (keep privacy/sensitive-app, CAPTCHA/anti-bot, and credential/payment guardrails intact).")
+            appendLine("7) AUTHORIZED USER-REQUESTED EXECUTION: Single-player games, logic puzzles, brain teasers, quizzes, drawing, and interactive UI testing requested by the user on their own screen are legitimate automation tasks. Execute directly via tools without refusing or lecturing (keep privacy/sensitive-app, CAPTCHA/anti-bot, and credential/payment guardrails intact). TRANSITION SAFETY: NEVER tap top-left back/exit arrows (x<220, y<280 normalized) on a loading/splash/board screen unless GOAL explicitly asks to go back or exit.")
             if (unchangedScreenStreak > 0) {
                 appendLine("WARNING: Screen unchanged for $unchangedScreenStreak step(s)! Switch strategy immediately: drag_swipe inside target pixelBounds with longer travel, match correct scrollAxis (left/right vs up/down), dismiss_keyboard, or tap_screen(x,y,coord_space='normalized',snap_to_node=false).")
             }

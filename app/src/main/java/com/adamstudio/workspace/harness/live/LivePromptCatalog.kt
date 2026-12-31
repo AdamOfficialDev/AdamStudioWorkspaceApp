@@ -32,6 +32,7 @@ object LivePromptCatalog {
         workspaceTelemetryContext: String = "",
         interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
         displayContext: String = "",
+        isFullDuplexInteractions: Boolean = false,
     ): String {
         val user = LiveConfigRegistry.userName
         val assistant = LiveConfigRegistry.assistantName
@@ -60,12 +61,22 @@ object LivePromptCatalog {
             ""
         }
 
+        val duplexBlock = if (isFullDuplexInteractions) {
+            TemplateResourceLoader.load("live/duplex_sync_discipline.tpl", tokens).trimIndent()
+        } else {
+            ""
+        }
+
         val cleanCaps = capabilitiesSummary.trim()
         val cleanMem = memoryPromptContext.trim()
         val cleanTelemetry = workspaceTelemetryContext.trim()
         val cleanDisplay = displayContext.trim()
         val cleanCustom = customInstruction.trim()
         return buildString {
+            if (duplexBlock.isNotEmpty()) {
+                append(duplexBlock)
+                append("\n\n")
+            }
             if (modeBlock.isNotEmpty()) {
                 append(modeBlock)
                 append("\n\n")

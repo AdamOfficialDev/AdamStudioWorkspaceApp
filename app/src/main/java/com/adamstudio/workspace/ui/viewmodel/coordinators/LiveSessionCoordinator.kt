@@ -254,6 +254,8 @@ internal class LiveSessionCoordinator(
     private var emptyPromiseNudgedUtteranceNorm = ""
     @Volatile
     private var lastAutoRecoveryKey = ""
+    private var consecutivePoorWebRtcTicks = 0
+    private var webRtcFallbackSuggestedForSession = false
     @Volatile
     private var lastAutoRecoveryExecutedKey = ""
     @Volatile
@@ -972,6 +974,8 @@ internal class LiveSessionCoordinator(
         }
         goAwayReconnectJob?.cancel()
         goAwayReconnectJob = null
+        consecutivePoorWebRtcTicks = 0
+        webRtcFallbackSuggestedForSession = false
         activeTransportMode = LiveTransportMode.WEBSOCKET
         _uiState.update {
             it.copy(
@@ -1179,6 +1183,7 @@ internal class LiveSessionCoordinator(
             workspaceTelemetryContext = workspaceTelemetry,
             interactionMode = settings.liveInteractionMode,
             displayContext = displayContext,
+            isFullDuplexInteractions = !LiveModelCatalog.supportsTextInput(modelId),
         )
         activeSessionConfig = LiveSessionConfig(
             modelId = modelId,
@@ -1256,6 +1261,7 @@ internal class LiveSessionCoordinator(
                         workspaceTelemetryContext = workspaceTelemetry,
                         interactionMode = settings.liveInteractionMode,
                         displayContext = displayContext,
+                        isFullDuplexInteractions = !LiveModelCatalog.supportsTextInput(modelId),
                     ),
                 )
             }
@@ -1456,6 +1462,8 @@ internal class LiveSessionCoordinator(
         synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
         emptyPromiseNudgedUtteranceNorm = ""
         lastAutoRecoveryKey = ""
+        consecutivePoorWebRtcTicks = 0
+        webRtcFallbackSuggestedForSession = false
         lastAutoRecoveryExecutedKey = ""
         lastSentCalibrationKey = ""
         pendingRecoveryGoal = null
@@ -1645,6 +1653,27 @@ internal class LiveSessionCoordinator(
                     LiveScreenShareBridge.setLowBandwidthMode(
                         stats.quality == LiveNetworkQuality.DEGRADED || stats.quality == LiveNetworkQuality.POOR,
                     )
+                    if (stats.quality == LiveNetworkQuality.POOR) {
+                        consecutivePoorWebRtcTicks += 1
+                    } else {
+                        consecutivePoorWebRtcTicks = 0
+                    }
+                    val shouldAdviseWebSocket = shouldAdviseWebSocketSwitch(
+                        webRtcQuality = stats.quality,
+                        consecutivePoorTicks = consecutivePoorWebRtcTicks,
+                        packetsLost = stats.packetsLost,
+                        jitterMs = stats.jitterMs,
+                        alreadySuggested = webRtcFallbackSuggestedForSession,
+                    )
+                    if (shouldAdviseWebSocket) {
+                        webRtcFallbackSuggestedForSession = true
+                        appendNewTranscript(
+                            role = "action",
+                            text = "Kualitas WebRTC sangat buruk (loss ${stats.packetsLost} · jitter ${stats.jitterMs}ms) — disarankan beralih ke WebSocket (TCP) agar suara dan layar tetap sinkron.",
+                            isFinal = true,
+                            isError = true,
+                        )
+                    }
                     _uiState.update { cur ->
                         cur.copy(
                             webRtcQuality = stats.quality,
@@ -1813,12 +1842,18 @@ internal class LiveSessionCoordinator(
 
                 override fun onInterrupted() {
                     if (myGen != transportGeneration.get()) return
-                    // Only preempt an active UI mission when real speech/assistant barge-in is in progress,
-                    // preventing speaker echo or background noise blips from aborting multi-step UI execution.
-                    val hasRealInterruptionContext = _uiState.value.isModelSpeaking ||
-                        activeAssistantTranscriptId != null ||
-                        activeUserTranscriptId != null
-                    if (hasRealInterruptionContext) {
+                    // On full-duplex LIVE_INTERACTIONS models, echo/noise can fire output.interrupted
+                    // while the model itself is narrating. Only cancel an active UI mission on genuine
+                    // user barge-in speech so long missions (Sudoku/drawing/navigation) never abort mid-flight.
+                    val isFullDuplexInteractions = !activeTransport.supportsTextInput ||
+                        !LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)
+                    val shouldCancelMission = shouldCancelMissionOnInterrupt(
+                        isFullDuplexInteractions = isFullDuplexInteractions,
+                        hasActiveUserSpeech = activeUserTranscriptId != null,
+                        isModelSpeaking = _uiState.value.isModelSpeaking,
+                        hasActiveAssistantTranscript = activeAssistantTranscriptId != null,
+                    )
+                    if (shouldCancelMission) {
                         cancelActiveUiMissions("Diinterupsi oleh perintah suara baru pengguna.")
                     }
                     if (!transport.ownsAudioPipeline) {
@@ -3374,6 +3409,9 @@ internal class LiveSessionCoordinator(
     ) {
         val cur = _uiState.value
         if (cur.connectionState != LiveConnectionState.LIVE || !cur.deviceControlEnabled) return
+        // Avoid piling a duplicate background auto-recovery mission onto toolExecutionMutex
+        // while a tool/UI mission is already actively executing in this session.
+        if (activeToolCount.get() > 0) return
         val norm = LiveFastCommandRouter.normalizeUtterance(userUtterance)
         if (!isCorrectionOrForceRetryUtterance(norm)) return
         val pending = pendingRecoveryGoal?.takeIf {
@@ -3741,5 +3779,31 @@ internal class LiveSessionCoordinator(
             }
         }
         return if (retainedValid) retainedUtterance else ""
+    }
+
+    internal fun shouldCancelMissionOnInterrupt(
+        isFullDuplexInteractions: Boolean,
+        hasActiveUserSpeech: Boolean,
+        isModelSpeaking: Boolean,
+        hasActiveAssistantTranscript: Boolean,
+    ): Boolean {
+        return if (isFullDuplexInteractions) {
+            hasActiveUserSpeech
+        } else {
+            hasActiveUserSpeech || isModelSpeaking || hasActiveAssistantTranscript
+        }
+    }
+
+    internal fun shouldAdviseWebSocketSwitch(
+        webRtcQuality: LiveNetworkQuality,
+        consecutivePoorTicks: Int,
+        packetsLost: Int,
+        jitterMs: Int,
+        alreadySuggested: Boolean,
+    ): Boolean {
+        if (alreadySuggested || webRtcQuality != LiveNetworkQuality.POOR) return false
+        return (consecutivePoorTicks >= 3 && packetsLost >= 100) ||
+            consecutivePoorTicks >= 5 ||
+            (packetsLost >= 500 && jitterMs >= 20)
     }
 }

@@ -131,12 +131,16 @@ internal open class LiveDeviceActionExecutor(
                         timeoutMs = timeoutMs,
                         maxEdgePx = maxEdgePx,
                         jpegQuality = jpegQuality,
+                        requireFreshAfterSeq = afterSeq >= 0L,
                     ) ?: kotlinx.coroutines.withTimeoutOrNull(1_200L) {
                         LiveDeviceControlBridge.activeService?.captureScreenshotJpeg(
                             maxEdgePx = maxEdgePx,
                             jpegQuality = jpegQuality.coerceIn(60, 92),
                         )
-                    }
+                    } ?: LiveScreenShareBridge.captureSharpFrameJpeg(
+                        maxEdgePx = maxEdgePx,
+                        jpegQuality = jpegQuality,
+                    )
                 }
             },
             frameSeqProvider = frameSeqProvider ?: { LiveScreenShareBridge.telemetry.currentFrameSeq() },
@@ -467,13 +471,8 @@ internal open class LiveDeviceActionExecutor(
             summaryLabel = "Daftar app gagal",
             responseJson = JSONObject().put("ok", false).put("error", "Context Android tidak tersedia."),
         )
-        val query = queryRaw.trim().lowercase()
         val all = getLaunchableAppsCached(ctx)
-        val filtered = if (query.isEmpty()) {
-            all
-        } else {
-            all.filter { it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query) }
-        }
+        val filtered = filterAndRankApps(queryRaw, all)
         val arr = JSONArray()
         filtered.take(50).forEach { app ->
             arr.put(JSONObject().put("name", app.label).put("package", app.packageName))
@@ -767,6 +766,71 @@ internal open class LiveDeviceActionExecutor(
                 }
             }
             return bestApp
+        }
+
+        private val GENERIC_APP_CATEGORY_PREFIXES = listOf(
+            "aplikasi game ",
+            "aplikasi ",
+            "game ",
+            "app ",
+            "apk ",
+        )
+
+        /**
+         * Filters and ranks installed launchable apps using exact/alias, stripped-category,
+         * substring, and multi-word token matching so natural queries like "game sudoku"
+         * reliably find "Sudoku" instead of returning an empty list.
+         */
+        fun filterAndRankApps(queryRaw: String, apps: List<LaunchableAppInfo>): List<LaunchableAppInfo> {
+            val query = queryRaw.trim().lowercase()
+            if (query.isEmpty()) return apps
+            if (apps.isEmpty()) return emptyList()
+
+            val strippedQuery = GENERIC_APP_CATEGORY_PREFIXES
+                .firstOrNull { query.startsWith(it) }
+                ?.let { query.removePrefix(it).trim() }
+                ?.takeIf { it.length >= 2 }
+                ?: query
+
+            val nonWordRegex = Regex("""[^a-z0-9]+""")
+            val queryCandidates = buildSet {
+                add(query)
+                add(strippedQuery)
+                addAll(LiveConfigRegistry.appAliasCandidates(query))
+                if (strippedQuery != query) {
+                    addAll(LiveConfigRegistry.appAliasCandidates(strippedQuery))
+                }
+            }.filter { it.isNotBlank() }
+
+            val meaningfulTokens = strippedQuery
+                .split(nonWordRegex)
+                .filter { it.length >= 3 && it !in setOf("game", "app", "apk", "aplikasi") }
+
+            val bestAliasMatch = findBestAppMatch(strippedQuery, apps)
+                ?: findBestAppMatch(query, apps)
+
+            val scored = mutableListOf<Pair<Int, LaunchableAppInfo>>()
+            for (app in apps) {
+                val labelLow = app.label.trim().lowercase()
+                val pkgLow = app.packageName.trim().lowercase()
+                val labelTokens = labelLow.split(nonWordRegex).filter { it.isNotEmpty() }.toSet()
+                val score = when {
+                    bestAliasMatch != null && app.packageName == bestAliasMatch.packageName -> 1_000
+                    queryCandidates.any { labelLow == it } -> 900
+                    queryCandidates.any { pkgLow == it } -> 850
+                    queryCandidates.any { labelLow.startsWith(it) } -> 700
+                    queryCandidates.any { labelLow.contains(it) } -> 600
+                    meaningfulTokens.isNotEmpty() && meaningfulTokens.all { it in labelTokens || pkgLow.contains(it) } -> 520
+                    meaningfulTokens.isNotEmpty() && meaningfulTokens.any { it in labelTokens || labelLow.contains(it) || pkgLow.contains(it) } -> 350
+                    else -> 0
+                }
+                if (score > 0) {
+                    scored.add(score to app)
+                }
+            }
+            return scored
+                .sortedWith(compareByDescending<Pair<Int, LaunchableAppInfo>> { it.first }.thenBy { it.second.label.lowercase() })
+                .map { it.second }
         }
 
         fun isSafeHttpUrl(raw: String): Boolean {

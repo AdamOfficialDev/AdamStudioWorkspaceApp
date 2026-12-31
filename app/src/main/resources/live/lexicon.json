@@ -271,7 +271,7 @@
   "shareAliases": ["bagikan", "share"],
   "explicitTapPrefixes": ["klik ", "ketuk ", "tap ", "pencet ", "tekan ", "click ", "press "],
   "visualMediaTargetTerms": ["gambar", "foto", "image", "photo", "picture", "pic", "chart", "grafik", "screenshot", "tangkapan layar", "stiker", "sticker", "gif", "lampiran", "attachment", "thumbnail", "media", "video"],
-  "openAppPrefixes": ["buka aplikasi ", "bukakan aplikasi ", "buka app ", "open app ", "open ", "buka ", "bukain ", "jalankan ", "launch "],
+  "openAppPrefixes": ["buka aplikasi game ", "bukakan aplikasi game ", "buka aplikasi ", "bukakan aplikasi ", "buka app ", "buka game ", "bukain game ", "mainkan game ", "main game ", "buka apk ", "bukain apk ", "open app ", "open game ", "open ", "buka ", "bukain ", "jalankan ", "launch "],
   "overflowMenuQueries": ["opsi lainnya", "more options", "open navigation drawer", "navigation drawer", "lainnya", "more", "menu", "profil", "profile", "akun", "account", "saya"],
   "intermediateMenuOpenerTerms": ["opsi lainnya", "more options", "open navigation drawer", "navigation drawer", "drawer", "lainnya", "more", "menu", "profil", "profile", "akun", "account", "saya"],
   "complaintOrMetaPatterns": [

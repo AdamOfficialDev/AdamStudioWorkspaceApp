@@ -158,15 +158,19 @@ object LiveScreenShareBridge {
         timeoutMs: Long = 240L,
         maxEdgePx: Int = 1024,
         jpegQuality: Int = 84,
+        requireFreshAfterSeq: Boolean = false,
     ): ByteArray? {
         if (!_isScreenSharing.value || _isPrivacyPaused.value) return null
         requestImmediateFrame()
-        val deadlineMs = (System.nanoTime() / 1_000_000L) + timeoutMs.coerceIn(0L, 1_000L)
+        val deadlineMs = (System.nanoTime() / 1_000_000L) + timeoutMs.coerceIn(0L, 1_500L)
         while (afterSeq >= 0L &&
             telemetry.currentFrameSeq() <= afterSeq &&
             (System.nanoTime() / 1_000_000L) < deadlineMs
         ) {
             kotlinx.coroutines.delay(20L)
+        }
+        if (requireFreshAfterSeq && afterSeq >= 0L && telemetry.currentFrameSeq() <= afterSeq) {
+            return null
         }
         return captureSharpFrameJpeg(maxEdgePx = maxEdgePx, jpegQuality = jpegQuality)
     }
