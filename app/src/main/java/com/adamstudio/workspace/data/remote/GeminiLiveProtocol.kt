@@ -1,5 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
+import com.adamstudio.workspace.data.model.LiveFailureKind
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.domain.StudioFormatUtils
@@ -25,7 +27,10 @@ sealed interface LiveServerEvent {
     data object Interrupted : LiveServerEvent
     data object TurnComplete : LiveServerEvent
     data class GoAway(val timeLeft: String?) : LiveServerEvent
-    data class Error(val message: String) : LiveServerEvent
+    data class Error(
+        val message: String,
+        val kind: LiveFailureKind = LiveFailureKind.UNKNOWN,
+    ) : LiveServerEvent
 }
 
 /**
@@ -33,11 +38,11 @@ sealed interface LiveServerEvent {
  * Kept free of Android framework dependencies so every payload and server event is strictly unit-testable.
  */
 object GeminiLiveProtocol {
-    const val INPUT_AUDIO_SAMPLE_RATE = 16_000
-    const val DEFAULT_OUTPUT_AUDIO_SAMPLE_RATE = 24_000
-    const val DEFAULT_VAD_PREFIX_PADDING_MS = 250
-    const val DEFAULT_VAD_SILENCE_DURATION_MS = 500
-    private const val BIDI_PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    val INPUT_AUDIO_SAMPLE_RATE: Int get() = LiveConfigRegistry.networkConfig.inputAudioSampleRateHz
+    val DEFAULT_OUTPUT_AUDIO_SAMPLE_RATE: Int get() = LiveConfigRegistry.networkConfig.defaultOutputAudioSampleRateHz
+    val DEFAULT_VAD_PREFIX_PADDING_MS: Int get() = LiveConfigRegistry.networkConfig.defaultVadPrefixPaddingMs
+    val DEFAULT_VAD_SILENCE_DURATION_MS: Int get() = LiveConfigRegistry.networkConfig.defaultVadSilenceDurationMs
+    private val BIDI_PATH: String get() = LiveConfigRegistry.networkConfig.bidiPath
     private val RATE_REGEX = Regex("""rate=(\d+)""", RegexOption.IGNORE_CASE)
 
     fun buildWebSocketUrl(geminiBaseUrl: String, apiKey: String): String {
@@ -111,7 +116,9 @@ object GeminiLiveProtocol {
                 "inputAudioTranscription",
                 JSONObject().put(
                     "languageCodes",
-                    JSONArray().put("id-ID").put("en-US"),
+                    JSONArray().apply {
+                        LiveConfigRegistry.resolveLanguageCodes(explicitCodes = config.languageCodes).forEach { put(it) }
+                    },
                 ),
             )
             .put("outputAudioTranscription", JSONObject())
@@ -189,7 +196,12 @@ object GeminiLiveProtocol {
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) return emptyList()
         val root = runCatching { JSONObject(trimmed) }.getOrElse { err ->
-            return listOf(LiveServerEvent.Error("Payload Live tidak valid: ${err.message ?: "JSON error"}"))
+            return listOf(
+                LiveServerEvent.Error(
+                    message = "Payload Live tidak valid: ${err.message ?: "JSON error"}",
+                    kind = LiveFailureKind.INVALID_PAYLOAD,
+                ),
+            )
         }
 
         val events = mutableListOf<LiveServerEvent>()

@@ -1,5 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
+import com.adamstudio.workspace.data.model.LiveIceServerSpec
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LiveSessionConfig
@@ -16,16 +18,17 @@ import java.nio.charset.StandardCharsets
  * Kept free of Android framework dependencies so every contract rule is unit-testable.
  */
 object GeminiLiveWebRtcProtocol {
-    private const val INTERACTIONS_PATH = "/v1beta/interactions"
-    const val EVENTS_DATA_CHANNEL_LABEL = "events"
+    private val INTERACTIONS_PATH: String get() = LiveConfigRegistry.networkConfig.interactionsPath
+    val EVENTS_DATA_CHANNEL_LABEL: String get() = LiveConfigRegistry.networkConfig.eventsDataChannelLabel
 
-    const val MAX_DATA_CHANNEL_JPEG_BYTES = 46 * 1024
-    const val MAX_DATA_CHANNEL_BUFFERED_BYTES = 64L * 1024L
+    val MAX_DATA_CHANNEL_JPEG_BYTES: Int get() = LiveConfigRegistry.networkConfig.maxDataChannelJpegBytes
+    val MAX_DATA_CHANNEL_BUFFERED_BYTES: Long get() = LiveConfigRegistry.networkConfig.maxDataChannelBufferedBytes
 
-    val DEFAULT_STUN_SERVERS: List<String> = listOf(
-        "stun:stun.l.google.com:19302",
-        "stun:stun1.l.google.com:19302",
-    )
+    val DEFAULT_ICE_SERVERS: List<LiveIceServerSpec>
+        get() = LiveConfigRegistry.networkConfig.iceServers
+
+    val DEFAULT_STUN_SERVERS: List<String>
+        get() = DEFAULT_ICE_SERVERS.flatMap { it.urls }.filter { it.isNotBlank() }
 
     private fun normalizeHttpBase(geminiBaseUrl: String): String {
         val trimmed = geminiBaseUrl.trim()
@@ -198,12 +201,12 @@ object GeminiLiveWebRtcProtocol {
         bufferedAmountBytes <= MAX_DATA_CHANNEL_BUFFERED_BYTES &&
             jpegSizeBytes in 1..MAX_DATA_CHANNEL_JPEG_BYTES
 
-    const val REMOTE_AUDIO_JITTER_MIN_DELAY_SEC = 0.18
-    const val REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD = 0.015
-    const val PLAYOUT_DELAY_URI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
-    const val DEFAULT_PLAYOUT_DELAY_MIN_MS = 180
-    const val DEFAULT_PLAYOUT_DELAY_MAX_MS = 600
-    const val SPEECH_ONSET_VIDEO_THROTTLE_MS = 450L
+    val REMOTE_AUDIO_JITTER_MIN_DELAY_SEC: Double get() = LiveConfigRegistry.networkConfig.remoteAudioJitterMinDelaySec
+    val REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD: Double get() = LiveConfigRegistry.networkConfig.remoteSpeakingAudioLevelThreshold
+    val PLAYOUT_DELAY_URI: String get() = LiveConfigRegistry.networkConfig.playoutDelayUri
+    val DEFAULT_PLAYOUT_DELAY_MIN_MS: Int get() = LiveConfigRegistry.networkConfig.defaultPlayoutDelayMinMs
+    val DEFAULT_PLAYOUT_DELAY_MAX_MS: Int get() = LiveConfigRegistry.networkConfig.defaultPlayoutDelayMaxMs
+    val SPEECH_ONSET_VIDEO_THROTTLE_MS: Long get() = LiveConfigRegistry.networkConfig.speechOnsetVideoThrottleMs
 
     fun isRemoteAudioSpeaking(audioLevel: Double?, energyDelta: Double = 0.0): Boolean =
         (audioLevel != null && audioLevel >= REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD) ||
@@ -247,20 +250,21 @@ object GeminiLiveWebRtcProtocol {
         maxEdgePx: Int,
         quality: LiveNetworkQuality = LiveNetworkQuality.GOOD,
     ): VideoRtpBudget {
-        val clampedFps = fps.coerceIn(1, com.adamstudio.workspace.data.model.LiveModelCatalog.MAX_FPS)
+        val ladder = LiveConfigRegistry.networkConfig.videoRtpLadder
+        val clampedFps = fps.coerceIn(1, LiveModelCatalog.MAX_FPS)
         val baseBps = when {
-            maxEdgePx <= 512 -> 240_000 + (clampedFps - 1) * 70_000
-            maxEdgePx <= 768 -> 340_000 + (clampedFps - 1) * 100_000
-            else -> 460_000 + (clampedFps - 1) * 130_000
+            maxEdgePx <= ladder.smallEdgeThresholdPx -> ladder.smallBaseBps + (clampedFps - 1) * ladder.smallStepBps
+            maxEdgePx <= ladder.mediumEdgeThresholdPx -> ladder.mediumBaseBps + (clampedFps - 1) * ladder.mediumStepBps
+            else -> ladder.largeBaseBps + (clampedFps - 1) * ladder.largeStepBps
         }
         return when (quality) {
             LiveNetworkQuality.POOR -> VideoRtpBudget(
-                maxBitrateBps = (baseBps * 0.45).toInt().coerceAtLeast(140_000),
-                maxFramerate = 1,
+                maxBitrateBps = (baseBps * ladder.poorMultiplier).toInt().coerceAtLeast(ladder.poorMinBps),
+                maxFramerate = ladder.poorMaxFps,
             )
             LiveNetworkQuality.DEGRADED -> VideoRtpBudget(
-                maxBitrateBps = (baseBps * 0.70).toInt().coerceAtLeast(180_000),
-                maxFramerate = clampedFps.coerceAtMost(2),
+                maxBitrateBps = (baseBps * ladder.degradedMultiplier).toInt().coerceAtLeast(ladder.degradedMinBps),
+                maxFramerate = clampedFps.coerceAtMost(ladder.degradedMaxFps),
             )
             LiveNetworkQuality.UNKNOWN,
             LiveNetworkQuality.GOOD,
@@ -278,6 +282,7 @@ object GeminiLiveWebRtcProtocol {
         concealedSamplesDelta: Long = 0L,
         acceleratedSamplesDelta: Long = 0L,
     ): LiveNetworkQuality {
+        val thresholds = LiveConfigRegistry.networkConfig.networkQualityThresholds
         val safeRecv = packetsRecvDelta.coerceAtLeast(0)
         val safeLost = packetsLostDelta.coerceAtLeast(0)
         val total = safeRecv + safeLost
@@ -286,9 +291,15 @@ object GeminiLiveWebRtcProtocol {
         }
         val lossRatio = if (total > 0) safeLost.toDouble() / total.toDouble() else 0.0
         return when {
-            lossRatio >= 0.08 || jitterMs >= 80 || concealedSamplesDelta >= 9_600L || acceleratedSamplesDelta >= 9_600L ->
+            lossRatio >= thresholds.poorLossRatio ||
+                jitterMs >= thresholds.poorJitterMs ||
+                concealedSamplesDelta >= thresholds.poorConcealedSamples ||
+                acceleratedSamplesDelta >= thresholds.poorAcceleratedSamples ->
                 LiveNetworkQuality.POOR
-            lossRatio >= 0.02 || jitterMs >= 40 || concealedSamplesDelta >= 3_200L || acceleratedSamplesDelta >= 4_800L ->
+            lossRatio >= thresholds.degradedLossRatio ||
+                jitterMs >= thresholds.degradedJitterMs ||
+                concealedSamplesDelta >= thresholds.degradedConcealedSamples ||
+                acceleratedSamplesDelta >= thresholds.degradedAcceleratedSamples ->
                 LiveNetworkQuality.DEGRADED
             else -> LiveNetworkQuality.GOOD
         }

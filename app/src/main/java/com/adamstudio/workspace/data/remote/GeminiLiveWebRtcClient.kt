@@ -361,9 +361,14 @@ open class GeminiLiveWebRtcClient(
             .createPeerConnectionFactory()
             .also { peerConnectionFactory = it }
 
-        val iceServers = GeminiLiveWebRtcProtocol.DEFAULT_STUN_SERVERS.map { url ->
-            PeerConnection.IceServer.builder(url).createIceServer()
-        }
+        val iceServers = GeminiLiveWebRtcProtocol.DEFAULT_ICE_SERVERS
+            .filter { it.urls.any { u -> u.isNotBlank() } }
+            .map { spec ->
+                PeerConnection.IceServer.builder(spec.urls.filter { it.isNotBlank() }).apply {
+                    if (spec.username.isNotBlank()) setUsername(spec.username)
+                    if (spec.credential.isNotBlank()) setPassword(spec.credential)
+                }.createIceServer()
+            }
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE

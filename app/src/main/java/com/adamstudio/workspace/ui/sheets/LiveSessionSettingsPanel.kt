@@ -58,10 +58,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.R
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.LiveCapabilitiesStatus
 import com.adamstudio.workspace.data.model.LiveInteractionMode
 import com.adamstudio.workspace.data.model.LiveModelCatalog
@@ -559,7 +562,7 @@ internal fun LiveSessionSettingsPanel(
                             value = customModelDraft,
                             onValueChange = { customModelDraft = it.take(128) },
                             label = "ID Model Live Kustom (Manual)",
-                            placeholder = "cth. gemini-3.8-live",
+                            placeholder = stringResource(R.string.live_settings_model_placeholder),
                             leadingIcon = Icons.Filled.Bolt,
                             monospace = true,
                             singleLine = true,
@@ -900,7 +903,7 @@ internal fun LiveSessionSettingsPanel(
                         }
                     }
                     Text(
-                        text = "Instruksi inti harness ditulis dalam Bahasa Inggris agar agen otonom lebih presisi memantau layar & mengontrol perangkat untuk Adam, sementara suara tetap merespons sesuai bahasa Adam.",
+                        text = "Instruksi inti harness ditulis dalam Bahasa Inggris agar agen otonom lebih presisi memantau layar & mengontrol perangkat untuk ${LiveConfigRegistry.userName}, sementara suara tetap merespons sesuai bahasa ${LiveConfigRegistry.userName}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.mutedForeground,
                     )
@@ -1592,14 +1595,14 @@ internal fun LiveSessionSettingsPanel(
             item(key = "section_jarvis_intelligence") {
                 val totalSaved = snapshot.savedMemoriesCount + snapshot.savedRoutinesCount
                 SettingsGroupCard(
-                    title = "SUB-AGENT & KECERDASAN J.A.R.V.I.S.",
+                    title = "SUB-AGENT & KECERDASAN ${LiveConfigRegistry.assistantName.uppercase()}",
                     icon = Icons.Filled.AutoAwesome,
                     accent = colors.emerald,
                     badge = "${snapshot.savedMemoriesCount} memori · ${snapshot.savedRoutinesCount} rutin",
                 ) {
                     JarvisToggleRow(
                         title = "Memori Jangka Panjang & Rutin",
-                        subtitle = "Simpan fakta preferensi Adam & jalankan rutin makro multi-langkah.",
+                        subtitle = "Simpan fakta preferensi ${LiveConfigRegistry.userName} & jalankan rutin makro multi-langkah.",
                         checked = snapshot.memoryEnabled,
                         onCheckedChange = onToggleMemoryEnabled,
                         switchTag = "live_memory_switch",
@@ -1639,8 +1642,8 @@ internal fun LiveSessionSettingsPanel(
                     HorizontalDivider(color = colors.border.copy(alpha = 0.35f))
 
                     JarvisToggleRow(
-                        title = "Jembatan Proyek Adam Studio",
-                        subtitle = "Izinkan J.A.R.V.I.S. membuka proyek, membaca kode, membuat checkpoint & kirim tugas builder.",
+                        title = "Jembatan Proyek ${LiveConfigRegistry.appName}",
+                        subtitle = "Izinkan ${LiveConfigRegistry.assistantName} membuka proyek, membaca kode, membuat checkpoint & kirim tugas builder.",
                         checked = snapshot.workspaceBridgeEnabled,
                         onCheckedChange = onToggleWorkspaceBridgeEnabled,
                         switchTag = "live_workspace_bridge_switch",
@@ -1658,7 +1661,7 @@ internal fun LiveSessionSettingsPanel(
 
                     JarvisToggleRow(
                         title = "Peringatan Proaktif Notifikasi",
-                        subtitle = "Beritahu J.A.R.V.I.S. otomatis saat ada pesan baru masuk selama sesi Live aktif.",
+                        subtitle = "Beritahu ${LiveConfigRegistry.assistantName} otomatis saat ada pesan baru masuk selama sesi Live aktif.",
                         checked = snapshot.proactiveNotifAlerts && snapshot.notificationAccessEnabled,
                         enabled = snapshot.notificationAccessEnabled,
                         onCheckedChange = onToggleProactiveNotifAlerts,
@@ -1788,7 +1791,7 @@ internal fun LiveSessionSettingsPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf(1, 2, 3, 4, 5).forEach { fps ->
+                        LiveModelCatalog.FPS_OPTIONS.forEach { fps ->
                             OptionChip48(
                                 label = "$fps FPS",
                                 selected = snapshot.streamFps == fps,
@@ -1804,7 +1807,7 @@ internal fun LiveSessionSettingsPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf(45, 60, 80).forEach { quality ->
+                        LiveModelCatalog.JPEG_QUALITY_OPTIONS.forEach { quality ->
                             OptionChip48(
                                 label = "JPEG $quality",
                                 selected = snapshot.streamJpegQuality == quality,
@@ -1820,7 +1823,7 @@ internal fun LiveSessionSettingsPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf(512, 768, 1024).forEach { edge ->
+                        LiveModelCatalog.MAX_FRAME_EDGE_OPTIONS.forEach { edge ->
                             OptionChip48(
                                 label = "${edge}px",
                                 selected = snapshot.streamMaxEdgePx == edge,
@@ -1848,7 +1851,7 @@ internal fun LiveSessionSettingsPanel(
                     title = "INSTRUKSI SISTEM KUSTOM (opsional)",
                     icon = Icons.Filled.Tune,
                     accent = colors.mutedForeground,
-                    badge = "${snapshot.customSystemInstruction.length}/1500",
+                    badge = "${snapshot.customSystemInstruction.length}/${LiveModelCatalog.MAX_CUSTOM_INSTRUCTION_CHARS}",
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1863,7 +1866,7 @@ internal fun LiveSessionSettingsPanel(
                         ) {
                             if (snapshot.customSystemInstruction.isEmpty()) {
                                 Text(
-                                    text = "Kosongkan untuk instruksi default Adam Studio Live.",
+                                    text = "Kosongkan untuk instruksi default ${LiveConfigRegistry.appName} Live.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.mutedForeground.copy(alpha = 0.75f),
                                 )

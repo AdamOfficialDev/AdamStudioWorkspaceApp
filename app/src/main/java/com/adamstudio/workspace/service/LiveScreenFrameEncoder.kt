@@ -2,6 +2,7 @@ package com.adamstudio.workspace.service
 
 import android.graphics.Bitmap
 import android.media.Image
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import kotlin.math.max
@@ -64,7 +65,10 @@ object LiveScreenFrameEncoder {
 
     fun calculateScaledSize(srcWidth: Int, srcHeight: Int, maxEdgePx: Int): ScaledSize {
         if (srcWidth <= 0 || srcHeight <= 0 || maxEdgePx <= 0) {
-            return ScaledSize(width = 720, height = 1280)
+            return ScaledSize(
+                width = LiveConfigRegistry.tuning.defaultDisplayWidthPx,
+                height = LiveConfigRegistry.tuning.defaultDisplayHeightPx,
+            )
         }
         val longest = max(srcWidth, srcHeight)
         if (longest <= maxEdgePx) {
@@ -225,7 +229,12 @@ object LiveScreenFrameEncoder {
             } else {
                 ByteArrayOutputStream(32 * 1024)
             }
-            val ok = sourceBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(30, 90), out)
+            val cfg = LiveConfigRegistry.modelsConfig
+            val ok = sourceBitmap.compress(
+                Bitmap.CompressFormat.JPEG,
+                jpegQuality.coerceIn(cfg.encoderJpegMinQuality, cfg.encoderJpegMaxQuality),
+                out,
+            )
             if (ok) out.toByteArray() else null
         } catch (_: Throwable) {
             null
@@ -300,7 +309,7 @@ object LiveScreenFrameEncoder {
      */
     fun encodeArgbFrameToJpeg(
         frame: ArgbFrame,
-        jpegQuality: Int = 78,
+        jpegQuality: Int = LiveConfigRegistry.modelsConfig.encoderArgbJpegDefaultQuality,
         maxEdgePx: Int = 0,
     ): ByteArray? {
         if (frame.width <= 0 || frame.height <= 0 || frame.pixels.size < frame.width * frame.height) {
@@ -318,7 +327,12 @@ object LiveScreenFrameEncoder {
                 bitmap
             }
             val out = ByteArrayOutputStream(24 * 1024)
-            val ok = target.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(40, 92), out)
+            val cfg = LiveConfigRegistry.modelsConfig
+            val ok = target.compress(
+                Bitmap.CompressFormat.JPEG,
+                jpegQuality.coerceIn(cfg.encoderArgbJpegMinQuality, cfg.encoderArgbJpegMaxQuality),
+                out,
+            )
             if (ok) out.toByteArray() else null
         } catch (_: Throwable) {
             null

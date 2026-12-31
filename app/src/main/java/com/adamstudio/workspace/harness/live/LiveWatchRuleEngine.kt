@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.service.IndexedScreenNode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,7 +25,8 @@ data class LiveWatchRule(
     val triggerCount: Int = 0,
 ) {
     companion object {
-        const val DEFAULT_RULE_COOLDOWN_MS = 2_200L
+        val DEFAULT_RULE_COOLDOWN_MS: Long
+            get() = LiveConfigRegistry.tuning.watchRuleDefaultCooldownMs
     }
 
     fun toJson(): JSONObject = JSONObject()
@@ -72,10 +74,12 @@ class LiveWatchRuleEngine(
                 r.query.equals(cleanQuery, ignoreCase = true) &&
                 r.targetPackage.equals(cleanPkg, ignoreCase = true)
         }
+        val minCooldown = LiveConfigRegistry.tuning.watchRuleMinCooldownMs
+        val maxCooldown = LiveConfigRegistry.tuning.watchRuleMaxCooldownMs
         if (existing != null) {
             val updated = existing.copy(
                 oneShot = oneShot,
-                cooldownMs = cooldownMs.coerceIn(800L, 15_000L),
+                cooldownMs = cooldownMs.coerceIn(minCooldown, maxCooldown),
             )
             rules[updated.id] = updated
             onRulesChanged?.invoke()
@@ -87,7 +91,7 @@ class LiveWatchRuleEngine(
             query = cleanQuery,
             targetPackage = cleanPkg,
             oneShot = oneShot,
-            cooldownMs = cooldownMs.coerceIn(800L, 15_000L),
+            cooldownMs = cooldownMs.coerceIn(minCooldown, maxCooldown),
             createdAtMs = clockMs(),
         )
         rules[created.id] = created
@@ -180,50 +184,27 @@ class LiveWatchRuleEngine(
     }
 
     companion object {
-        private val AD_COUNTDOWN_REGEX = Regex(
-            """\b(?:skip(?:\s+ads?)?\s+in\s+\d+|can\s+skip\s+in|you\s+can\s+skip|skip\s+\d+\b|lewati(?:\s+iklan)?\s+(?:dalam|dlm)\s+\d+|lewati\s+\d+\b|iklan\s+akan\s+selesai|iklan\s*\d+\s*dari\s*\d+|ad\s*\d+\s*of\s*\d+|\d+\s*s\b)""",
-            RegexOption.IGNORE_CASE,
-        )
+        private val AD_COUNTDOWN_REGEX: Regex
+            get() = Regex(LiveConfigRegistry.lexiconConfig.adCountdownPattern, RegexOption.IGNORE_CASE)
 
         private val TRAILING_BUTTON_DECOR_REGEX = Regex("""[\s>›»▸▶→|•]+$""")
 
-        private val AD_SKIP_VIEW_ID_TOKENS = listOf(
-            "skip_ad_button",
-            "skip_ad_text",
-            "modern_skip_ad",
-            "player_overlay_skip",
-            "skip_button_container",
-            "skip_container",
-            "skip_button",
-            "skip_label",
-            "btn_skip",
-            "ad_skip",
-            "skip_ad",
-        )
+        private val AD_SKIP_VIEW_ID_TOKENS: List<String>
+            get() = LiveConfigRegistry.appCatalogConfig.adSkipViewIdTokens
 
-        private val AD_SKIP_EXACT_LABELS = setOf(
-            "skip",
-            "skip ad",
-            "skip ads",
-            "skip this ad",
-            "skip now",
-            "skip video",
-            "lewati",
-            "lewati iklan",
-            "lewati semua iklan",
-            "lewati sekarang",
-            "lewati video",
-            "tutup iklan",
-            "close ad",
-        )
+        private val AD_SKIP_EXACT_LABELS: Set<String>
+            get() = LiveConfigRegistry.lexiconConfig.adSkipExactLabels.toSet()
 
-        private val SKIP_AD_NEGATION_REGEX = Regex(
-            """\b(?:jangan|tidak|tak|gak|nggak|ndak|stop|hentikan|matikan|nonaktif(?:kan)?|hapus|batal(?:kan)?|don'?t|never)\b""",
-            RegexOption.IGNORE_CASE,
-        )
+        private val AD_SKIP_PHRASES: List<String>
+            get() = LiveConfigRegistry.lexiconConfig.adSkipPhrases
 
-        private val SKIP_AD_WORD_REGEX = Regex("""\b(?:iklan|ads?|advertisement)\b""", RegexOption.IGNORE_CASE)
-        private val SKIP_VERB_REGEX = Regex("""\b(?:skip|lewati|lewatkan|tutup|close|dismiss)\b""", RegexOption.IGNORE_CASE)
+        private val SKIP_AD_NEGATION_REGEX: Regex
+            get() = Regex(LiveConfigRegistry.lexiconConfig.skipAdNegationPattern, RegexOption.IGNORE_CASE)
+
+        private val SKIP_AD_WORD_REGEX: Regex
+            get() = Regex(LiveConfigRegistry.lexiconConfig.skipAdWordPattern, RegexOption.IGNORE_CASE)
+        private val SKIP_VERB_REGEX: Regex
+            get() = Regex(LiveConfigRegistry.lexiconConfig.skipVerbPattern, RegexOption.IGNORE_CASE)
 
         /**
          * Returns true when a tool query refers to skipping/dismissing an ad.
@@ -288,11 +269,7 @@ class LiveWatchRuleEngine(
 
             val idMatched = AD_SKIP_VIEW_ID_TOKENS.any { token -> lId.contains(token) }
             val exactLabel = lText in AD_SKIP_EXACT_LABELS || lDesc in AD_SKIP_EXACT_LABELS
-            val phraseLabel = combined.contains("skip ad") ||
-                combined.contains("skip ads") ||
-                combined.contains("lewati iklan") ||
-                combined.contains("tutup iklan") ||
-                combined.contains("close ad")
+            val phraseLabel = AD_SKIP_PHRASES.any { combined.contains(it) }
 
             if (!idMatched && !exactLabel && !phraseLabel) return 0
 

@@ -13,6 +13,8 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
+import com.adamstudio.workspace.R
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.LiveNotificationSnapshot
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -141,15 +143,21 @@ object LiveNotificationBridge {
         _incomingNotifications.tryEmit(snapshot)
     }
 
-    private fun serviceNotConnectedResult(label: String): LiveActionExecutionResult = LiveActionExecutionResult(
-        summaryLabel = label,
-        responseJson = JSONObject()
-            .put("ok", false)
-            .put(
-                "error",
-                "Akses Notifikasi ('Adam Studio · J.A.R.V.I.S. Notifikasi') belum aktif. Aktifkan di Pengaturan Live -> Akses Notifikasi.",
-            ),
-    )
+    private fun serviceNotConnectedResult(label: String): LiveActionExecutionResult {
+        val listenerLabel = runCatching {
+            activeService?.getString(R.string.live_notification_listener_label)
+        }.getOrNull().takeIf { !it.isNullOrBlank() }
+            ?: "${LiveConfigRegistry.appName} · ${LiveConfigRegistry.assistantName} Notifikasi"
+        return LiveActionExecutionResult(
+            summaryLabel = label,
+            responseJson = JSONObject()
+                .put("ok", false)
+                .put(
+                    "error",
+                    "Akses Notifikasi ('$listenerLabel') belum aktif. Aktifkan di Pengaturan Live -> Akses Notifikasi.",
+                ),
+        )
+    }
 
     private fun refreshCacheFromService(
         service: LiveNotificationListenerService,

@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 
 internal data class BalLaunchResult(
     val ok: Boolean,
@@ -38,7 +39,7 @@ internal object LiveBalGuard {
             return BalLaunchResult(
                 ok = false,
                 blockedByBal = true,
-                error = "Android memblokir pembukaan $targetLabel dari latar belakang. Aktifkan izin Overlay atau Layanan Aksesibilitas, atau kembali ke aplikasi Adam Studio.",
+                error = "Android memblokir pembukaan $targetLabel dari latar belakang. Aktifkan izin Overlay atau Layanan Aksesibilitas, atau kembali ke aplikasi ${LiveConfigRegistry.appName}.",
             )
         }
 

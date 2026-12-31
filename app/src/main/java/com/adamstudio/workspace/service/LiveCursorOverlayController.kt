@@ -24,6 +24,9 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
+import androidx.core.content.ContextCompat
+import com.adamstudio.workspace.R
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1402,40 +1405,51 @@ open class LiveCursorOverlayController(
         private val trailLock = Any()
         private val trail = ArrayDeque<TrailSample>(24)
 
+        private val cursorStrokeColor = ContextCompat.getColor(context, R.color.live_cursor_stroke)
+        private val cursorCoreColor = ContextCompat.getColor(context, R.color.live_cursor_core)
+        private val cursorGlowColor = ContextCompat.getColor(context, R.color.live_cursor_glow)
+        private val cursorSuccessColor = ContextCompat.getColor(context, R.color.live_cursor_success_ring)
+        private val cursorAmberColor = ContextCompat.getColor(context, R.color.live_cursor_annotation_amber)
+        private val cursorCyanColor = ContextCompat.getColor(context, R.color.live_cursor_annotation_cyan)
+        private val cursorErrorRingColor = ContextCompat.getColor(context, R.color.live_cursor_error_ring)
+        private val cursorCrosshairColor = ContextCompat.getColor(context, R.color.live_cursor_crosshair)
+        private val cursorLabelBgColor = ContextCompat.getColor(context, R.color.live_cursor_label_bg)
+        private val cursorLabelTextColor = ContextCompat.getColor(context, R.color.live_cursor_label_text)
+
         private val arrowPath = Path()
         private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(130, 2, 6, 16)
+            color = Color.argb(130, Color.red(cursorStrokeColor), Color.green(cursorStrokeColor), Color.blue(cursorStrokeColor))
             style = Paint.Style.FILL
         }
         private val outerOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(8, 12, 22) // Crisp dark obsidian rim for light backgrounds
+            color = cursorStrokeColor
             style = Paint.Style.STROKE
             strokeWidth = 2.2f * density
             strokeJoin = Paint.Join.MITER
             strokeMiter = 4f
         }
         private val innerWhiteRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE // Crisp inner white border for dark backgrounds
+            color = cursorCoreColor
             style = Paint.Style.STROKE
             strokeWidth = 1.1f * density
             strokeJoin = Paint.Join.MITER
             strokeMiter = 4f
         }
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(14, 165, 233) // Vibrant SkyDive sky-blue
+            color = cursorGlowColor
             style = Paint.Style.FILL
         }
         private val accentDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(52, 211, 153) // Crisp emerald core dot
+            color = cursorSuccessColor
             style = Paint.Style.FILL
         }
         private val hotspotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(14, 165, 233)
+            color = cursorGlowColor
             style = Paint.Style.STROKE
             strokeWidth = 1.2f * density
         }
         private val hotspotCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = cursorCoreColor
             style = Paint.Style.FILL
         }
         private val tipGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1449,27 +1463,27 @@ open class LiveCursorOverlayController(
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeWidth = 3.6f * density
-            color = Color.rgb(16, 185, 129)
+            color = cursorSuccessColor
         }
         private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
         }
         private val dragDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(190, 16, 185, 129)
+            color = Color.argb(190, Color.red(cursorSuccessColor), Color.green(cursorSuccessColor), Color.blue(cursorSuccessColor))
             style = Paint.Style.FILL
         }
         private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(232, 11, 17, 32)
+            color = cursorLabelBgColor
             style = Paint.Style.FILL
         }
         private val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 56, 189, 248)
+            color = Color.argb(215, Color.red(cursorGlowColor), Color.green(cursorGlowColor), Color.blue(cursorGlowColor))
             style = Paint.Style.STROKE
             strokeWidth = 1.25f * density
         }
         private val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = cursorLabelTextColor
             textSize = 11f * scaledDensity
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
@@ -1494,7 +1508,8 @@ open class LiveCursorOverlayController(
                 val now = System.currentTimeMillis()
                 synchronized(trailLock) {
                     trail.addLast(TrailSample(x, y, now, isDragTrail))
-                    while (trail.size > 20) {
+                    val maxTrailPts = LiveConfigRegistry.tuning.cursorTrailMaxPoints
+                    while (trail.size > maxTrailPts) {
                         trail.removeFirst()
                     }
                 }
@@ -1503,21 +1518,21 @@ open class LiveCursorOverlayController(
         }
 
         private val debugCrosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(235, 245, 158, 11) // Crisp amber calibration crosshair
+            color = Color.argb(235, Color.red(cursorAmberColor), Color.green(cursorAmberColor), Color.blue(cursorAmberColor))
             style = Paint.Style.STROKE
             strokeWidth = 1.8f * density
         }
         private val debugBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 16, 185, 129) // Emerald target bounding box
+            color = Color.argb(220, Color.red(cursorSuccessColor), Color.green(cursorSuccessColor), Color.blue(cursorSuccessColor))
             style = Paint.Style.STROKE
             strokeWidth = 2.0f * density
         }
         private val debugBoxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(38, 16, 185, 129)
+            color = Color.argb(38, Color.red(cursorSuccessColor), Color.green(cursorSuccessColor), Color.blue(cursorSuccessColor))
             style = Paint.Style.FILL
         }
         private val debugDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(239, 68, 68)
+            color = cursorCrosshairColor
             style = Paint.Style.FILL
         }
         private val debugRectF = RectF()
@@ -1527,7 +1542,8 @@ open class LiveCursorOverlayController(
             super.onDraw(canvas)
             val now = System.currentTimeMillis()
             val trailSnapshot: List<TrailSample> = synchronized(trailLock) {
-                while (trail.isNotEmpty() && now - trail.first().timeMs > 480L) {
+                val maxTrailAge = LiveConfigRegistry.tuning.cursorTrailMaxAgeMs
+                while (trail.isNotEmpty() && now - trail.first().timeMs > maxTrailAge) {
                     trail.removeFirst()
                 }
                 if (trail.isEmpty()) emptyList() else trail.toList()
@@ -1560,12 +1576,15 @@ open class LiveCursorOverlayController(
                         now - ann.createdAtMs < 160L -> ((now - ann.createdAtMs) / 160f).coerceIn(0.2f, 1f)
                         else -> 1f
                     }
-                    val (cr, cg, cb) = when (ann.colorKey) {
-                        "emerald" -> Triple(16, 185, 129)
-                        "amber" -> Triple(245, 158, 11)
-                        "red" -> Triple(239, 68, 68)
-                        else -> Triple(56, 189, 248)
+                    val annColor = when (ann.colorKey) {
+                        "emerald" -> cursorSuccessColor
+                        "amber" -> cursorAmberColor
+                        "red" -> cursorErrorRingColor
+                        else -> cursorCyanColor
                     }
+                    val cr = Color.red(annColor)
+                    val cg = Color.green(annColor)
+                    val cb = Color.blue(annColor)
                     annotationFillPaint.color = Color.argb((42f * fade).toInt().coerceIn(0, 80), cr, cg, cb)
                     annotationStrokePaint.color = Color.argb((235f * fade).toInt().coerceIn(0, 255), cr, cg, cb)
                     val labelAnchorX: Float
@@ -1812,11 +1831,17 @@ open class LiveCursorOverlayController(
         const val MODE_ACCESSIBILITY = "accessibility_overlay"
         const val MODE_APP_OVERLAY_FALLBACK = "application_overlay_fallback"
 
-        internal const val IDLE_DIM_DELAY_MS = 4_500L
-        internal const val IDLE_DIM_ALPHA = 0.78f
-        internal const val FALLBACK_OVERLAY_ALPHA = 0.78f
-        private const val ACTION_LABEL_TIMEOUT_MS = 450L
-        private const val MAX_HISTORY_EVENTS = 48
-        private const val MAX_ACTIVE_ANNOTATIONS = 6
+        internal val IDLE_DIM_DELAY_MS: Long
+            get() = LiveConfigRegistry.tuning.cursorIdleDimDelayMs
+        internal val IDLE_DIM_ALPHA: Float
+            get() = LiveConfigRegistry.tuning.cursorIdleDimAlpha
+        internal val FALLBACK_OVERLAY_ALPHA: Float
+            get() = LiveConfigRegistry.tuning.cursorFallbackOverlayAlpha
+        private val ACTION_LABEL_TIMEOUT_MS: Long
+            get() = LiveConfigRegistry.tuning.cursorActionLabelTimeoutMs
+        private val MAX_HISTORY_EVENTS: Int
+            get() = LiveConfigRegistry.tuning.cursorMaxHistoryEvents
+        private val MAX_ACTIVE_ANNOTATIONS: Int
+            get() = LiveConfigRegistry.tuning.cursorMaxActiveAnnotations
     }
 }

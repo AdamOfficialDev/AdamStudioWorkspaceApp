@@ -2,6 +2,7 @@ package com.adamstudio.workspace.harness.live
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.service.IndexedScreenNode
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -42,7 +43,8 @@ object LiveGeometryGuard {
 
     fun isSystemStatusBarPackage(packageName: String): Boolean {
         val lower = packageName.trim().lowercase()
-        return lower == "com.android.systemui" || lower.endsWith(".systemui")
+        val configured = LiveConfigRegistry.appCatalogConfig.systemStatusBarPackages
+        return configured.any { lower.equals(it, ignoreCase = true) } || lower.endsWith(".systemui")
     }
 
     fun isInsideStatusBarStrip(rect: Rect, statusBarHeightPx: Int): Boolean {
@@ -63,13 +65,8 @@ object LiveGeometryGuard {
         val p = paneTitle.trim().lowercase()
         if (r.contains("dialog") || r.contains("alertdialog") || r == "menu" || r.contains("drawer") || r.contains("navigation drawer")) return true
         if (c.contains("dialog") || c.contains("popupwindow") || c.contains("drawerlayout") || c.contains("bottomsheet")) return true
-        val tokenMatch = listOf(
-            "drawer", "modal", "dialog", "popover", "dropdown", "overlay_panel",
-            "side_panel", "bottom_sheet", "action_sheet", "context_menu",
-            "popup_menu", "profile_menu", "user_menu", "side_nav", "overlay-panel",
-            "anchored_menu",
-        )
-        if (tokenMatch.any { v.contains(it) || p.contains(it) }) return true
+        val tokenMatch = LiveConfigRegistry.appCatalogConfig.modalDrawerViewIdTokens
+        if (tokenMatch.any { it.isNotBlank() && (v.contains(it) || p.contains(it)) }) return true
         return hasHeadingOrMenuSignals && (v.contains("menu") || v.contains("nav"))
     }
 
@@ -94,17 +91,8 @@ object LiveGeometryGuard {
         else -> UiScope.AUTO
     }
 
-    private val BROWSER_HOST_SHELL_TERMS = setOf(
-        "url", "address", "address bar", "alamat web", "omnibox", "link bar", "bar browser",
-        "toolbar browser", "bar atas browser", "menu browser", "setting browser", "settings browser",
-        "pengaturan browser", "setelan browser", "opsi browser", "situs baru", "website baru",
-        "tab baru", "new tab", "ganti tab", "tutup tab", "close tab", "daftar tab", "semua tab",
-        "incognito", "samaran", "tab samaran", "private tab", "reload", "refresh", "muat ulang",
-        "setting chrome", "settings chrome", "pengaturan chrome", "menu chrome", "opsi chrome",
-        "bar chrome", "chrome settings", "browser settings", "riwayat browser", "history browser",
-        "bookmark browser", "download manager", "unduhan browser", "browser", "chrome",
-        "firefox", "edge", "brave", "opera", "safari", "samsung internet",
-    )
+    private val BROWSER_HOST_SHELL_TERMS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.browserHostShellTerms.toSet()
 
     /** Returns true when user/model intent explicitly targets the host browser shell rather than web content. */
     fun isBrowserHostShellIntent(normIntent: String): Boolean {

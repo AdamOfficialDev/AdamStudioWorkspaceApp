@@ -28,9 +28,13 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import com.adamstudio.workspace.MainActivity
+import com.adamstudio.workspace.R
 import com.adamstudio.workspace.audio.LiveAudioSource
 import com.adamstudio.workspace.audio.LiveAudioTelemetry
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
+import com.adamstudio.workspace.data.model.LiveNetworkBadgeTier
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -217,7 +221,7 @@ open class LiveOverlayController(
         pillEqualizer = pEq
 
         val pLabel = TextView(appContext).apply {
-            text = "J.A.R.V.I.S."
+            text = LiveConfigRegistry.assistantName
             setTextColor(COLOR_TEXT_PRIMARY)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -273,7 +277,7 @@ open class LiveOverlayController(
             setPadding(dp(11), dp(8), dp(14), dp(8))
             elevation = dp(14).toFloat()
             background = buildJarvisHudBg(COLOR_SURFACE_DARK, COLOR_JARVIS_CYAN, dp(22).toFloat(), bracketLenPx = dp(8).toFloat())
-            contentDescription = "Overlay Gemini Live J.A.R.V.I.S. — ketuk untuk membuka kontrol atau geser posisi"
+            contentDescription = "Overlay Gemini Live ${LiveConfigRegistry.assistantName} — ketuk untuk membuka kontrol atau geser posisi"
             addView(pArc)
             addView(pIcon)
             addView(pEq)
@@ -385,13 +389,13 @@ open class LiveOverlayController(
             ).apply {
                 topMargin = dp(6)
             }
-            contentDescription = "Spektrum suara J.A.R.V.I.S. real-time"
+            contentDescription = "Spektrum suara ${LiveConfigRegistry.assistantName} real-time"
         }
         expandedSpectrum = expSpectrum
 
         // Live 2-line caption strip
         val capRole = TextView(appContext).apply {
-            text = "GEMINI"
+            text = appContext.getString(R.string.live_role_assistant)
             setTextColor(COLOR_EMERALD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -400,7 +404,7 @@ open class LiveOverlayController(
         captionRoleLabel = capRole
 
         val capText = TextView(appContext).apply {
-            text = "Mendengarkan suara Anda secara langsung."
+            text = appContext.getString(R.string.live_overlay_listening_voice)
             setTextColor(COLOR_TEXT_PRIMARY)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             maxLines = 2
@@ -532,7 +536,7 @@ open class LiveOverlayController(
             bgColor = COLOR_PRIMARY_SOFT,
             borderColor = COLOR_PRIMARY_BORDER,
             tintColor = COLOR_PRIMARY,
-            contentDesc = "Buka Adam Studio",
+            contentDesc = appContext.getString(R.string.live_overlay_open_app, LiveConfigRegistry.appName),
         ) {
             autoExpandedForApprovalKey = null
             setExpanded(false)
@@ -714,10 +718,10 @@ open class LiveOverlayController(
             expandedTransportBadge?.setTextColor(if (isRtc) COLOR_PRIMARY else COLOR_EMERALD)
             expandedTransportBadge?.background = buildMiniBadgeBg(if (isRtc) COLOR_PRIMARY_SOFT else COLOR_EMERALD_SOFT)
         }
-        if (prev?.qualityBadge != snapshot.qualityBadge) {
+        if (prev?.qualityBadge != snapshot.qualityBadge || prev?.qualityTier != snapshot.qualityTier) {
             expandedQualityBadge?.text = snapshot.qualityBadge
             expandedQualityBadge?.visibility = if (snapshot.qualityBadge.isNotEmpty()) View.VISIBLE else View.GONE
-            val isPoor = snapshot.qualityBadge.contains("Lemah", ignoreCase = true)
+            val isPoor = snapshot.qualityTier == LiveNetworkBadgeTier.POOR
             expandedQualityBadge?.setTextColor(if (isPoor) COLOR_DESTRUCTIVE else COLOR_AMBER)
             expandedQualityBadge?.background = buildMiniBadgeBg(if (isPoor) COLOR_DESTRUCTIVE_SOFT else COLOR_AMBER_SOFT)
         }
@@ -726,11 +730,11 @@ open class LiveOverlayController(
         }
         if (prev?.captionText != snapshot.captionText || prev?.captionRole != snapshot.captionRole) {
             val (roleText, roleColor) = when (snapshot.captionRole) {
-                "assistant" -> "GEMINI" to COLOR_EMERALD
-                "user" -> "KAMU" to COLOR_PRIMARY
-                "action" -> "AKSI" to COLOR_ACTION_VIOLET
-                "approval" -> "KONFIRMASI" to COLOR_AMBER
-                else -> "STATUS" to COLOR_TEXT_MUTED
+                "assistant" -> appContext.getString(R.string.live_role_assistant) to COLOR_EMERALD
+                "user" -> appContext.getString(R.string.live_role_user) to COLOR_PRIMARY
+                "action" -> appContext.getString(R.string.live_role_action) to COLOR_ACTION_VIOLET
+                "approval" -> appContext.getString(R.string.live_role_approval) to COLOR_AMBER
+                else -> appContext.getString(R.string.live_role_status) to COLOR_TEXT_MUTED
             }
             captionRoleLabel?.text = roleText
             captionRoleLabel?.setTextColor(roleColor)
@@ -1239,29 +1243,31 @@ open class LiveOverlayController(
     private fun dp(value: Int): Int = (value * appContext.resources.displayMetrics.density).toInt()
     private fun dp(value: Float): Int = (value * appContext.resources.displayMetrics.density).toInt().coerceAtLeast(1)
 
-    companion object {
-        private const val IDLE_DIM_DELAY_MS = 5_000L
-        private const val IDLE_DIM_ALPHA = 0.72f
+    private val COLOR_SURFACE_DARK: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_surface_dark)
+    private val COLOR_SURFACE_ELEVATED: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_surface_elevated)
+    private val COLOR_SECONDARY: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_secondary)
+    private val COLOR_BORDER: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_border)
+    private val COLOR_BORDER_SOFT: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_border_soft)
+    private val COLOR_TEXT_PRIMARY: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_text_primary)
+    private val COLOR_TEXT_MUTED: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_text_muted)
+    private val COLOR_EMERALD: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_emerald)
+    private val COLOR_EMERALD_SOFT: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_emerald_soft)
+    private val COLOR_JARVIS_CYAN: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_jarvis_cyan)
+    private val COLOR_SPEAKING: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_speaking)
+    private val COLOR_ACTION_VIOLET: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_action_violet)
+    private val COLOR_AMBER: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_amber)
+    private val COLOR_AMBER_SOFT: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_amber_soft)
+    private val COLOR_PRIMARY: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_primary)
+    private val COLOR_PRIMARY_SOFT: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_primary_soft)
+    private val COLOR_PRIMARY_BORDER: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_primary_border)
+    private val COLOR_DESTRUCTIVE: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_destructive)
+    private val COLOR_DESTRUCTIVE_SOFT: Int get() = ContextCompat.getColor(appContext, R.color.live_overlay_destructive_soft)
 
-        private val COLOR_SURFACE_DARK = Color.parseColor("#EB070D17")
-        private val COLOR_SURFACE_ELEVATED = Color.parseColor("#D10F1826")
-        private val COLOR_SECONDARY = Color.parseColor("#FF141E2E")
-        private val COLOR_BORDER = Color.parseColor("#663A5573")
-        private val COLOR_BORDER_SOFT = Color.parseColor("#4022D3EE")
-        private val COLOR_TEXT_PRIMARY = Color.parseColor("#FFF4F7FB")
-        private val COLOR_TEXT_MUTED = Color.parseColor("#FFA6B9D0")
-        private val COLOR_EMERALD = Color.parseColor("#FF10B981")
-        private val COLOR_EMERALD_SOFT = Color.parseColor("#2A10B981")
-        private val COLOR_JARVIS_CYAN = Color.parseColor("#FF22D3EE")
-        private val COLOR_SPEAKING = Color.parseColor("#FF22D3EE")
-        private val COLOR_ACTION_VIOLET = Color.parseColor("#FFA78BFA")
-        private val COLOR_AMBER = Color.parseColor("#FFF59E0B")
-        private val COLOR_AMBER_SOFT = Color.parseColor("#2CF59E0B")
-        private val COLOR_PRIMARY = Color.parseColor("#FF38BDF8")
-        private val COLOR_PRIMARY_SOFT = Color.parseColor("#2822D3EE")
-        private val COLOR_PRIMARY_BORDER = Color.parseColor("#6638BDF8")
-        private val COLOR_DESTRUCTIVE = Color.parseColor("#FFEF4444")
-        private val COLOR_DESTRUCTIVE_SOFT = Color.parseColor("#2EEF4444")
+    companion object {
+        private val IDLE_DIM_DELAY_MS: Long
+            get() = LiveConfigRegistry.tuning.overlayIdleDimDelayMs
+        private val IDLE_DIM_ALPHA: Float
+            get() = LiveConfigRegistry.tuning.overlayIdleDimAlpha
 
         fun buildOverlayPermissionIntent(context: Context): Intent {
             return Intent(

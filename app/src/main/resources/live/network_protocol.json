@@ -1,0 +1,51 @@
+{
+  "bidiPath": "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+  "interactionsLivePath": "/v1beta/interactions/live",
+  "interactionsPath": "/v1beta/interactions",
+  "generateContentPathTemplate": "/v1beta/models/{{MODEL}}:generateContent",
+  "playoutDelayUri": "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay",
+  "eventsDataChannelLabel": "events",
+  "defaultLanguageCodes": ["id-ID", "en-US"],
+  "useDeviceLocaleWhenAvailable": false,
+  "inputAudioSampleRateHz": 16000,
+  "defaultOutputAudioSampleRateHz": 24000,
+  "defaultVadPrefixPaddingMs": 250,
+  "defaultVadSilenceDurationMs": 500,
+  "maxDataChannelJpegBytes": 47104,
+  "maxDataChannelBufferedBytes": 65536,
+  "remoteAudioJitterMinDelaySec": 0.18,
+  "remoteSpeakingAudioLevelThreshold": 0.015,
+  "defaultPlayoutDelayMinMs": 180,
+  "defaultPlayoutDelayMaxMs": 600,
+  "speechOnsetVideoThrottleMs": 450,
+  "iceServers": [
+    { "urls": ["stun:stun.l.google.com:19302"], "username": "", "credential": "" },
+    { "urls": ["stun:stun1.l.google.com:19302"], "username": "", "credential": "" }
+  ],
+  "videoRtpLadder": {
+    "smallEdgeThresholdPx": 512,
+    "smallBaseBps": 240000,
+    "smallStepBps": 70000,
+    "mediumEdgeThresholdPx": 768,
+    "mediumBaseBps": 340000,
+    "mediumStepBps": 100000,
+    "largeBaseBps": 460000,
+    "largeStepBps": 130000,
+    "poorMultiplier": 0.45,
+    "poorMinBps": 140000,
+    "poorMaxFps": 1,
+    "degradedMultiplier": 0.70,
+    "degradedMinBps": 180000,
+    "degradedMaxFps": 2
+  },
+  "networkQualityThresholds": {
+    "poorLossRatio": 0.08,
+    "poorJitterMs": 80,
+    "poorConcealedSamples": 9600,
+    "poorAcceleratedSamples": 9600,
+    "degradedLossRatio": 0.02,
+    "degradedJitterMs": 40,
+    "degradedConcealedSamples": 3200,
+    "degradedAcceleratedSamples": 4800
+  }
+}

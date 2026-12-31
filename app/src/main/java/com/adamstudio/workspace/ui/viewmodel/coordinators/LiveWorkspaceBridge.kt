@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.ui.viewmodel.coordinators
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.LiveWorkspaceDelegate
@@ -90,7 +91,7 @@ internal class LiveWorkspaceBridge(
 
     override fun listProjectsJson(query: String, limit: Int): JSONObject {
         val q = query.trim().lowercase()
-        val max = limit.coerceIn(1, 30)
+        val max = limit.coerceIn(1, LiveConfigRegistry.tuning.workspaceMaxProjects)
         val filtered = host.conversations.value
             .sortedByDescending { it.updatedAt }
             .filter { conv ->
@@ -124,7 +125,7 @@ internal class LiveWorkspaceBridge(
         val target = resolveTargetConversation(projectQuery)
             ?: return JSONObject()
                 .put("ok", false)
-                .put("error", "Proyek '$projectQuery' tidak ditemukan di Adam Studio.")
+                .put("error", "Proyek '$projectQuery' tidak ditemukan di ${LiveConfigRegistry.appName}.")
         host.markUserChangedSession()
         host.sessionRegistry.selectConversation(target.id)
         host.syncActiveSessionUiState()
@@ -190,8 +191,9 @@ internal class LiveWorkspaceBridge(
 
         val lines = file.content.lines()
         val from = (startLine ?: 1).coerceIn(1, lines.size.coerceAtLeast(1))
-        val to = (endLine ?: minOf(lines.size, from + 119)).coerceIn(from, lines.size.coerceAtLeast(from))
-        val excerpt = if (lines.isEmpty()) "" else lines.subList(from - 1, to).joinToString("\n").take(6_000)
+        val to = (endLine ?: minOf(lines.size, from + LiveConfigRegistry.tuning.workspaceMaxLines - 1))
+            .coerceIn(from, lines.size.coerceAtLeast(from))
+        val excerpt = if (lines.isEmpty()) "" else lines.subList(from - 1, to).joinToString("\n").take(LiveConfigRegistry.tuning.workspaceMaxChars)
 
         return JSONObject()
             .put("ok", true)
@@ -243,7 +245,7 @@ internal class LiveWorkspaceBridge(
         initialPrompt: String,
         autoStart: Boolean,
     ): JSONObject {
-        val cleanTitle = title.trim().ifBlank { initialPrompt.trim().take(44) }.ifBlank { "Proyek Baru J.A.R.V.I.S." }
+        val cleanTitle = title.trim().ifBlank { initialPrompt.trim().take(44) }.ifBlank { "Proyek Baru ${LiveConfigRegistry.assistantName}" }
         val mode = when (builderModeRaw.trim().uppercase()) {
             "REANIMATE" -> BuilderMode.REANIMATE
             "CHAT" -> BuilderMode.CHAT
@@ -321,7 +323,7 @@ internal class LiveWorkspaceBridge(
             ?: return JSONObject().put("ok", false).put("error", "Proyek tidak ditemukan.")
         val ws = conv.workspace
             ?: return JSONObject().put("ok", false).put("error", "Proyek '${conv.title}' tidak memiliki workspace.")
-        val commitMsg = label.trim().ifBlank { "J.A.R.V.I.S. checkpoint" }
+        val commitMsg = label.trim().ifBlank { "${LiveConfigRegistry.assistantName} checkpoint" }
         val result = withContext(Dispatchers.IO) {
             WorkspaceGitEngine.commitWorkspaceSnapshot(host.application.filesDir, conv.id, ws.files, commitMsg)
         }

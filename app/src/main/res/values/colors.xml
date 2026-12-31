@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Live Floating Overlay HUD tokens -->
+    <color name="live_overlay_surface_dark">#EB070D17</color>
+    <color name="live_overlay_surface_elevated">#D10F1826</color>
+    <color name="live_overlay_secondary">#FF141E2E</color>
+    <color name="live_overlay_border">#663A5573</color>
+    <color name="live_overlay_border_soft">#4022D3EE</color>
+    <color name="live_overlay_text_primary">#FFF4F7FB</color>
+    <color name="live_overlay_text_muted">#FFA6B9D0</color>
+    <color name="live_overlay_emerald">#FF10B981</color>
+    <color name="live_overlay_emerald_soft">#2A10B981</color>
+    <color name="live_overlay_jarvis_cyan">#FF22D3EE</color>
+    <color name="live_overlay_speaking">#FF22D3EE</color>
+    <color name="live_overlay_action_violet">#FFA78BFA</color>
+    <color name="live_overlay_amber">#FFF59E0B</color>
+    <color name="live_overlay_amber_soft">#2CF59E0B</color>
+    <color name="live_overlay_primary">#FF38BDF8</color>
+    <color name="live_overlay_primary_soft">#2822D3EE</color>
+    <color name="live_overlay_primary_border">#6638BDF8</color>
+    <color name="live_overlay_destructive">#FFEF4444</color>
+    <color name="live_overlay_destructive_soft">#2EEF4444</color>
+
+    <!-- Live AI Cursor Overlay tokens -->
+    <color name="live_cursor_glow">#FF22D3EE</color>
+    <color name="live_cursor_core">#FFF8FAFC</color>
+    <color name="live_cursor_stroke">#FF08101C</color>
+    <color name="live_cursor_halo">#4022D3EE</color>
+    <color name="live_cursor_action_ring">#FFA78BFA</color>
+    <color name="live_cursor_success_ring">#FF10B981</color>
+    <color name="live_cursor_error_ring">#FFEF4444</color>
+    <color name="live_cursor_trail">#8022D3EE</color>
+    <color name="live_cursor_label_bg">#D90A1320</color>
+    <color name="live_cursor_label_text">#FFF1F5F9</color>
+    <color name="live_cursor_annotation_cyan">#FF22D3EE</color>
+    <color name="live_cursor_annotation_amber">#FFF59E0B</color>
+    <color name="live_cursor_annotation_emerald">#FF10B981</color>
+    <color name="live_cursor_crosshair">#CCEF4444</color>
+</resources>

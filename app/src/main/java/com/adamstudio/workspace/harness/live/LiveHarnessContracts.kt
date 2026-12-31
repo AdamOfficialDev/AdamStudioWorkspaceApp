@@ -8,6 +8,7 @@ import com.adamstudio.workspace.harness.core.AgentToolResult
 import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.service.LiveActionExecutionResult
 import com.adamstudio.workspace.service.LiveDeviceControlService
+import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -124,6 +125,7 @@ internal data class LiveHarnessRuntime(
     val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
     val isInsideRoutineExecution: Boolean = false,
     val activeUserUtteranceProvider: (() -> String)? = null,
+    val httpClient: OkHttpClient? = null,
 )
 
 /**

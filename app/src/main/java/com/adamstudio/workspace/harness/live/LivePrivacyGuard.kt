@@ -1,89 +1,39 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import org.json.JSONObject
 
 /**
- * Guards sensitive apps, password fields, and high-risk tool actions during Gemini Live sessions.
+ * Hybrid privacy policy guard backed by `resources/live/privacy_policy.json` (runtime-overridable
+ * via [LiveConfigRegistry]):
+ * 1. Explicit user `allowlistPackages` always win.
+ * 2. Explicit user `denylistPackages` are always gated.
+ * 3. Curated `exactSensitivePackages` (banking, e-wallet, password managers, authenticators, system installers).
+ * 4. Dot-segment token match from `packageSegmentTokens` (safer than bare substring matching).
  */
 object LivePrivacyGuard {
 
-    const val MASKED_PASSWORD_TEXT = "[HIDDEN_PASSWORD]"
-
-    private val SENSITIVE_PACKAGE_TOKENS = listOf(
-        // Indonesian banking & e-wallets
-        "bca",
-        "mandiri",
-        "livin",
-        "brimo",
-        "bri.mobile",
-        "bni",
-        "wondr",
-        "bsi",
-        "cimb",
-        "octo",
-        "jenius",
-        "jago",
-        "seabank",
-        "blu.bca",
-        "permata",
-        "danamon",
-        "maybank",
-        "bankmega",
-        "gopay",
-        "ovo.id",
-        "id.dana",
-        "shopeepay",
-        "linkaja",
-        "isaku",
-        "bibit",
-        "stockbit",
-        "ajaib",
-        "pluang",
-        "indodax",
-        "tokocrypto",
-        // Global banking & payment
-        "paypal",
-        "venmo",
-        "cashapp",
-        "revolut",
-        "wise",
-        "coinbase",
-        "binance",
-        "wallet",
-        // Password managers & authenticators
-        "1password",
-        "agilebits",
-        "bitwarden",
-        "keepass",
-        "lastpass",
-        "dashlane",
-        "protonpass",
-        "nordpass",
-        "authenticator",
-        "authy",
-        "duo.mobile",
-        // System security / permission / installer prompts
-        "packageinstaller",
-        "permissioncontroller",
-        "biometric",
-    )
-
-    private val MUTATING_UI_TOOLS = setOf(
-        "tap_node",
-        "tap_element",
-        "tap_screen",
-        "long_press",
-        "double_tap",
-        "type_text",
-        "press_key",
-        "drag_swipe",
-        "swipe_scroll",
-    )
+    val MASKED_PASSWORD_TEXT: String
+        get() = LiveConfigRegistry.privacyConfig.maskedPasswordText
 
     fun isSensitivePackage(packageName: String): Boolean {
         val pkg = packageName.trim().lowercase()
         if (pkg.isEmpty()) return false
-        return SENSITIVE_PACKAGE_TOKENS.any { token -> pkg.contains(token) }
+        val policy = LiveConfigRegistry.privacyConfig
+
+        if (policy.allowlistPackages.any { pkg.equals(it.trim(), ignoreCase = true) }) {
+            return false
+        }
+        if (policy.denylistPackages.any { pkg.equals(it.trim(), ignoreCase = true) }) {
+            return true
+        }
+        if (policy.exactSensitivePackages.any { pkg.equals(it.trim(), ignoreCase = true) }) {
+            return true
+        }
+        return policy.packageSegmentTokens.any { token ->
+            val cleanToken = token.trim().lowercase()
+            cleanToken.isNotEmpty() && pkg.contains(cleanToken)
+        }
     }
 
     fun requiresUserApproval(
@@ -93,23 +43,26 @@ object LivePrivacyGuard {
         confirmSensitiveActions: Boolean = true,
     ): Boolean {
         val tool = canonicalTool.trim().lowercase()
+        val policy = LiveConfigRegistry.privacyConfig
+        val mutatingTools = policy.mutatingUiTools.map { it.lowercase() }.toSet()
         // Sensitive financial/password/system-installer apps are ALWAYS gated for UI mutations.
-        if (tool in MUTATING_UI_TOOLS && isSensitivePackage(foregroundPackage)) {
+        if (tool in mutatingTools && isSensitivePackage(foregroundPackage)) {
             return true
         }
-        if (tool == "global_action") {
+        if (tool == LiveToolNames.GLOBAL_ACTION) {
             val action = args.optString("action").trim().lowercase()
-            // Always allow safe navigation out of sensitive apps.
-            return action !in setOf("back", "home", "recents", "") && isSensitivePackage(foregroundPackage)
+            val safeActions = policy.safeGlobalActionsInSensitiveApps.map { it.lowercase() }.toSet()
+            return action !in safeActions && isSensitivePackage(foregroundPackage)
         }
         if (!confirmSensitiveActions) {
             return false
         }
-        if (tool == "clipboard_action") {
+        if (tool == LiveToolNames.CLIPBOARD_ACTION) {
             val action = args.optString("action").trim().lowercase()
-            return action == "read" || action == "get"
+            val readActions = policy.clipboardReadActions.map { it.lowercase() }.toSet()
+            return action in readActions
         }
-        if (tool == "reply_notification") {
+        if (tool == LiveToolNames.REPLY_NOTIFICATION) {
             return true
         }
         return false
@@ -122,9 +75,9 @@ object LivePrivacyGuard {
     ): String {
         val tool = canonicalTool.trim().lowercase()
         return when {
-            tool == "clipboard_action" ->
+            tool == LiveToolNames.CLIPBOARD_ACTION ->
                 "AI ingin membaca isi clipboard perangkat kamu."
-            tool == "reply_notification" ->
+            tool == LiveToolNames.REPLY_NOTIFICATION ->
                 "AI ingin mengirim balasan cepat langsung ke notifikasi (${args.optString("message").take(40)})."
             isSensitivePackage(foregroundPackage) ->
                 "Aksi '$tool' akan dijalankan di aplikasi sensitif ($foregroundPackage)."
@@ -140,12 +93,12 @@ object LivePrivacyGuard {
     ): String {
         val tool = canonicalTool.trim().lowercase()
         return when (tool) {
-            "clipboard_action" -> "Baca clipboard"
-            "reply_notification" -> "Balas notifikasi (${args.optString("message").length} karakter)"
-            "type_text" -> "Ketik teks (${args.optString("text").length} karakter)"
-            "tap_node" -> "Ketuk elemen #${args.optInt("index", -1)}"
-            "tap_element" -> "Ketuk \"${args.optString("text").take(32)}\""
-            "press_key" -> "Tekan tombol ${args.optString("key")}"
+            LiveToolNames.CLIPBOARD_ACTION -> "Baca clipboard"
+            LiveToolNames.REPLY_NOTIFICATION -> "Balas notifikasi (${args.optString("message").length} karakter)"
+            LiveToolNames.TYPE_TEXT -> "Ketik teks (${args.optString("text").length} karakter)"
+            LiveToolNames.TAP_NODE -> "Ketuk elemen #${args.optInt("index", -1)}"
+            LiveToolNames.TAP_ELEMENT -> "Ketuk \"${args.optString("text").take(32)}\""
+            LiveToolNames.PRESS_KEY -> "Tekan tombol ${args.optString("key")}"
             else -> if (foregroundPackage.isNotBlank()) {
                 "$tool di ${foregroundPackage.substringAfterLast('.')}"
             } else {

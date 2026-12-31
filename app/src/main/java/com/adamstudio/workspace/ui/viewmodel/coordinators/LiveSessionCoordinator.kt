@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import com.adamstudio.workspace.audio.LiveDuplexAudioEngine
 import com.adamstudio.workspace.data.local.JarvisMemoryStore
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.ChatMessage
@@ -115,8 +116,10 @@ internal class LiveSessionCoordinator(
     private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
 ) {
     companion object {
-        internal const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
-        internal const val RETAINED_UTTERANCE_TTL_MS = 25_000L
+        internal val DEFAULT_APPROVAL_TIMEOUT_MS: Long
+            get() = LiveConfigRegistry.tuning.defaultApprovalTimeoutMs
+        internal val RETAINED_UTTERANCE_TTL_MS: Long
+            get() = LiveConfigRegistry.tuning.retainedUtteranceTtlMs
         private val PREEMPTABLE_BLOCKING_TOOLS = setOf(
             "delegate_ui_mission",
             "wait_and_tap",
@@ -378,7 +381,7 @@ internal class LiveSessionCoordinator(
                         return@collect
                     }
                     val now = System.currentTimeMillis()
-                    if (notif.key == lastProactiveNotifKey && now - lastProactiveNotifAtMs < 1_500L) {
+                    if (notif.key == lastProactiveNotifKey && now - lastProactiveNotifAtMs < LiveConfigRegistry.tuning.notificationDedupMs) {
                         return@collect
                     }
                     lastProactiveNotifKey = notif.key
@@ -777,7 +780,7 @@ internal class LiveSessionCoordinator(
     }
 
     fun updateLiveSystemInstruction(instruction: String) {
-        val cleaned = instruction.take(1_500)
+        val cleaned = instruction.take(LiveModelCatalog.MAX_CUSTOM_INSTRUCTION_CHARS)
         val curSettings = host.settings.value
         if (curSettings.liveSystemInstruction != cleaned) {
             host.updateSettings(curSettings.copy(liveSystemInstruction = cleaned))
@@ -891,7 +894,7 @@ internal class LiveSessionCoordinator(
         host.scope.launch {
             jarvisMemoryStore.clearAll()
             _uiState.update { it.copy(savedMemoriesCount = 0, savedRoutinesCount = 0) }
-            host.showToast("Memori & rutin J.A.R.V.I.S. dibersihkan.")
+            host.showToast("Memori & rutin ${LiveConfigRegistry.assistantName} dibersihkan.")
         }
     }
 
@@ -913,7 +916,7 @@ internal class LiveSessionCoordinator(
             append("- Hardware Controls: DND=").append(flag(caps.dndPolicyGranted))
                 .append(", BrightnessWrite=").append(flag(caps.writeSettingsGranted)).append('\n')
             append("- Long-Term Memory & Routines: ").append(if (settings.liveMemoryEnabled) "ON" else "OFF").append('\n')
-            append("- Adam Studio Workspace Bridge: ").append(if (settings.liveWorkspaceBridgeEnabled) "ON" else "OFF").append('\n')
+            append("- ${LiveConfigRegistry.appName} Workspace Bridge: ").append(if (settings.liveWorkspaceBridgeEnabled) "ON" else "OFF").append('\n')
             append("- Sensitive Action Confirmation Gate: ").append(if (settings.liveConfirmSensitiveActions) "CONFIRM_REQUIRED" else "FAST_NON_FINANCIAL")
         }.trimEnd()
     }
@@ -2635,9 +2638,9 @@ internal class LiveSessionCoordinator(
                         val detectedPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")
                             ?.takeIf { it.isNotBlank() }
                             ?: result.responseJson.optString("package")
-                                ?.takeIf { it.isNotBlank() }
+                                .takeIf { it.isNotBlank() }
                             ?: result.responseJson.optString("packageName")
-                                ?.takeIf { it.isNotBlank() }
+                                .takeIf { it.isNotBlank() }
 
                         _uiState.update { cur ->
                             cur.copy(
@@ -2646,6 +2649,7 @@ internal class LiveSessionCoordinator(
                                 deviceActionsExecuted = cur.deviceActionsExecuted + if (countsAsCompletedExecution) 1 else 0,
                             )
                         }
+                        val isFailedAction = !ok && !openedFormOnly && taskState != "OPENED_FORM_ONLY"
                         appendNewTranscript(
                             role = "action",
                             text = when {
@@ -2654,6 +2658,7 @@ internal class LiveSessionCoordinator(
                                 else -> "Gagal: ${result.summaryLabel}"
                             },
                             isFinal = true,
+                            isError = isFailedAction,
                         )
                         val allowSpeechAfterTool = LiveInteractionModePolicy.shouldSpeakForToolResult(
                             mode = _uiState.value.interactionMode,
@@ -2753,8 +2758,8 @@ internal class LiveSessionCoordinator(
         "delegate_ui_mission" -> "Sub-agen UI sedang bekerja…"
         "delegate_web_research" -> "Sub-agen riset web…"
         "delegate_workspace_task" -> "Sub-agen Workspace Studio…"
-        "jarvis_memory" -> "Mengakses memori J.A.R.V.I.S.…"
-        "jarvis_routine" -> "Menjalankan rutin J.A.R.V.I.S.…"
+        "jarvis_memory" -> "Mengakses memori ${LiveConfigRegistry.assistantName}…"
+        "jarvis_routine" -> "Menjalankan rutin ${LiveConfigRegistry.assistantName}…"
         "wait_ms" -> "Menunggu layar…"
         else -> "Menjalankan $toolName…"
     }
@@ -2892,12 +2897,13 @@ internal class LiveSessionCoordinator(
         appendNewTranscript(role = "system", text = clean, isFinal = true)
     }
 
-    private fun appendNewTranscript(role: String, text: String, isFinal: Boolean) {
+    private fun appendNewTranscript(role: String, text: String, isFinal: Boolean, isError: Boolean = false) {
         val entry = LiveTranscriptEntry(
             id = UUID.randomUUID().toString(),
             role = role,
             text = text,
             isFinal = isFinal,
+            isError = isError,
         )
         _uiState.update { state ->
             state.copy(transcripts = (state.transcripts + entry).takeLast(80))

@@ -42,7 +42,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.adamstudio.workspace.R
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -319,7 +322,7 @@ internal fun LiveSessionSheet(
                             maxLines = 1,
                         )
                         JarvisHudBadge(
-                            text = "J.A.R.V.I.S.",
+                            text = LiveConfigRegistry.assistantName,
                             accent = statusAccent,
                         )
                         Surface(
@@ -1473,7 +1476,10 @@ internal fun LiveSessionSheet(
                             ) {
                                 if (textDraft.isEmpty()) {
                                     Text(
-                                        text = "Kirim perintah ke J.A.R.V.I.S.…",
+                                        text = stringResource(
+                                            R.string.live_sheet_input_placeholder,
+                                            LiveConfigRegistry.assistantName,
+                                        ),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.mutedForeground.copy(alpha = 0.72f),
                                     )

@@ -6,8 +6,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import com.adamstudio.workspace.data.local.JarvisMemoryStore
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.LiveWorkspaceDelegate
+import okhttp3.OkHttpClient
 import com.adamstudio.workspace.harness.core.AgentToolResult
 import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.harness.live.LiveGeometryGuard
@@ -56,6 +58,7 @@ internal open class LiveDeviceActionExecutor(
     private val latestFrameJpegProvider: (suspend () -> ByteArray?)? = null,
     private val retryHighResFrameProvider: (suspend (maxEdgePx: Int) -> ByteArray?)? = null,
     private val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
+    private val httpClient: OkHttpClient? = null,
 ) {
     @Volatile
     var onUiMissionProgressListener: ((String) -> Unit)? = null
@@ -118,6 +121,7 @@ internal open class LiveDeviceActionExecutor(
             onUiMissionProgress = { label -> onUiMissionProgressListener?.invoke(label) },
             webResearchExecutor = webResearchExecutor,
             activeUserUtteranceProvider = { activeUserUtterance },
+            httpClient = httpClient,
         ),
         openAppHandler = ::handleOpenApp,
         listAppsHandler = ::handleListApps,
@@ -336,12 +340,10 @@ internal open class LiveDeviceActionExecutor(
                     if (isDifferentNonOwnApp) {
                         val lowerAfter = afterPkg.lowercase()
                         val isLauncher = launcherPkgs.any { it.equals(afterPkg, ignoreCase = true) } ||
-                            (launcherPkgs.isEmpty() && lowerAfter.contains("launcher"))
-                        val isSystemTransient = lowerAfter.contains("permissioncontroller") ||
-                            lowerAfter.contains("packageinstaller") ||
-                            lowerAfter.contains("resolver") ||
-                            lowerAfter.startsWith("com.android.systemui") ||
-                            lowerAfter == "android"
+                            (launcherPkgs.isEmpty() && LiveConfigRegistry.appCatalogConfig.launcherPackageTokens.any { it.isNotBlank() && lowerAfter.contains(it, ignoreCase = true) })
+                        val isSystemTransient = LiveConfigRegistry.appCatalogConfig.transientSystemPackages.any { tok ->
+                            tok.isNotBlank() && (lowerAfter == tok.lowercase() || lowerAfter.contains(tok, ignoreCase = true))
+                        }
                         if (!isLauncher) {
                             leftPreviousApp = true
                         }
@@ -641,50 +643,20 @@ internal open class LiveDeviceActionExecutor(
             return LiveGeometryGuard.normalizedToPixel(xNorm, yNorm, screenW, screenH)
         }
 
-        private val APP_ALIASES: Map<String, List<String>> = mapOf(
-            "wa" to listOf("whatsapp"),
-            "whats app" to listOf("whatsapp"),
-            "ig" to listOf("instagram"),
-            "insta" to listOf("instagram"),
-            "yt" to listOf("youtube"),
-            "you tube" to listOf("youtube"),
-            "tt" to listOf("tiktok"),
-            "tik tok" to listOf("tiktok"),
-            "fb" to listOf("facebook"),
-            "tg" to listOf("telegram"),
-            "tele" to listOf("telegram"),
-            "gm" to listOf("gmail"),
-            "pengaturan" to listOf("settings", "pengaturan", "setelan"),
-            "setelan" to listOf("settings", "pengaturan", "setelan"),
-            "setting" to listOf("settings", "pengaturan"),
-            "kamera" to listOf("camera", "kamera"),
-            "galeri" to listOf("gallery", "galeri", "photos", "foto"),
-            "foto" to listOf("photos", "gallery", "galeri", "foto"),
-            "peta" to listOf("maps", "google maps", "peta"),
-            "telepon" to listOf("phone", "telepon"),
-            "pesan" to listOf("messages", "pesan"),
-            "kalkulator" to listOf("calculator", "kalkulator"),
-            "jam" to listOf("clock", "jam"),
-            "kalender" to listOf("calendar", "kalender"),
-            "playstore" to listOf("play store", "google play"),
-            "tokped" to listOf("tokopedia"),
-        )
-
         fun findExactOrAliasAppMatch(query: String, apps: List<LaunchableAppInfo>): LaunchableAppInfo? {
             val q = query.trim().lowercase()
             if (q.isEmpty() || apps.isEmpty()) return null
-            val candidates = buildList {
-                add(q)
-                APP_ALIASES[q]?.forEach { add(it) }
-            }.distinct()
+            val candidates = LiveConfigRegistry.appAliasCandidates(q)
 
             for (cand in candidates) {
                 val candCompact = cand.replace(Regex("""[\s\-_.]"""), "")
                 apps.firstOrNull { it.label.equals(cand, ignoreCase = true) }?.let { return it }
                 apps.firstOrNull { it.packageName.equals(cand, ignoreCase = true) }?.let { return it }
-                apps.firstOrNull {
-                    it.label.lowercase().replace(Regex("""[\s\-_.]"""), "") == candCompact
-                }?.let { return it }
+                if (candCompact.isNotEmpty()) {
+                    apps.firstOrNull {
+                        it.label.lowercase().replace(Regex("""[\s\-_.]"""), "") == candCompact
+                    }?.let { return it }
+                }
             }
             return null
         }
@@ -693,10 +665,7 @@ internal open class LiveDeviceActionExecutor(
             findExactOrAliasAppMatch(query, apps)?.let { return it }
             val q = query.trim().lowercase()
             if (q.isEmpty() || apps.isEmpty()) return null
-            val candidates = buildList {
-                add(q)
-                APP_ALIASES[q]?.forEach { add(it) }
-            }.distinct()
+            val candidates = LiveConfigRegistry.appAliasCandidates(q)
             for (cand in candidates) {
                 apps.firstOrNull { it.label.lowercase().startsWith(cand) }?.let { return it }
             }

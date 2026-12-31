@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.harness.live
 
 import com.adamstudio.workspace.data.local.JarvisMemoryStore
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.JarvisRoutineStep
 import com.adamstudio.workspace.data.model.ModelCatalog
@@ -276,15 +277,13 @@ internal object LiveSubAgentEngine {
                 !fgPkg.equals(lastPkg, ignoreCase = true)
             ) {
                 val lowerFg = fgPkg.lowercase()
-                val isLauncherSwitch = lowerFg.contains("launcher") ||
-                    lowerFg.contains("trebuchet") ||
-                    lowerFg.contains("miui.home") ||
-                    lowerFg.contains("quickstep")
+                val dynamicLaunchers = runtime.launcherPackagesProvider?.invoke().orEmpty()
+                val isLauncherSwitch = dynamicLaunchers.any { it.equals(fgPkg, ignoreCase = true) } ||
+                    LiveConfigRegistry.appCatalogConfig.launcherPackageTokens.any { it.isNotBlank() && lowerFg.contains(it, ignoreCase = true) }
                 val agentTriggeredNavigation = lastPlannedTool in setOf("open_app", "global_action", "search_in_app")
-                val isSystemDialog = lowerFg.contains("permissioncontroller") ||
-                    lowerFg.contains("packageinstaller") ||
-                    lowerFg.contains("resolver") ||
-                    lowerFg == "android"
+                val isSystemDialog = LiveConfigRegistry.appCatalogConfig.transientSystemPackages.any { tok ->
+                    tok.isNotBlank() && (lowerFg == tok.lowercase() || lowerFg.contains(tok, ignoreCase = true))
+                }
                 if (isLauncherSwitch && !agentTriggeredNavigation) {
                     abortedByUserAppSwitch = true
                     lastPkg = fgPkg
@@ -915,13 +914,13 @@ internal object LiveSubAgentEngine {
             prompt = prompt,
             preferredModel = plannerModel,
             rawApiKeys = settings.apiKey,
-            maxTokens = 384,
+            maxTokens = LiveConfigRegistry.tuning.subAgentMaxTokens,
             geminiBaseUrl = settings.geminiBaseUrl,
             inlineImageJpeg = frameJpeg,
             inlineImageMimeType = "image/jpeg",
             thinkingLevel = plannerThinking,
-            callTimeoutMs = 15_000L,
-            maxKeyAttempts = 2,
+            callTimeoutMs = LiveConfigRegistry.tuning.subAgentCallTimeoutMs,
+            maxKeyAttempts = LiveConfigRegistry.tuning.subAgentMaxKeyAttempts,
         )
     }
 
@@ -962,7 +961,10 @@ internal object LiveSubAgentEngine {
             if (cleanAction == "fetch") {
                 GeminiWebResearchTools.fetchUrlCleanText(
                     rawUrl = target,
-                    maxChars = maxChars.coerceIn(500, 12_000),
+                    maxChars = maxChars.coerceIn(
+                        LiveConfigRegistry.tuning.subAgentDigestMinChars,
+                        LiveConfigRegistry.tuning.subAgentDigestMaxChars,
+                    ),
                     offsetChars = offsetChars.coerceAtLeast(0),
                     httpClient = harnessRuntime.quickClient,
                     activeCalls = harnessRuntime.activeCalls,
@@ -1001,7 +1003,7 @@ internal object LiveSubAgentEngine {
             val title = payload.optString("title").orEmpty().trim()
             val content = payload.optString("content").orEmpty().trim()
             val prefix = if (title.isNotEmpty()) "$title: " else ""
-            (prefix + content).take(1_400)
+            (prefix + content).take(LiveConfigRegistry.tuning.subAgentSpokenDigestLimit)
         } else {
             payload.optString("answer").orEmpty().trim().take(1_600)
         }
@@ -1031,7 +1033,7 @@ internal object LiveSubAgentEngine {
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("disabledBySetting", "liveWorkspaceBridgeEnabled")
-                    .put("error", "Jembatan Workspace Adam Studio dimatikan di Pengaturan Live."),
+                    .put("error", "Jembatan Workspace ${LiveConfigRegistry.appName} dimatikan di Pengaturan Live."),
             )
         }
         val delegate = runtime.workspaceDelegateProvider?.invoke() ?: runtime.workspaceDelegate
@@ -1106,11 +1108,11 @@ internal object LiveSubAgentEngine {
         val snapshot = runtime.liveSettingsSnapshotProvider?.invoke()
         if (snapshot != null && !snapshot.memoryEnabled) {
             return LiveActionExecutionResult(
-                summaryLabel = "Memori J.A.R.V.I.S. nonaktif",
+                summaryLabel = "Memori ${LiveConfigRegistry.assistantName} nonaktif",
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("disabledBySetting", "liveMemoryEnabled")
-                    .put("error", "Fitur Memori Jangka Panjang J.A.R.V.I.S. dimatikan di Pengaturan Live."),
+                    .put("error", "Fitur Memori Jangka Panjang ${LiveConfigRegistry.assistantName} dimatikan di Pengaturan Live."),
             )
         }
         val store: JarvisMemoryStore = runtime.memoryStore
@@ -1202,11 +1204,11 @@ internal object LiveSubAgentEngine {
         val snapshot = runtime.liveSettingsSnapshotProvider?.invoke()
         if (snapshot != null && !snapshot.memoryEnabled) {
             return LiveActionExecutionResult(
-                summaryLabel = "Rutinitas J.A.R.V.I.S. nonaktif",
+                summaryLabel = "Rutinitas ${LiveConfigRegistry.assistantName} nonaktif",
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("disabledBySetting", "liveMemoryEnabled")
-                    .put("error", "Fitur Memori & Rutinitas J.A.R.V.I.S. dimatikan di Pengaturan Live."),
+                    .put("error", "Fitur Memori & Rutinitas ${LiveConfigRegistry.assistantName} dimatikan di Pengaturan Live."),
             )
         }
         val store: JarvisMemoryStore = runtime.memoryStore
@@ -1296,7 +1298,7 @@ internal object LiveSubAgentEngine {
                 val resultsArr = JSONArray()
                 var completedCount = 0
                 var failedReason: String? = null
-                for ((idx, step) in routine.steps.take(12).withIndex()) {
+                for ((idx, step) in routine.steps.take(LiveConfigRegistry.tuning.maxRoutineSteps).withIndex()) {
                     val canonical = LiveToolRegistry.resolve(step.tool)?.name ?: step.tool.trim()
                     if (canonical == "jarvis_routine") {
                         failedReason = "Langkah #$idx memakai jarvis_routine rekursif (diblokir)."
@@ -1324,7 +1326,7 @@ internal object LiveSubAgentEngine {
                         break
                     }
                     completedCount += 1
-                    runtime.settleDelayFn(220L)
+                    runtime.settleDelayFn(LiveConfigRegistry.tuning.subAgentStepSettleMs)
                 }
                 val allOk = failedReason == null
                 LiveActionExecutionResult(
@@ -1362,7 +1364,7 @@ internal object LiveSubAgentEngine {
                 else -> "{}"
             }
             out.add(JarvisRoutineStep(tool = canonical, argsJson = argsStr))
-            if (out.size >= 12) break
+            if (out.size >= LiveConfigRegistry.tuning.maxRoutineSteps) break
         }
         return out
     }

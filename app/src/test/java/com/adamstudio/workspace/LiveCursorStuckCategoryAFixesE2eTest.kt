@@ -404,7 +404,8 @@ class LiveCursorStuckCategoryAFixesE2eTest {
             )
             awaitCondition { swipeCancelled.get() }
             awaitCondition {
-                fakeWs.toolResponses.any { it.first == "batch-1" } &&
+                fakeWs.toolResponses.any { it.first == "stuck-scroll-1" } &&
+                    fakeWs.toolResponses.any { it.first == "batch-1" } &&
                     fakeWs.toolResponses.any { it.first == "batch-2" }
             }
             assertTrue("Stuck swipe_scroll must be cancelled when new command arrives", swipeCancelled.get())

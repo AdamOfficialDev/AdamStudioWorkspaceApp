@@ -1,5 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
+import com.adamstudio.workspace.data.model.LiveFailureKind
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.domain.StudioFormatUtils
@@ -10,12 +12,12 @@ import java.util.Locale
 
 /**
  * Pure JSON & URL contract layer for Gemini Live Interactions API (`v1beta/interactions/live`),
- * required by `gemini-live-duplex-1` (which rejects `BidiGenerateContent`).
+ * required by duplex Live Interactions models (which reject `BidiGenerateContent`).
  * Kept free of Android framework dependencies so every payload and event is strictly unit-testable.
  */
 object GeminiLiveInteractionsProtocol {
-    private const val INTERACTIONS_LIVE_PATH = "/v1beta/interactions/live"
-    const val INPUT_AUDIO_MIME = "audio/pcm;rate=${GeminiLiveProtocol.INPUT_AUDIO_SAMPLE_RATE}"
+    private val INTERACTIONS_LIVE_PATH: String get() = LiveConfigRegistry.networkConfig.interactionsLivePath
+    val INPUT_AUDIO_MIME: String get() = "audio/pcm;rate=${GeminiLiveProtocol.INPUT_AUDIO_SAMPLE_RATE}"
 
     fun buildWebSocketUrl(geminiBaseUrl: String): String {
         val normalizedHttp = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
@@ -90,7 +92,7 @@ object GeminiLiveInteractionsProtocol {
                 JSONObject()
                     .put("type", "function")
                     .put("name", descriptor.name)
-                    .put("description", descriptor.description)
+                    .put("description", LiveToolRegistry.resolvedDescription(descriptor))
                     .put("parameters", parametersObj),
             )
         }
@@ -162,7 +164,12 @@ object GeminiLiveInteractionsProtocol {
             val trimmed = rawJson.trim()
             if (trimmed.isEmpty()) return emptyList()
             val root = runCatching { JSONObject(trimmed) }.getOrElse { err ->
-                return listOf(LiveServerEvent.Error("Payload Interactions Live tidak valid: ${err.message ?: "JSON error"}"))
+                return listOf(
+                    LiveServerEvent.Error(
+                        message = "Payload Interactions Live tidak valid: ${err.message ?: "JSON error"}",
+                        kind = LiveFailureKind.INVALID_PAYLOAD,
+                    ),
+                )
             }
 
             val eventType = root.optString("event_type").trim()

@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.data.model
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.harness.live.LivePromptCatalog
 import kotlinx.serialization.Serializable
 
@@ -29,54 +30,47 @@ enum class LiveWebRtcAudioMode {
 }
 
 @Serializable
-enum class LivePersonaStyle(
-    val displayName: String,
-    val badge: String,
-    val description: String,
-) {
-    JARVIS_ADAM(
-        displayName = "J.A.R.V.I.S. · Adam",
-        badge = "OTONOM",
-        description = "Asisten taktis cerdas ber-inisiatif penuh khusus untuk Adam (English harness, bicara sesuai bahasa Adam).",
-    ),
-    CASUAL_ADAM(
-        displayName = "Santai · Bro Adam",
-        badge = "SANTAI",
-        description = "Gaya santai, hangat, responsif seperti partner akrab untuk Adam.",
-    ),
-    BOSS_ADAM(
-        displayName = "Bos · Tactical",
-        badge = "BOS",
-        description = "Ringkas, sigap, langsung eksekusi memanggil Adam sebagai Bos.",
-    ),
-    FORMAL_ADAM(
-        displayName = "Formal · Sir Adam",
-        badge = "FORMAL",
-        description = "Sopan, terstruktur, elegan ala kepala pelayan pribadi untuk Sir Adam.",
-    ),
-    STANDARD(
-        displayName = "Standar · Netral",
-        badge = "NETRAL",
-        description = "Agen kontrol perangkat netral tanpa roleplay tambahan.",
-    ),
+enum class LivePersonaStyle {
+    JARVIS_ADAM,
+    CASUAL_ADAM,
+    BOSS_ADAM,
+    FORMAL_ADAM,
+    STANDARD,
+    ;
+
+    private val spec: LivePersonaSpec?
+        get() = LiveConfigRegistry.personasConfig.personas[name]
+
+    val displayName: String
+        get() = LiveConfigRegistry.applyPersonaTokens(spec?.displayName.orEmpty().ifBlank { name })
+
+    val badge: String
+        get() = spec?.badge.orEmpty().ifBlank { name }
+
+    val description: String
+        get() = LiveConfigRegistry.applyPersonaTokens(spec?.description.orEmpty())
+
+    val promptDirective: String
+        get() = LiveConfigRegistry.applyPersonaTokens(spec?.promptDirective.orEmpty())
 }
 
 @Serializable
-enum class LiveInteractionMode(
-    val displayName: String,
-    val badge: String,
-    val description: String,
-) {
-    OBROLAN(
-        displayName = "Mode Obrolan",
-        badge = "SUARA",
-        description = "Percakapan dua arah penuh. AI selalu merespons dengan suara sambil tetap bisa menjalankan perintah.",
-    ),
-    KENDALI(
-        displayName = "Mode Kendali",
-        badge = "HENING",
-        description = "Fokus eksekusi perintah perangkat tanpa narasi berlebih. AI hanya berbicara saat ditanya, terjadi error, atau butuh konfirmasi.",
-    ),
+enum class LiveInteractionMode {
+    OBROLAN,
+    KENDALI,
+    ;
+
+    private val spec: LiveInteractionModeSpec?
+        get() = LiveConfigRegistry.personasConfig.interactionModes[name]
+
+    val displayName: String
+        get() = spec?.displayName.orEmpty().ifBlank { name }
+
+    val badge: String
+        get() = spec?.badge.orEmpty().ifBlank { name }
+
+    val description: String
+        get() = spec?.description.orEmpty()
 }
 
 enum class LiveNetworkQuality {
@@ -84,6 +78,14 @@ enum class LiveNetworkQuality {
     GOOD,
     DEGRADED,
     POOR,
+    ;
+
+    val badgeTier: LiveNetworkBadgeTier
+        get() = when (this) {
+            POOR -> LiveNetworkBadgeTier.POOR
+            DEGRADED -> LiveNetworkBadgeTier.DEGRADED
+            GOOD, UNKNOWN -> LiveNetworkBadgeTier.NONE
+        }
 }
 
 data class LiveWebRtcQualityStats(
@@ -110,70 +112,64 @@ data class LiveModelPreset(
 )
 
 object LiveModelCatalog {
-    const val DEFAULT_LIVE_MODEL_ID = "gemini-live-1"
-    const val DUPLEX_LIVE_MODEL_ID = "gemini-live-duplex-1"
-    const val GEMINI_38_LIVE_MODEL_ID = "gemini-3.8-live"
-    const val GEMINI_38_LIVE_EXTENDED_THINKING_MODEL_ID = "gemini-3.8-live-extended-thinking"
-    const val DEFAULT_VOICE_NAME = "Zephyr"
-    const val DEFAULT_FPS = 2
-    const val MAX_FPS = 5
-    const val DEFAULT_JPEG_QUALITY = 75
-    const val DEFAULT_MAX_FRAME_EDGE_PX = 1024
-    const val DEFAULT_MIN_CHANGE_INTERVAL_MS = 220L
-    const val DEFAULT_KEEPALIVE_INTERVAL_MS = 900L
+    val DEFAULT_LIVE_MODEL_ID: String get() = LiveConfigRegistry.modelsConfig.defaultModelId
+    val DUPLEX_LIVE_MODEL_ID: String get() = LiveConfigRegistry.modelsConfig.duplexModelId
+    val GEMINI_38_LIVE_MODEL_ID: String
+        get() = LiveConfigRegistry.modelsConfig.models.firstOrNull { it.id == "gemini-3.8-live" }?.id
+            ?: "gemini-3.8-live"
+    val GEMINI_38_LIVE_EXTENDED_THINKING_MODEL_ID: String
+        get() = LiveConfigRegistry.modelsConfig.models.firstOrNull { it.id == "gemini-3.8-live-extended-thinking" }?.id
+            ?: "gemini-3.8-live-extended-thinking"
+    val DEFAULT_VOICE_NAME: String get() = LiveConfigRegistry.modelsConfig.defaultVoiceName
+    val DEFAULT_FPS: Int get() = LiveConfigRegistry.modelsConfig.defaultFps
+    val MAX_FPS: Int get() = LiveConfigRegistry.modelsConfig.maxFps
+    val DEFAULT_JPEG_QUALITY: Int get() = LiveConfigRegistry.modelsConfig.defaultJpegQuality
+    val DEFAULT_MAX_FRAME_EDGE_PX: Int get() = LiveConfigRegistry.modelsConfig.defaultMaxFrameEdgePx
+    val DEFAULT_MIN_CHANGE_INTERVAL_MS: Long get() = LiveConfigRegistry.modelsConfig.defaultMinChangeIntervalMs
+    val DEFAULT_KEEPALIVE_INTERVAL_MS: Long get() = LiveConfigRegistry.modelsConfig.defaultKeepaliveIntervalMs
+    val FPS_OPTIONS: List<Int> get() = LiveConfigRegistry.modelsConfig.fpsOptions
+    val JPEG_QUALITY_OPTIONS: List<Int> get() = LiveConfigRegistry.modelsConfig.jpegQualityOptions
+    val MAX_FRAME_EDGE_OPTIONS: List<Int> get() = LiveConfigRegistry.modelsConfig.maxFrameEdgeOptions
+    val MIN_JPEG_QUALITY: Int get() = LiveConfigRegistry.modelsConfig.minJpegQuality
+    val MAX_JPEG_QUALITY: Int get() = LiveConfigRegistry.modelsConfig.maxJpegQuality
+    val MIN_FRAME_EDGE_PX: Int get() = LiveConfigRegistry.modelsConfig.minFrameEdgePx
+    val MAX_FRAME_EDGE_PX: Int get() = LiveConfigRegistry.modelsConfig.maxFrameEdgePx
+    val MAX_CUSTOM_INSTRUCTION_CHARS: Int get() = LiveConfigRegistry.modelsConfig.maxCustomInstructionChars
 
-    const val DEFAULT_SYSTEM_INSTRUCTION = LivePromptCatalog.DEFAULT_SYSTEM_INSTRUCTION
+    val DEFAULT_SYSTEM_INSTRUCTION: String
+        get() = LivePromptCatalog.DEFAULT_SYSTEM_INSTRUCTION
 
-    val PRESET_LIVE_MODELS: List<LiveModelPreset> = listOf(
-        LiveModelPreset(
-            id = DEFAULT_LIVE_MODEL_ID,
-            name = "Gemini Live 1",
-            description = "Model Live stabil untuk suara dua arah, layar real-time, & teks cepat (WebRTC / WebSocket).",
-            badge = "DEFAULT",
-        ),
-        LiveModelPreset(
-            id = DUPLEX_LIVE_MODEL_ID,
-            name = "Gemini Live Duplex 1",
-            description = "Full-duplex audio-visual (Live Interactions API): mendengar & melihat layar terus-menerus tanpa input teks terpisah.",
-            badge = "BETA",
-        ),
-        LiveModelPreset(
-            id = GEMINI_38_LIVE_MODEL_ID,
-            name = "Gemini 3.8 Live",
-            description = "Dialog real-time latensi rendah dengan tool calling asinkron (otomatis WebSocket BidiGenerateContent).",
-            badge = "WS LIVE",
-        ),
-        LiveModelPreset(
-            id = GEMINI_38_LIVE_EXTENDED_THINKING_MODEL_ID,
-            name = "Gemini 3.8 Live Extended Thinking",
-            description = "Model audio presisi tinggi untuk tugas kompleks dengan penalaran mendalam (otomatis WebSocket BidiGenerateContent).",
-            badge = "THINKING",
-        ),
-    )
+    val PRESET_LIVE_MODELS: List<LiveModelPreset>
+        get() = LiveConfigRegistry.modelsConfig.models.map { spec ->
+            LiveModelPreset(
+                id = spec.id,
+                name = spec.name.ifBlank { spec.id },
+                description = spec.description,
+                badge = spec.badge,
+            )
+        }
 
-    val PRESET_TRANSPORTS: List<LiveTransportPreset> = listOf(
-        LiveTransportPreset(
-            mode = LiveTransportMode.WEBRTC,
-            name = "WebRTC (UDP)",
-            description = "Latensi terendah untuk model Interactions Live (Gemini Live 1 & Duplex). Model Bidi seperti Gemini 3.8 Live otomatis memakai WebSocket.",
-            badge = "LOW LATENCY",
-        ),
-        LiveTransportPreset(
-            mode = LiveTransportMode.WEBSOCKET,
-            name = "WebSocket (TCP)",
-            description = "Wajib untuk Gemini 3.8 Live / BidiGenerateContent, atau fallback stabil jika UDP diblokir.",
-            badge = "STABLE",
-        ),
-    )
+    val PRESET_TRANSPORTS: List<LiveTransportPreset>
+        get() = LiveConfigRegistry.modelsConfig.transports.mapNotNull { spec ->
+            val mode = runCatching { LiveTransportMode.valueOf(spec.mode.uppercase()) }.getOrNull()
+                ?: return@mapNotNull null
+            LiveTransportPreset(
+                mode = mode,
+                name = spec.name.ifBlank { mode.name },
+                description = spec.description,
+                badge = spec.badge,
+            )
+        }
 
-    val PRESET_VOICES: List<String> = listOf(
-        "Zephyr",
-        "Puck",
-        "Kore",
-        "Aoede",
-        "Charon",
-        "Fenrir",
-    )
+    val PRESET_VOICES: List<String>
+        get() = LiveConfigRegistry.modelsConfig.voices
+
+    fun findSpec(modelId: String?): LiveModelSpec? {
+        val normalized = normalizeLiveModelId(modelId)
+        return LiveConfigRegistry.modelsConfig.models.firstOrNull {
+            it.id.equals(normalized, ignoreCase = true)
+        }
+    }
 
     fun normalizeLiveModelId(raw: String?): String {
         val cleaned = raw?.trim().orEmpty()
@@ -182,10 +178,7 @@ object LiveModelCatalog {
         return cleaned.ifBlank { DEFAULT_LIVE_MODEL_ID }
     }
 
-    fun isPresetLiveModel(modelId: String?): Boolean {
-        val normalized = normalizeLiveModelId(modelId)
-        return PRESET_LIVE_MODELS.any { it.id.equals(normalized, ignoreCase = true) }
-    }
+    fun isPresetLiveModel(modelId: String?): Boolean = findSpec(modelId) != null
 
     fun normalizeVoiceName(raw: String?): String {
         val cleaned = raw?.trim().orEmpty()
@@ -193,23 +186,33 @@ object LiveModelCatalog {
     }
 
     /**
-     * Only Google's Live Interactions models (`gemini-live-1` and `gemini-live-duplex-*`)
-     * accept `/v1beta/interactions/{id}:webrtc`. Standard Live API models (`gemini-3.8-live`,
-     * `gemini-3.8-live-extended-thinking`, `gemini-2.5-flash-native-audio-*`, etc.) MUST use
-     * `BidiGenerateContent` WebSocket instead or `/v1beta/interactions` returns HTTP 400.
+     * Driven strictly by `models_catalog.json` (`supportsInteractionsWebRtc` per model spec,
+     * plus `interactionsWebRtcPatterns` fallback for future custom models) — zero hardcoded IDs.
      */
     fun supportsInteractionsWebRtc(modelId: String?): Boolean {
         val normalized = normalizeLiveModelId(modelId)
-        return normalized.equals(DEFAULT_LIVE_MODEL_ID, ignoreCase = true) ||
-            normalized.equals(DUPLEX_LIVE_MODEL_ID, ignoreCase = true) ||
-            normalized.contains("duplex", ignoreCase = true)
+        findSpec(normalized)?.let { return it.supportsInteractionsWebRtc }
+        return LiveConfigRegistry.modelsConfig.interactionsWebRtcPatterns.any { pattern ->
+            pattern.isNotBlank() && normalized.contains(pattern, ignoreCase = true)
+        }
     }
 
+    /**
+     * Driven strictly by `models_catalog.json` (`wsProtocol` per model spec, plus
+     * `interactionsProtocolPatterns` fallback for future custom models) — zero hardcoded IDs.
+     */
     fun protocolForModel(modelId: String?): LiveProtocolMode {
         val normalized = normalizeLiveModelId(modelId)
-        return if (
-            normalized.equals(DUPLEX_LIVE_MODEL_ID, ignoreCase = true) ||
-            normalized.contains("duplex", ignoreCase = true)
+        findSpec(normalized)?.let { spec ->
+            return if (spec.wsProtocol.equals(LiveProtocolMode.LIVE_INTERACTIONS.name, ignoreCase = true)) {
+                LiveProtocolMode.LIVE_INTERACTIONS
+            } else {
+                LiveProtocolMode.BIDI_GENERATE_CONTENT
+            }
+        }
+        return if (LiveConfigRegistry.modelsConfig.interactionsProtocolPatterns.any { pattern ->
+                pattern.isNotBlank() && normalized.contains(pattern, ignoreCase = true)
+            }
         ) {
             LiveProtocolMode.LIVE_INTERACTIONS
         } else {
@@ -217,17 +220,21 @@ object LiveModelCatalog {
         }
     }
 
-    fun supportsTextInput(modelId: String?): Boolean =
-        protocolForModel(modelId) == LiveProtocolMode.BIDI_GENERATE_CONTENT
+    fun supportsTextInput(modelId: String?): Boolean {
+        val normalized = normalizeLiveModelId(modelId)
+        findSpec(normalized)?.let { return it.supportsTextInput }
+        return protocolForModel(normalized) == LiveProtocolMode.BIDI_GENERATE_CONTENT
+    }
 }
 
 @Serializable
 data class LiveTranscriptEntry(
     val id: String,
-    val role: String, // "user" | "assistant" | "system"
+    val role: String, // "user" | "assistant" | "system" | "action"
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
     val isFinal: Boolean = true,
+    val isError: Boolean = false,
 )
 
 data class LivePendingActionApproval(
@@ -239,30 +246,21 @@ data class LivePendingActionApproval(
 )
 
 @Serializable
-enum class LiveVoiceEffect(
-    val displayName: String,
-    val badge: String,
-    val description: String,
-    val recommendedVoiceHint: String = "",
-) {
-    NATURAL(
-        displayName = "Natural",
-        badge = "STD",
-        description = "Suara asli Gemini Live tanpa modifikasi efek.",
-    ),
-    JARVIS_TACTICAL(
-        displayName = "Jarvis HUD",
-        badge = "HUD",
-        description = "Resonansi metalik tipis & vokal presisi ala asisten taktis.",
-        recommendedVoiceHint = "Paling cocok dengan Charon / Fenrir",
-    ),
-    ROBOTIC_SYNTH(
-        displayName = "Robotik",
-        badge = "SYN",
-        description = "Modulasi cincin halus & resonansi ganda khas android.",
-        recommendedVoiceHint = "Paling cocok dengan Charon / Orus",
-    ),
+enum class LiveVoiceEffect {
+    NATURAL,
+    JARVIS_TACTICAL,
+    ROBOTIC_SYNTH,
     ;
+
+    private val spec: LiveVoiceEffectSpec?
+        get() = LiveConfigRegistry.modelsConfig.voiceEffects.firstOrNull {
+            it.id.equals(name, ignoreCase = true)
+        }
+
+    val displayName: String get() = spec?.displayName.orEmpty().ifBlank { name }
+    val badge: String get() = spec?.badge.orEmpty().ifBlank { name }
+    val description: String get() = spec?.description.orEmpty()
+    val recommendedVoiceHint: String get() = spec?.recommendedVoiceHint.orEmpty()
 
     val usesPcmDsp: Boolean get() = this != NATURAL
 }
@@ -277,6 +275,7 @@ data class LiveSessionConfig(
     val fps: Int = LiveModelCatalog.DEFAULT_FPS,
     val jpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
     val maxFrameEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
+    val languageCodes: List<String>? = null,
     val enableDeviceControl: Boolean = true,
     val cursorEnabled: Boolean = true,
     val webRtcAudioMode: LiveWebRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
@@ -356,6 +355,7 @@ data class LiveSessionUiState(
     val pendingActionApproval: LivePendingActionApproval? = null,
     val statusMessage: String = "Siap memulai sesi Gemini Live",
     val errorMessage: String? = null,
+    val errorKind: LiveFailureKind = LiveFailureKind.NONE,
     val transcripts: List<LiveTranscriptEntry> = emptyList(),
 ) {
     val supportsTextInput: Boolean

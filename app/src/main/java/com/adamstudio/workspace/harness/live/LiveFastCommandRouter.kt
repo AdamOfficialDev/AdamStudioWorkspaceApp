@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.service.IndexedScreenNode
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
 import com.adamstudio.workspace.service.LiveDeviceControlService
@@ -16,8 +17,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object LiveFastCommandRouter {
 
-    const val DEFAULT_STANDBY_MAX_AGE_MS = 10_000L
-    const val DEFAULT_DEDUP_WINDOW_MS = 6_500L
+    val DEFAULT_STANDBY_MAX_AGE_MS: Long
+        get() = LiveConfigRegistry.tuning.fastRouterStandbyMaxAgeMs
+    val DEFAULT_DEDUP_WINDOW_MS: Long
+        get() = LiveConfigRegistry.tuning.fastRouterDedupWindowMs
 
     data class FastPathMatch(
         val toolName: String,
@@ -29,131 +32,34 @@ object LiveFastCommandRouter {
 
     private val PUNCT_CLEAN_REGEX = Regex("""[^\p{L}\p{N}\s]""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
-    private val FILLER_PREFIX_REGEX = Regex(
-        """^(?:tolong|coba|please|hey|hai|halo|oke|ok|ya|yuk|bisa|langsung|cepat|cepet|sekarang|jarvis|adam)\s+""",
-    )
-    private val FILLER_SUFFIX_REGEX = Regex(
-        """\s+(?:dong|ya|yah|sih|deh|lah|nih|aja|saja|sekarang|cepat|cepet|bos|bro|plis|please|now|quickly|fast)$""",
-    )
+    private val FILLER_PREFIX_REGEX: Regex
+        get() = LiveConfigRegistry.buildFillerPrefixRegex()
+    private val FILLER_SUFFIX_REGEX: Regex
+        get() = LiveConfigRegistry.buildFillerSuffixRegex()
 
-    private val COMPOUND_MARKERS = listOf(
-        " lalu ",
-        " terus ",
-        " kemudian ",
-        " habis itu ",
-        " setelah itu ",
-        " dan ",
-        " sambil ",
-        " then ",
-        " and ",
-        " after that ",
-        "cari ",
-        "search ",
-        "carikan ",
-        "set alarm",
-        "pasang alarm",
-        "buat alarm",
-        "setel alarm",
-        "kirim pesan",
-        "kirim chat",
-        "balas pesan",
-        "balas ",
-        "tulis pesan",
-        "ketik ",
-        "send message",
-        "reply to",
-        "buat catatan",
-        "tambah catatan",
-        "bikin status",
-        "upload ",
-        "posting ",
-        "post ",
-        "beli ",
-        "bayar ",
-        "transfer ",
-        "order ",
-        "pesan ",
-    )
+    private val COMPOUND_MARKERS: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.compoundMarkers
 
-    private val EXPLICIT_SYSTEM_SETTINGS_PHRASES = listOf(
-        "pengaturan hp",
-        "pengaturan android",
-        "pengaturan sistem",
-        "setelan hp",
-        "setelan android",
-        "setelan sistem",
-        "setting hp",
-        "setting android",
-        "settings hp",
-        "settings android",
-        "android settings",
-        "system settings",
-        "phone settings",
-        "device settings",
-    )
+    private val EXPLICIT_SYSTEM_SETTINGS_PHRASES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.explicitSystemSettingsPhrases
 
-    private val IN_APP_SETTINGS_KEYWORDS = listOf(
-        "setelan",
-        "pengaturan",
-        "settings",
-        "setting",
-        "settingan",
-        "video settings",
-        "pengaturan video",
-        "player settings",
-    )
+    private val IN_APP_SETTINGS_KEYWORDS: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.inAppSettingsKeywords
 
-    private val UNRELATED_SETTINGS_LABELS = setOf(
-        "pause",
-        "play",
-        "cast",
-        "connect to a device",
-        "select a device",
-        "captions",
-        "subtitles",
-        "autoplay",
-        "share",
-        "like",
-        "dislike",
-        "subscribe",
-    )
+    private val UNRELATED_SETTINGS_LABELS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.unrelatedMediaControlTerms.toSet()
 
-    private val OVERFLOW_MENU_QUERIES = listOf(
-        "opsi lainnya",
-        "more options",
-        "open navigation drawer",
-        "navigation drawer",
-        "lainnya",
-        "more",
-        "menu",
-        "profil",
-        "profile",
-        "akun",
-        "account",
-        "saya",
-    )
+    private val OVERFLOW_MENU_QUERIES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.overflowMenuQueries
 
-    private val INTERMEDIATE_MENU_OPENER_TERMS = listOf(
-        "opsi lainnya",
-        "more options",
-        "open navigation drawer",
-        "navigation drawer",
-        "drawer",
-        "lainnya",
-        "more",
-        "menu",
-        "profil",
-        "profile",
-        "akun",
-        "account",
-        "saya",
-    )
+    private val INTERMEDIATE_MENU_OPENER_TERMS: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.intermediateMenuOpenerTerms
 
     fun isCompoundUtterance(rawTranscript: String): Boolean {
         val normalized = normalizeUtterance(rawTranscript)
         if (normalized.isEmpty()) return false
         val padded = " $normalized "
-        return COMPOUND_MARKERS.any { padded.contains(it) }
+        return COMPOUND_MARKERS.any { it.isNotEmpty() && padded.contains(it) }
     }
 
     fun isIntermediateMenuOpenerLabel(label: String): Boolean {
@@ -171,69 +77,26 @@ object LiveFastCommandRouter {
         }
     }
 
-    private val SAVE_VIDEO_ALIASES = listOf(
-        "simpan",
-        "simpan gambar",
-        "simpan foto",
-        "simpan pin",
-        "save",
-        "save image",
-        "save photo",
-        "save pin",
-        "bookmark",
-        "favorit",
-        "favorite",
-        "add to favorites",
-        "tambahkan ke favorit",
-        "download",
-        "unduh",
-    )
+    private val SAVE_VIDEO_ALIASES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.saveVideoAliases
 
-    private val LIKE_ALIASES = listOf(
-        "suka",
-        "like",
-        "love",
-    )
+    private val LIKE_ALIASES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.likeAliases
 
-    private val COMMENT_ALIASES = listOf(
-        "komentar",
-        "comment",
-        "comments",
-        "baca komentar",
-    )
+    private val COMMENT_ALIASES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.commentAliases
 
-    private val SHARE_ALIASES = listOf(
-        "bagikan",
-        "share",
-    )
+    private val SHARE_ALIASES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.shareAliases
 
-    private val EXPLICIT_TAP_PREFIXES = listOf(
-        "klik ",
-        "ketuk ",
-        "tap ",
-        "pencet ",
-        "tekan ",
-        "click ",
-        "press ",
-    )
+    private val EXPLICIT_TAP_PREFIXES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.explicitTapPrefixes
 
-    private val VISUAL_MEDIA_TARGET_TERMS = setOf(
-        "gambar", "foto", "image", "photo", "picture", "pic", "chart", "grafik",
-        "screenshot", "tangkapan layar", "stiker", "sticker", "gif", "lampiran",
-        "attachment", "thumbnail", "media", "video",
-    )
+    private val VISUAL_MEDIA_TARGET_TERMS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.visualMediaTargetTerms.toSet()
 
-    private val OPEN_APP_PREFIXES = listOf(
-        "buka aplikasi ",
-        "bukakan aplikasi ",
-        "buka app ",
-        "open app ",
-        "open ",
-        "buka ",
-        "bukain ",
-        "jalankan ",
-        "launch ",
-    )
+    private val OPEN_APP_PREFIXES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.openAppPrefixes
 
     fun normalizeUtterance(raw: String): String {
         var text = raw.trim().lowercase()
@@ -978,23 +841,7 @@ object LiveFastCommandRouter {
             recentByTool.clear()
         }
 
-        private fun areAppAliasesEquivalent(a: String, b: String): Boolean {
-            val groups = listOf(
-                setOf("wa", "whatsapp", "whats app"),
-                setOf("tt", "tiktok", "tik tok"),
-                setOf("ig", "instagram", "insta"),
-                setOf("yt", "youtube", "you tube"),
-                setOf("fb", "facebook"),
-                setOf("tg", "telegram", "tele"),
-                setOf("gm", "gmail"),
-                setOf("pengaturan", "setelan", "setting", "settingan", "settings"),
-                setOf("peta", "maps", "google maps"),
-                setOf("kamera", "camera"),
-                setOf("galeri", "gallery", "photos", "foto"),
-                setOf("tokped", "tokopedia"),
-                setOf("playstore", "play store", "google play"),
-            )
-            return groups.any { g -> a in g && b in g }
-        }
+        private fun areAppAliasesEquivalent(a: String, b: String): Boolean =
+            LiveConfigRegistry.areAppAliasesEquivalent(a, b)
     }
 }

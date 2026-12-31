@@ -26,6 +26,7 @@ import android.provider.ContactsContract
 import android.provider.Settings
 import android.util.Base64
 import androidx.core.content.ContextCompat
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.LiveCapabilitiesStatus
 import com.adamstudio.workspace.data.model.ModelCatalog
@@ -97,7 +98,7 @@ internal object LivePersonalSenseTools {
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("permissionMissing", Manifest.permission.READ_CONTACTS)
-                    .put("error", "Izin Kontak (READ_CONTACTS) belum diberikan. Minta Adam izinkan Kontak di Pengaturan Live."),
+                    .put("error", "Izin Kontak (READ_CONTACTS) belum diberikan. Minta ${LiveConfigRegistry.userName} izinkan Kontak di Pengaturan Live."),
             )
         }
         val query = queryRaw.trim()
@@ -205,7 +206,7 @@ internal object LivePersonalSenseTools {
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("permissionMissing", Manifest.permission.READ_CALENDAR)
-                    .put("error", "Izin Kalender (READ_CALENDAR) belum diberikan. Minta Adam izinkan Kalender di Pengaturan Live."),
+                    .put("error", "Izin Kalender (READ_CALENDAR) belum diberikan. Minta ${LiveConfigRegistry.userName} izinkan Kalender di Pengaturan Live."),
             )
         }
         val safeDays = daysAhead.coerceIn(1, 60)
@@ -342,7 +343,7 @@ internal object LivePersonalSenseTools {
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("permissionMissing", Manifest.permission.ACCESS_COARSE_LOCATION)
-                    .put("error", "Izin Lokasi belum diberikan. Minta Adam izinkan Lokasi di Pengaturan Live."),
+                    .put("error", "Izin Lokasi belum diberikan. Minta ${LiveConfigRegistry.userName} izinkan Lokasi di Pengaturan Live."),
             )
         }
         val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -358,7 +359,8 @@ internal object LivePersonalSenseTools {
         var best: Location? = null
         for (p in providers) {
             val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
-            if (best == null || loc.time > best!!.time) {
+            val curBest = best
+            if (curBest == null || loc.time > curBest.time) {
                 best = loc
             }
         }
@@ -455,7 +457,7 @@ internal object LivePersonalSenseTools {
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("permissionMissing", Manifest.permission.CAMERA)
-                    .put("error", "Izin Kamera (CAMERA) belum diberikan. Minta Adam izinkan Kamera di Pengaturan Live."),
+                    .put("error", "Izin Kamera (CAMERA) belum diberikan. Minta ${LiveConfigRegistry.userName} izinkan Kamera di Pengaturan Live."),
             )
         }
         val lens = if (lensRaw.trim().lowercase() in setOf("front", "depan", "selfie")) "front" else "back"
@@ -489,27 +491,28 @@ internal object LivePersonalSenseTools {
         }.getOrDefault("")
 
         val visionPrompt = promptRaw.trim().ifBlank {
-            "Describe accurately and concisely what is visible in this camera photo so J.A.R.V.I.S. can answer Adam clearly."
+            "Describe accurately and concisely what is visible in this camera photo so ${LiveConfigRegistry.assistantName} can answer ${LiveConfigRegistry.userName} clearly."
         }
         var visionAnalysis = ""
         var visionError = ""
         if (settings != null && keyPoolManager != null) {
             val keys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
             if (keys.isNotEmpty()) {
-                val client = httpClient ?: OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(30, TimeUnit.SECONDS)
-                    .build()
-                val res = analyzeJpegWithGemini(
-                    jpegBytes = jpegBytes,
-                    prompt = visionPrompt,
-                    preferredModel = settings.tieredFastModel.ifBlank { ModelCatalog.DEFAULT_MODEL_ID },
-                    keys = keys,
-                    geminiBaseUrl = settings.geminiBaseUrl,
-                    keyPoolManager = keyPoolManager,
-                    httpClient = client,
-                )
-                res.onSuccess { visionAnalysis = it }.onFailure { visionError = it.message.orEmpty() }
+                val client = httpClient
+                if (client == null) {
+                    visionError = "Shared OkHttpClient belum tersedia untuk analisis kamera."
+                } else {
+                    val res = analyzeJpegWithGemini(
+                        jpegBytes = jpegBytes,
+                        prompt = visionPrompt,
+                        preferredModel = settings.tieredFastModel.ifBlank { ModelCatalog.DEFAULT_MODEL_ID },
+                        keys = keys,
+                        geminiBaseUrl = settings.geminiBaseUrl,
+                        keyPoolManager = keyPoolManager,
+                        httpClient = client,
+                    )
+                    res.onSuccess { visionAnalysis = it }.onFailure { visionError = it.message.orEmpty() }
+                }
             }
         }
 
@@ -634,7 +637,9 @@ internal object LivePersonalSenseTools {
     ): Result<String> {
         val model = ModelCatalog.normalizeModelIdInput(preferredModel).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-        val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(model, "UTF-8")}:generateContent"
+        val path = LiveConfigRegistry.networkConfig.generateContentPathTemplate
+            .replace("{{MODEL}}", URLEncoder.encode(model, "UTF-8"))
+        val endpoint = "$baseUrl$path"
         val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
         val payload = JSONObject().put(
             "contents",
@@ -655,11 +660,11 @@ internal object LivePersonalSenseTools {
                             ),
                     ),
             ),
-        ).put("generationConfig", JSONObject().put("maxOutputTokens", 1024))
+        ).put("generationConfig", JSONObject().put("maxOutputTokens", LiveConfigRegistry.tuning.visionMaxOutputTokens))
 
         val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = model)
         var lastErr = "Gagal menganalisis gambar kamera."
-        for (cand in candidates.take(3)) {
+        for (cand in candidates.take(LiveConfigRegistry.tuning.visionMaxCandidates)) {
             val req = Request.Builder()
                 .url(endpoint)
                 .addHeader("Content-Type", "application/json")

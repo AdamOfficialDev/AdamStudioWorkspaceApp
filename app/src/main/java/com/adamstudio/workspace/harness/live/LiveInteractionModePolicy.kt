@@ -1,158 +1,35 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.LiveInteractionMode
 import org.json.JSONObject
 
 /**
- * Pure speech-gating policy for [LiveInteractionMode.OBROLAN] vs [LiveInteractionMode.KENDALI].
- *
- * In [LiveInteractionMode.KENDALI] (silent execution mode), device commands run quietly without
- * unsolicited narration ("Baik bos", "Sudah dibuka", watcher announcements). Spoken audio is
- * allowed ONLY when:
- * - the user explicitly asks a question or requests a spoken reply,
- * - a read/query tool returns information the user needs to hear,
- * - a tool fails or requires missing permissions/settings, or
- * - sensitive-action user approval is required.
+ * Pure speech-gating policy for [LiveInteractionMode.OBROLAN] vs [LiveInteractionMode.KENDALI],
+ * backed dynamically by [LiveConfigRegistry.lexiconConfig].
  */
 object LiveInteractionModePolicy {
 
-    private val QUESTION_OR_SPEECH_PHRASES = listOf(
-        "apa ",
-        "apakah",
-        "siapa",
-        "kapan",
-        "di mana",
-        "dimana",
-        "berapa",
-        "gimana",
-        "bagaimana",
-        "kenapa",
-        "mengapa",
-        "menurut",
-        "pendapat",
-        "saran",
-        "jelaskan",
-        "ceritakan",
-        "bacakan",
-        "baca ",
-        "kasih tahu",
-        "beri tahu",
-        "jawab",
-        "ngobrol",
-        "curhat",
-        "tanya",
-        "diskusi",
-        "maksudnya",
-        "rekomendasi",
-        "ringkas",
-        "rangkum",
-        "what ",
-        "why ",
-        "how ",
-        "who ",
-        "where ",
-        "when ",
-        "which ",
-        "tell me",
-        "explain",
-        "read ",
-        "summarize",
-        "can you answer",
-        "should i",
-    )
+    private val QUESTION_OR_SPEECH_PHRASES: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.questionOrSpeechPhrases
 
-    private val COMMAND_LEAD_VERBS = listOf(
-        "buka ",
-        "bukain ",
-        "tutup ",
-        "close ",
-        "open ",
-        "set ",
-        "setel ",
-        "pasang ",
-        "atur ",
-        "buat ",
-        "bikin ",
-        "kirim ",
-        "send ",
-        "scroll ",
-        "gulir ",
-        "gulirin ",
-        "geser ",
-        "geserin ",
-        "swipe ",
-        "klik ",
-        "ketuk ",
-        "tap ",
-        "tekan ",
-        "pencet ",
-        "nyalakan ",
-        "matikan ",
-        "aktifkan ",
-        "nonaktifkan ",
-        "turn on",
-        "turn off",
-        "cari ",
-        "cariin ",
-        "search ",
-        "simpan ",
-        "save ",
-        "bookmark",
-        "like ",
-        "suka ",
-        "share ",
-        "bagikan ",
-        "komentar",
-        "skip ",
-        "lewati ",
-        "balas ",
-        "reply ",
-        "hapus ",
-        "clear ",
-        "lanjut ",
-        "lanjutkan ",
-        "next",
-        "berhenti ",
-        "stop ",
-        "pause ",
-        "jeda ",
-        "putar ",
-        "play ",
-        "mute",
-        "unmute",
-        "kembali",
-        "home",
-        "back",
-    )
+    private val SINGLE_WORD_QUESTIONS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.singleWordQuestions.toSet()
 
-    private val QUESTION_REPLY_TOOLS = setOf(
-        "get_device_state",
-        "extract_screen_digest",
-        "delegate_web_research",
-        "find_contact",
-        "get_upcoming_events",
-        "get_current_location",
-        "get_notifications",
-        "capture_camera_look",
-        "list_apps",
-        "list_watch_rules",
-    )
+    private val COMMAND_LEAD_VERBS: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.commandLeadVerbs
 
-    private val READ_ONLY_NAV_TOOLS = setOf(
-        "observe_screen",
-        "get_screen_elements",
-        "extract_screen_digest",
-        "list_watch_rules",
-    )
+    private val QUESTION_REPLY_TOOLS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.questionReplyTools.toSet()
+
+    private val READ_ONLY_NAV_TOOLS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.readOnlyNavTools.toSet()
 
     fun isExplicitQuestionOrSpeechRequest(rawText: String): Boolean {
         val clean = rawText.trim().lowercase()
         if (clean.isEmpty()) return false
         if (clean.contains('?')) return true
-        // Exact single-word Indonesian/English interrogatives
-        if (clean in setOf("apa", "gimana", "bagaimana", "kenapa", "mengapa", "siapa", "kapan", "dimana", "berapa", "what", "why", "how", "who", "where", "when")) {
-            return true
-        }
+        if (clean in SINGLE_WORD_QUESTIONS) return true
         return QUESTION_OR_SPEECH_PHRASES.any { clean.contains(it) }
     }
 
@@ -219,7 +96,7 @@ object LiveInteractionModePolicy {
         }
 
         // Memory recall returns an answer requested by user.
-        if (canonicalTool == "jarvis_memory" && argsJson.optString("action").equals("recall", ignoreCase = true)) {
+        if (canonicalTool == LiveToolNames.JARVIS_MEMORY && argsJson.optString("action").equals("recall", ignoreCase = true)) {
             return true
         }
         // Only speak for query/info tools when the user didn't issue a pure silent action command.

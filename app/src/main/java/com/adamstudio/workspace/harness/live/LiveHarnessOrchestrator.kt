@@ -1,5 +1,7 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
+import com.adamstudio.workspace.data.model.LiveFailureKind
 import com.adamstudio.workspace.service.LiveActionExecutionResult
 import com.adamstudio.workspace.service.LiveDeviceActionExecutor
 import com.adamstudio.workspace.service.LiveDeviceControlService
@@ -837,7 +839,8 @@ internal class LiveHarnessOrchestrator(
 
         // Only attempt semantic auto-recovery if we know the element's label AND the app did NOT switch away.
         val labelToFind = prevSnapshot?.bestLabel.orEmpty()
-        val switchedApp = firstRes.optString("error").contains("Layar sudah berubah", ignoreCase = true)
+        val switchedApp = firstRes.optBoolean("appSwitched", false) ||
+            firstRes.optString("failureKind") == LiveFailureKind.APP_SWITCHED.name
         if (labelToFind.isNotBlank() && !switchedApp) {
             runtime.settleDelayFn(160L)
             val freshDump = runCatching { svc.dumpScreenElements(LiveDeviceControlService.DEFAULT_MAX_ELEMENTS) }.getOrNull()
@@ -1356,7 +1359,7 @@ internal class LiveHarnessOrchestrator(
                 if (avoidChrome) put("avoidedBrowserOmnibox", true)
                 if (appName.isNotEmpty()) put("appName", appName)
                 if (digest != null && digest.optBoolean("ok", false)) {
-                    put("digestText", digest.optString("digestText").take(2_500))
+                    put("digestText", digest.optString("digestText").take(LiveConfigRegistry.tuning.orchestratorDigestMaxChars))
                 }
             }
         return LiveActionExecutionResult(
@@ -1383,7 +1386,7 @@ internal class LiveHarnessOrchestrator(
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("disabledBySetting", "liveNotificationAccessEnabled")
-                    .put("error", "Akses & Baca Notifikasi dimatikan oleh Adam di Pengaturan Live."),
+                    .put("error", "Akses & Baca Notifikasi dimatikan oleh ${LiveConfigRegistry.userName} di Pengaturan Live."),
             )
         }
         return null
@@ -1401,11 +1404,12 @@ internal class LiveHarnessOrchestrator(
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("permissionMissing", "NOTIFICATION_LISTENER")
-                    .put("error", "Akses Notifikasi ('Adam Studio · J.A.R.V.I.S. Notifikasi') belum diaktifkan di Android."),
+                    .put("error", "Akses Notifikasi ('${LiveConfigRegistry.appName} · ${LiveConfigRegistry.assistantName} Notifikasi') belum diaktifkan di Android."),
             )
         }
         val filter = args.optString("package_filter")
-        val limit = args.optInt("limit", 20).coerceIn(1, 50)
+        val limit = args.optInt("limit", LiveConfigRegistry.tuning.orchestratorNotifDefaultLimit)
+            .coerceIn(1, LiveConfigRegistry.tuning.orchestratorNotifMaxLimit)
         val items = LiveNotificationBridge.getActiveNotifications(ctx, filter, limit)
         val arr = JSONArray()
         items.forEach { arr.put(it.toJson()) }
@@ -1452,11 +1456,11 @@ internal class LiveHarnessOrchestrator(
         val snap = runtime.liveSettingsSnapshotProvider?.invoke()
         if (snap != null && !snap.cameraLookEnabled) {
             return LiveActionExecutionResult(
-                summaryLabel = "Kamera J.A.R.V.I.S. nonaktif",
+                summaryLabel = "Kamera ${LiveConfigRegistry.assistantName} nonaktif",
                 responseJson = JSONObject()
                     .put("ok", false)
                     .put("disabledBySetting", "liveCameraLookEnabled")
-                    .put("error", "Kamera Fisik J.A.R.V.I.S. dimatikan di Pengaturan Live."),
+                    .put("error", "Kamera Fisik ${LiveConfigRegistry.assistantName} dimatikan di Pengaturan Live."),
             )
         }
         val hRuntime = runtime.harnessRuntimeProvider?.invoke()
@@ -1466,7 +1470,7 @@ internal class LiveHarnessOrchestrator(
             promptRaw = args.optString("prompt"),
             settings = runtime.settingsProvider?.invoke(),
             keyPoolManager = hRuntime?.keyPoolManager,
-            httpClient = hRuntime?.quickClient,
+            httpClient = hRuntime?.quickClient ?: runtime.httpClient,
         )
     }
 
@@ -1476,7 +1480,7 @@ internal class LiveHarnessOrchestrator(
             .put("ok", false)
             .put(
                 "error",
-                "Layanan Aksesibilitas 'Adam Studio · Kontrol Live' belum diaktifkan. " +
+                "Layanan Aksesibilitas '${LiveConfigRegistry.appName} · Kontrol Live' belum diaktifkan. " +
                     "Beri tahu pengguna untuk mengaktifkannya di Pengaturan Aksesibilitas atau tombol Kontrol Perangkat.",
             ),
     )
@@ -1581,15 +1585,15 @@ internal class LiveHarnessOrchestrator(
                 LiveElementMatcher.containsWholePhrase(norm, marker)
             }
         }
-        private val SYSTEM_SETTINGS_PACKAGES = setOf(
-            "com.android.settings",
-            "com.samsung.android.settings",
-            "com.miui.securitycenter",
-            "com.coloros.settings",
-            "com.oplus.wirelesssettings",
-        )
+        private val SYSTEM_SETTINGS_PACKAGES: Set<String>
+            get() = LiveConfigRegistry.appCatalogConfig.systemSettingsPackagesFallback
+                .map { it.lowercase() }
+                .toSet()
 
-        private val SEARCH_INPUT_TOKENS = setOf("search", "cari", "telusuri", "query", "find", "pencarian")
+        private val SEARCH_INPUT_TOKENS: Set<String>
+            get() = LiveConfigRegistry.lexiconConfig.searchInputTokens
+                .map { it.lowercase() }
+                .toSet()
 
         internal fun querySystemSettingsPackages(context: android.content.Context?): Set<String> {
             val ctx = context ?: return emptySet()
@@ -1773,9 +1777,9 @@ internal class LiveHarnessOrchestrator(
             if (ownPkg.isNotBlank() && pkg == ownPkg.trim().lowercase()) return false
             if (pkg in SYSTEM_SETTINGS_PACKAGES) return false
             if (extraSystemSettingsPkgs.any { it.trim().equals(pkg, ignoreCase = true) }) return false
-            if (pkg.startsWith("com.android.systemui")) return false
+            if (LiveGeometryGuard.isSystemStatusBarPackage(pkg)) return false
             if (launcherPkgs.any { it.trim().equals(pkg, ignoreCase = true) }) return false
-            if (launcherPkgs.isEmpty() && pkg.contains("launcher")) return false
+            if (launcherPkgs.isEmpty() && LiveConfigRegistry.appCatalogConfig.launcherPackageTokens.any { it.isNotBlank() && pkg.contains(it, ignoreCase = true) }) return false
             return true
         }
 
@@ -1789,11 +1793,10 @@ internal class LiveHarnessOrchestrator(
                     return installedLabel
                 }
             }
-            return when (foregroundPkg.lowercase()) {
-                "com.zhiliaoapp.musically", "com.ss.android.ugc.trill" -> "TikTok"
-                "com.whatsapp", "com.whatsapp.w4b" -> "WhatsApp"
-                else -> foregroundPkg
-            }
+            return LiveConfigRegistry.appCatalogConfig.knownDisplayLabels.entries
+                .firstOrNull { it.key.equals(foregroundPkg, ignoreCase = true) }
+                ?.value
+                ?: foregroundPkg
         }
 
         private fun buildInAppSettingsGuidance(foregroundPkg: String, context: android.content.Context? = null): String {
@@ -1878,11 +1881,9 @@ internal class LiveHarnessOrchestrator(
                 compareBy<Pair<Int, JSONObject>> { (_, el) ->
                     val label = el.optString("text").ifBlank { el.optString("desc") }.trim()
                     val normLabel = LiveElementMatcher.normalizeDynamicText(label)
-                    val isCtaKeyword = normLabel.isNotEmpty() && listOf(
-                        "simpan", "save", "download", "unduh", "share", "bagikan",
-                        "bookmark", "favorit", "like", "suka", "ikuti", "follow",
-                        "kirim", "send", "tutup", "close", "izinkan", "allow",
-                    ).any { kw -> LiveElementMatcher.containsWholePhrase(normLabel, kw) }
+                    val isCtaKeyword = normLabel.isNotEmpty() &&
+                        LiveConfigRegistry.lexiconConfig.ctaPriorityKeywords
+                            .any { kw -> LiveElementMatcher.containsWholePhrase(normLabel, kw) }
                     val isActionable = el.optBoolean("clickable", false) ||
                         el.optBoolean("editable", false) ||
                         el.optBoolean("longClickable", false) ||

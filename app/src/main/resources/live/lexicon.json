@@ -1,0 +1,276 @@
+{
+  "fillerPrefixes": [
+    "tolong", "coba", "please", "hey", "hai", "halo", "oke", "ok", "ya", "yuk",
+    "bisa", "langsung", "cepat", "cepet", "sekarang", "jarvis", "adam"
+  ],
+  "fillerSuffixes": [
+    "dong", "ya", "yah", "sih", "deh", "lah", "nih", "aja", "saja", "sekarang",
+    "cepat", "cepet", "bos", "bro", "plis", "please", "now", "quickly", "fast"
+  ],
+  "ctaPriorityKeywords": [
+    "save", "simpan", "download", "unduh", "share", "bagikan", "bookmark", "favorit",
+    "like", "suka", "ikuti", "follow", "ok", "oke", "done", "selesai", "confirm",
+    "konfirmasi", "apply", "terapkan", "create", "buat", "set", "pasang", "submit",
+    "kirim", "send", "post", "tutup", "close", "allow", "izinkan"
+  ],
+  "searchInputTokens": [
+    "search", "cari", "telusuri", "query", "filter", "find", "pencarian", "et_search"
+  ],
+  "genericPlaceholderPhrases": [
+    "search",
+    "cari",
+    "find",
+    "telusuri",
+    "search chats",
+    "cari chat",
+    "cari obrolan",
+    "search contacts",
+    "cari kontak",
+    "search people",
+    "cari orang",
+    "search users",
+    "cari pengguna",
+    "search whatsapp",
+    "cari di whatsapp",
+    "search tiktok",
+    "cari di tiktok",
+    "search instagram",
+    "cari di instagram",
+    "search youtube",
+    "cari di youtube",
+    "ask meta ai or search",
+    "search or ask meta ai",
+    "tanya meta ai atau cari",
+    "cari atau tanya meta ai",
+    "search or type web address",
+    "search or type url",
+    "cari atau ketik alamat web",
+    "telusuri atau ketik url",
+    "ketik pesan",
+    "type a message",
+    "write a message",
+    "tulis pesan",
+    "add comment",
+    "add a comment",
+    "tambahkan komentar",
+    "tulis komentar",
+    "message",
+    "pesan"
+  ],
+  "nonDismissLabels": [
+    "clear", "hapus", "tutup semua", "screenshot", "select", "pilih", "split", "bagikan",
+    "cancel", "batal", "no", "tidak", "keep", "stay", "discard", "buang", "delete"
+  ],
+  "clearQueries": [
+    "hapus semua", "clear all", "tutup semua", "close all", "bersihkan semua", "dismiss all"
+  ],
+  "cursorTokens": [
+    "cursor", "kursor", "pointer", "live_cursor", "titik klik"
+  ],
+  "bulkScopeWords": [
+    "all", "semua", "semuanya", "seluruh", "seluruhnya", "massal", "everything", "all items"
+  ],
+  "queryStopwords": [
+    "di", "ke", "dari", "yang", "dan", "atau", "the", "a", "an", "in", "on", "to", "for", "of"
+  ],
+  "unrelatedMediaControlTerms": [
+    "pause", "jeda", "play", "putar", "cast", "connect to a device", "select a device",
+    "captions", "subtitles", "cc", "autoplay", "share", "bagikan", "like", "suka",
+    "dislike", "subscribe", "watch", "visit site"
+  ],
+  "compoundMarkers": [
+    " lalu ", " terus ", " kemudian ", " habis itu ", " setelah itu ", " dan ", " sambil ",
+    " then ", " and ", " after that ", "cari ", "search ", "carikan ",
+    "set alarm", "pasang alarm", "buat alarm", "setel alarm",
+    "kirim pesan", "kirim chat", "balas pesan", "balas ", "tulis pesan", "ketik ",
+    "send message", "reply to", "buat catatan", "tambah catatan", "bikin status",
+    "upload ", "posting ", "post ", "beli ", "bayar ", "transfer ", "order ", "pesan "
+  ],
+  "explicitSystemSettingsPhrases": [
+    "pengaturan hp", "pengaturan android", "pengaturan sistem",
+    "setelan hp", "setelan android", "setelan sistem",
+    "setting hp", "setting android", "settings hp", "settings android",
+    "android settings", "system settings", "phone settings", "device settings"
+  ],
+  "inAppSettingsKeywords": [
+    "setelan", "pengaturan", "settings", "setting", "settingan",
+    "video settings", "pengaturan video", "player settings"
+  ],
+  "browserHostShellTerms": [
+    "url", "address", "address bar", "alamat web", "omnibox", "link bar", "bar browser",
+    "toolbar browser", "bar atas browser", "menu browser", "setting browser", "settings browser",
+    "pengaturan browser", "setelan browser", "opsi browser", "situs baru", "website baru",
+    "tab baru", "new tab", "ganti tab", "tutup tab", "close tab", "daftar tab", "semua tab",
+    "incognito", "samaran", "tab samaran", "private tab", "reload", "refresh", "muat ulang",
+    "setting chrome", "settings chrome", "pengaturan chrome", "menu chrome", "opsi chrome",
+    "bar chrome", "chrome settings", "browser settings", "riwayat browser", "history browser",
+    "bookmark browser", "download manager", "unduhan browser", "browser", "chrome",
+    "firefox", "edge", "brave", "opera", "safari", "samsung internet"
+  ],
+  "adSkipExactLabels": [
+    "skip", "skip ad", "skip ads", "skip this ad", "skip now", "skip video",
+    "lewati", "lewati iklan", "lewati semua iklan", "lewati sekarang", "lewati video",
+    "tutup iklan", "close ad"
+  ],
+  "adSkipPhrases": [
+    "skip ad", "skip ads", "lewati iklan", "tutup iklan", "close ad"
+  ],
+  "adCountdownPattern": "\\b(?:skip(?:\\s+ads?)?\\s+in\\s+\\d+|can\\s+skip\\s+in|you\\s+can\\s+skip|skip\\s+\\d+\\b|lewati(?:\\s+iklan)?\\s+(?:dalam|dlm)\\s+\\d+|lewati\\s+\\d+\\b|iklan\\s+akan\\s+selesai|iklan\\s*\\d+\\s*dari\\s*\\d+|ad\\s*\\d+\\s*of\\s*\\d+|\\d+\\s*s\\b)",
+  "skipAdNegationPattern": "\\b(?:jangan|tidak|tak|gak|nggak|ndak|stop|hentikan|matikan|nonaktif(?:kan)?|hapus|batal(?:kan)?|don'?t|never)\\b",
+  "skipAdWordPattern": "\\b(?:iklan|ads?|advertisement)\\b",
+  "skipVerbPattern": "\\b(?:skip|lewati|lewatkan|tutup|close|dismiss)\\b",
+  "backCoreTerms": ["kembali", "back", "mundur", "balik"],
+  "backNumberWords": {
+    "1": 1, "satu": 1, "se": 1, "sekali": 1, "once": 1, "one": 1,
+    "2": 2, "dua": 2, "two": 2, "twice": 2,
+    "3": 3, "tiga": 3, "three": 3, "thrice": 3,
+    "4": 4, "empat": 4, "four": 4,
+    "5": 5, "lima": 5, "five": 5
+  },
+  "backFillerTokens": [
+    "kembali", "back", "mundur", "balik", "go", "ke", "belakang",
+    "halaman", "sebelumnya", "layar", "menu", "previous", "page",
+    "tolong", "coba", "dong", "deh", "ya", "yuk", "aja", "saja", "dulu",
+    "pencet", "tekan", "klik", "ketuk", "tap", "press", "tombol", "button",
+    "sekali", "once", "twice", "thrice", "kali", "x", "time", "times",
+    "1", "2", "3", "4", "5", "satu", "dua", "tiga", "empat", "lima",
+    "one", "two", "three", "four", "five",
+    "1x", "2x", "3x", "4x", "5x", "di", "nya", "sini", "itu", "ini"
+  ],
+  "nonSystemBackTargets": [
+    "home", "beranda", "atas", "bawah", "top", "bottom", "awal", "utama", "depan",
+    "aplikasi", "app", "chrome", "browser", "whatsapp", "instagram", "youtube", "tiktok"
+  ],
+  "questionOrSpeechPhrases": [
+    "apa ", "apakah", "siapa", "kapan", "di mana", "dimana", "berapa",
+    "gimana", "bagaimana", "kenapa", "mengapa", "menurut", "pendapat",
+    "saran", "jelaskan", "ceritakan", "bacakan", "baca ", "kasih tahu",
+    "beri tahu", "jawab", "ngobrol", "curhat", "tanya", "diskusi",
+    "maksudnya", "rekomendasi", "ringkas", "rangkum",
+    "what ", "why ", "how ", "who ", "where ", "when ", "which ",
+    "tell me", "explain", "read ", "summarize", "can you answer", "should i"
+  ],
+  "singleWordQuestions": [
+    "apa", "gimana", "bagaimana", "kenapa", "mengapa", "siapa", "kapan",
+    "dimana", "berapa", "what", "why", "how", "who", "where", "when"
+  ],
+  "commandLeadVerbs": [
+    "buka ", "bukain ", "tutup ", "close ", "open ", "set ", "setel ", "pasang ",
+    "atur ", "buat ", "bikin ", "kirim ", "send ", "scroll ", "gulir ", "gulirin ",
+    "geser ", "geserin ", "swipe ", "klik ", "ketuk ", "tap ", "tekan ", "pencet ",
+    "nyalakan ", "matikan ", "aktifkan ", "nonaktifkan ", "turn on", "turn off",
+    "cari ", "cariin ", "search ", "simpan ", "save ", "bookmark", "like ", "suka ",
+    "share ", "bagikan ", "komentar", "skip ", "lewati ", "balas ", "reply ",
+    "hapus ", "clear ", "lanjut ", "lanjutkan ", "next", "berhenti ", "stop ",
+    "pause ", "jeda ", "putar ", "play ", "mute", "unmute", "kembali", "home", "back"
+  ],
+  "questionReplyTools": [
+    "get_device_state", "extract_screen_digest", "delegate_web_research",
+    "find_contact", "get_upcoming_events", "get_current_location",
+    "get_notifications", "capture_camera_look", "list_apps", "list_watch_rules"
+  ],
+  "readOnlyNavTools": [
+    "observe_screen", "get_screen_elements", "extract_screen_digest", "list_watch_rules"
+  ],
+  "synonymGroups": [
+    ["komentar", "komen", "comment", "comments", "comment_btn", "comment_layout", "comment_icon", "balasan", "reply", "tulis komentar", "tambahkan komentar", "baca atau tambahkan komentar", "read or add comments", "add comment", "write a comment"],
+    ["suka", "like", "likes", "love", "favorit", "heart", "digg", "like_btn"],
+    ["bagikan", "share", "kirim", "send", "share_btn", "forward", "teruskan"],
+    ["cari", "search", "telusuri", "find", "explore", "pencarian", "search_btn", "search_bar", "search_box"],
+    ["beranda", "home", "utama", "for you", "fyp", "feed"],
+    ["profil", "profile", "akun", "account", "saya", "me", "my profile"],
+    ["kembali", "back", "navigate up", "mundur", "btn_back"],
+    ["tutup", "close", "dismiss", "cancel", "batal", "silang"],
+    ["ikuti", "follow", "subscribe", "langganan", "following", "mengikuti"],
+    ["simpan", "save", "bookmark", "favorite", "collect", "favoritkan"],
+    ["pesan", "chat", "dm", "inbox", "kotak masuk", "messages", "direct"],
+    ["putar", "play", "jeda", "pause", "resume", "lanjutkan"],
+    ["berikutnya", "next", "lanjut", "selanjutnya", "skip", "lewati"],
+    ["sebelumnya", "previous", "prev"],
+    ["notifikasi", "notification", "notifications", "notif", "activity", "aktivitas"],
+    ["setting", "settings", "pengaturan", "setelan", "settings and privacy", "pengaturan dan privasi", "account settings", "pengaturan akun", "video settings", "player settings", "pengaturan video", "gerigi", "gear", "icon gerigi", "ikon gerigi", "setting_btn", "settings_btn", "settings_icon"],
+    ["kualitas", "quality", "resolusi", "resolution", "video quality", "kualitas video"],
+    ["menu", "opsi", "options", "more", "lainnya", "opsi lainnya", "more options", "titik tiga", "tiga titik", "three dots", "ellipsis", "overflow", "menu_btn", "more_btn"],
+    ["video", "reels", "shorts", "watch", "tonton"],
+    ["tambah", "add", "create", "buat", "plus", "new", "baru"],
+    ["kamera", "camera", "foto", "photo", "ambil foto"],
+    ["kirim pesan", "kirim komentar", "post comment"],
+    ["izinkan", "allow", "setuju", "agree", "ok", "oke", "ya", "yes", "konfirmasi", "confirm", "lanjutkan", "continue", "terapkan", "apply", "selesai", "done"],
+    ["saat aplikasi digunakan", "while using the app", "ketika aplikasi digunakan", "only this time", "hanya kali ini"],
+    ["tolak", "deny", "jangan izinkan", "don't allow", "dont allow", "tidak"],
+    ["hapus semua", "clear all", "tutup semua", "close all", "bersihkan semua", "dismiss all", "clear_all", "dismiss_all"],
+    ["cancel all", "cancel semua", "batalkan semua", "batal semua", "stop all", "hentikan semua", "cancel_all", "stop_all"],
+    ["update all", "update semua", "perbarui semua", "upgrade all", "update_all"],
+    ["download all", "download semua", "unduh semua", "download_all"],
+    ["install all", "install semua", "instal semua", "pasang semua", "install_all"],
+    ["paksa berhenti", "force stop", "hentikan paksa", "force_stop"],
+    ["info aplikasi", "app info", "tentang aplikasi", "detail aplikasi"],
+    ["hapus cache", "clear cache", "bersihkan cache"],
+    ["copot pemasangan", "uninstall", "hapus aplikasi"],
+    ["mode gelap", "dark theme", "dark mode", "tema gelap", "tampilan gelap"],
+    ["tampilan", "display", "layar & kecerahan", "display & brightness"],
+    ["kecerahan adaptif", "adaptive brightness", "kecerahan otomatis", "auto brightness"],
+    ["jaringan & internet", "network & internet", "jaringan", "koneksi"],
+    ["perangkat terhubung", "connected devices", "bluetooth"],
+    ["suara & getaran", "sound & vibration", "suara", "sound"],
+    ["baterai", "battery", "daya", "penghemat baterai", "battery saver"],
+    ["penyimpanan", "storage", "memori"],
+    ["keamanan", "security", "privasi", "privacy", "keamanan & privasi", "security & privacy"],
+    ["lokasi", "location", "gps"],
+    ["aksesibilitas", "accessibility"],
+    ["aplikasi", "apps", "kelola aplikasi", "manage apps", "manage app", "kelola app", "manage apps and device", "kelola aplikasi dan perangkat"],
+    ["tentang ponsel", "about phone", "tentang perangkat", "about device"],
+    ["navigasi ke atas", "navigate up"],
+    ["pembaruan", "updates", "status", "status saya", "my status", "stories", "cerita"],
+    ["buat status", "create status", "tambah status", "add status", "tulis status", "type a status", "ketik status", "status teks", "text status"],
+    ["ketik pesan", "type a message", "tulis pesan", "write a message", "pesan baru", "new message", "keterangan", "caption", "tambah keterangan", "add a caption"],
+    ["kirim status", "posting", "post", "unggah", "upload", "publikasikan", "publish", "send_btn", "send_button", "fab_send", "btn_send"],
+    ["alarm", "set alarm", "tambah alarm", "add alarm", "alarm baru", "new alarm", "jam", "hour", "menit", "minute"],
+    ["ubah", "edit", "pensil", "pencil", "compose", "tulis"]
+  ],
+  "unrequestedModifierPenalties": [
+    {
+      "terms": ["incognito", "samaran", "inprivate", "private", "rahasia", "secret", "anonymous", "anonim", "guest", "tamu"],
+      "penalty": 72
+    },
+    {
+      "terms": ["delete", "hapus", "remove", "uninstall", "copot", "reset", "logout", "signout", "sign out", "keluar", "force stop", "paksa berhenti", "block", "blokir", "report", "laporkan", "archive", "arsipkan"],
+      "penalty": 60
+    },
+    {
+      "terms": ["group", "grup"],
+      "penalty": 24
+    },
+    {
+      "terms": ["all", "semua", "semuanya", "seluruh", "everything"],
+      "penalty": 68
+    }
+  ],
+  "saveVideoAliases": ["simpan", "simpan gambar", "simpan foto", "simpan pin", "save", "save image", "save photo", "save pin", "bookmark", "favorit", "favorite", "add to favorites", "tambahkan ke favorit", "download", "unduh"],
+  "likeAliases": ["suka", "like", "love"],
+  "commentAliases": ["komentar", "comment", "comments", "baca komentar"],
+  "shareAliases": ["bagikan", "share"],
+  "explicitTapPrefixes": ["klik ", "ketuk ", "tap ", "pencet ", "tekan ", "click ", "press "],
+  "visualMediaTargetTerms": ["gambar", "foto", "image", "photo", "picture", "pic", "chart", "grafik", "screenshot", "tangkapan layar", "stiker", "sticker", "gif", "lampiran", "attachment", "thumbnail", "media", "video"],
+  "openAppPrefixes": ["buka aplikasi ", "bukakan aplikasi ", "buka app ", "open app ", "open ", "buka ", "bukain ", "jalankan ", "launch "],
+  "overflowMenuQueries": ["opsi lainnya", "more options", "open navigation drawer", "navigation drawer", "lainnya", "more", "menu", "profil", "profile", "akun", "account", "saya"],
+  "intermediateMenuOpenerTerms": ["opsi lainnya", "more options", "open navigation drawer", "navigation drawer", "drawer", "lainnya", "more", "menu", "profil", "profile", "akun", "account", "saya"],
+  "complaintOrMetaPatterns": [
+    "dua kali ngeklik", "ngeklik dua kali", "ngapain dua kali", "lu dua kali", "kamu dua kali",
+    "kenapa dua kali", "kok dua kali", "tadi dua kali", "malah dua kali",
+    "ngeklik terus", "klik terus", "setiap gerak", "ketuk terus", "mati lagi", "malah mati",
+    "salah klik", "kok ke sini", "bukan itu", "jangan ngeklik", "jangan klik", "jangan gerak",
+    "jangan double tap", "jangan double click"
+  ],
+  "complaintCueTokens": ["kenapa", "kok", "kan", "ngapain", "malah", "tadi", "jangan", "bukan", "salah"],
+  "explicitImperativeActionWords": [
+    "buka", "bukain", "masuk", "klik", "ketuk", "tap", "double", "pencet", "tekan", "aktifkan",
+    "aktifin", "nyalakan", "matikan", "nonaktifkan", "scroll", "geser", "kembali", "back",
+    "open", "go", "click", "press", "enable", "disable", "turn", "toggle", "ulangi", "ulang", "retry"
+  ],
+  "explicitDoubleTapMarkers": [
+    "double tap", "double click", "ketuk dua kali", "klik dua kali", "tap dua kali",
+    "pencet dua kali", "tekan dua kali", "ketuk 2 kali", "klik 2 kali", "tap 2 kali",
+    "2x", "2 kali", "perbesar", "zoom in", "zoom"
+  ]
+}

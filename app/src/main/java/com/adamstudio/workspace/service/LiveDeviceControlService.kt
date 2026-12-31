@@ -19,6 +19,8 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
+import com.adamstudio.workspace.data.model.LiveFailureKind
 import com.adamstudio.workspace.harness.live.LiveElementMatcher
 import com.adamstudio.workspace.harness.live.LiveGeometryGuard
 import kotlinx.coroutines.delay
@@ -108,7 +110,8 @@ data class LiveCoordinateLogEntry(
 )
 
 object LiveDeviceControlBridge {
-    private const val MAX_COORD_DEBUG_LOG = 20
+    private val MAX_COORD_DEBUG_LOG: Int
+        get() = LiveConfigRegistry.tuning.maxCoordDebugLog
 
     @Volatile
     internal var activeService: LiveDeviceControlService? = null
@@ -494,7 +497,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         // Instant manual takeover: if user physically taps/scrolls/touches outside AI gesture grace window, yield immediately.
         val ownPkg = runCatching { packageName }.getOrNull()
             ?: LiveDeviceControlBridge.fallbackAppContext?.packageName
-            ?: "com.adamstudio.workspace"
+            .orEmpty()
         if (LiveDeviceControlBridge.shouldTriggerManualTakeover(
                 missionActive = LiveDeviceControlBridge.isUiMissionActive(),
                 eventType = type,
@@ -734,8 +737,8 @@ open class LiveDeviceControlService : AccessibilityService() {
             LiveDisplayGeometry.resolveRealDisplayMetrics(ctx)
         } else {
             LiveDisplayGeometry.RealDisplayMetrics(
-                widthPx = 1080,
-                heightPx = 2400,
+                widthPx = LiveConfigRegistry.tuning.defaultDisplayWidthPx,
+                heightPx = LiveConfigRegistry.tuning.defaultDisplayHeightPx,
                 densityDpi = 420,
                 rotationDegrees = 0,
                 orientation = LiveDisplayGeometry.ORIENTATION_PORTRAIT,
@@ -773,7 +776,7 @@ open class LiveDeviceControlService : AccessibilityService() {
     internal open fun collectCandidateRoots(): List<Pair<AccessibilityNodeInfo, String>> {
         val ownPackage = runCatching { packageName }.getOrNull()
             ?: LiveDeviceControlBridge.fallbackAppContext?.packageName
-            ?: "com.adamstudio.workspace"
+            .orEmpty()
         val result = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
         val winList = runCatching { windows }.getOrNull().orEmpty()
         val (_, screenH) = screenDimensions()
@@ -1352,11 +1355,9 @@ open class LiveDeviceControlService : AccessibilityService() {
                             clampedRect.height() <= (screenH * 0.16f).toInt()
                         val labelForPriority = text.ifBlank { desc }.trim()
                         val normPriorityLabel = LiveElementMatcher.normalizeDynamicText(labelForPriority)
-                        val isActionCta = normPriorityLabel.isNotEmpty() && listOf(
-                            "simpan", "save", "download", "unduh", "share", "bagikan",
-                            "bookmark", "favorit", "like", "suka", "ikuti", "follow",
-                            "kirim", "send", "tutup", "close", "ok", "allow", "izinkan",
-                        ).any { kw -> LiveElementMatcher.containsWholePhrase(normPriorityLabel, kw) }
+                        val isActionCta = normPriorityLabel.isNotEmpty() &&
+                            LiveConfigRegistry.lexiconConfig.ctaPriorityKeywords
+                                .any { kw -> LiveElementMatcher.containsWholePhrase(normPriorityLabel, kw) }
                         val priority = when {
                             curInDialog && (hasSemantics || isInteractive) && !isFullScreen -> -1
                             isActionCta && isInteractive && !isFullScreen -> -1
@@ -1834,6 +1835,8 @@ open class LiveDeviceControlService : AccessibilityService() {
         if (isSnapshotStale(snapshot, currentPkg, screenW, screenH)) {
             return JSONObject()
                 .put("ok", false)
+                .put("appSwitched", true)
+                .put("failureKind", LiveFailureKind.APP_SWITCHED.name)
                 .put(
                     "error",
                     "Layar sudah berubah (${snapshot.packageName} -> $currentPkg atau resolusi berubah). Panggil observe_screen ulang sebelum mengetuk.",
@@ -2460,6 +2463,8 @@ open class LiveDeviceControlService : AccessibilityService() {
             if (isSnapshotStale(snapshot, currentPkg, screenW, screenH)) {
                 return JSONObject()
                     .put("ok", false)
+                    .put("appSwitched", true)
+                    .put("failureKind", LiveFailureKind.APP_SWITCHED.name)
                     .put("error", "Layar sudah berubah (${snapshot.packageName} -> $currentPkg). Panggil observe_screen ulang.")
             }
             val liveMatch = findLiveNodeMatching(snapshot)
@@ -3426,7 +3431,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         val beforePkg = getCurrentForegroundPackage()
         val ownPkg = runCatching { packageName }.getOrNull()
             ?: LiveDeviceControlBridge.fallbackAppContext?.packageName
-            ?: "com.adamstudio.workspace"
+            .orEmpty()
         if (beforePkg.equals(ownPkg, ignoreCase = true)) {
             dispatchSystemGlobalAction(GLOBAL_ACTION_HOME)
             delay(320L)
@@ -3436,7 +3441,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 .put("action", "close_app")
                 .put("method", "home_protect_live_host")
                 .put("closedPackage", beforePkg)
-                .put("message", "Adam Studio sedang menjalankan sesi Live sehingga dialihkan ke Beranda tanpa mematikan layanan Live.")
+                .put("message", "${LiveConfigRegistry.appName} sedang menjalankan sesi Live sehingga dialihkan ke Beranda tanpa mematikan layanan Live.")
         }
         val openedRecents = dispatchSystemGlobalAction(GLOBAL_ACTION_RECENTS)
         if (!openedRecents) {
@@ -3457,7 +3462,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         dumpScreenElements(HARD_MAX_ELEMENTS)
         val nodes = getSnapshotNodes()
         val beforeToken = beforePkg.substringAfterLast('.').lowercase()
-        val nonDismissLabels = listOf("clear", "hapus", "tutup semua", "screenshot", "select", "pilih", "split", "bagikan")
+        val nonDismissLabels = LiveConfigRegistry.lexiconConfig.nonDismissLabels
         val targetCard = nodes.firstOrNull { n ->
             val lbl = "${n.text} ${n.desc}".lowercase()
             beforeToken.length >= 3 &&
@@ -3537,7 +3542,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             val cur = getCurrentForegroundPackage()
             if (cur.isNotBlank() && !cur.equals(beforePkg, ignoreCase = true)) break
         }
-        val clearQueries = listOf("Clear all", "Close all", "Hapus semua", "Tutup semua", "Bersihkan semua")
+        val clearQueries = LiveConfigRegistry.lexiconConfig.clearQueries
         for (attempt in 0..2) {
             dumpScreenElements(HARD_MAX_ELEMENTS)
             val nodes = getSnapshotNodes()
@@ -4893,10 +4898,14 @@ open class LiveDeviceControlService : AccessibilityService() {
     }
 
     companion object {
-        const val DEFAULT_MAX_ELEMENTS = 90
-        const val HARD_MAX_ELEMENTS = 160
-        private const val INTERNAL_SCAN_LIMIT = 900
-        private const val MAX_TREE_DEPTH = 40
+        val DEFAULT_MAX_ELEMENTS: Int
+            get() = LiveConfigRegistry.tuning.defaultMaxElements
+        val HARD_MAX_ELEMENTS: Int
+            get() = LiveConfigRegistry.tuning.hardMaxElements
+        private val INTERNAL_SCAN_LIMIT: Int
+            get() = LiveConfigRegistry.tuning.internalScanLimit
+        private val MAX_TREE_DEPTH: Int
+            get() = LiveConfigRegistry.tuning.maxTreeDepth
 
         fun isSnapshotStale(
             snapshot: IndexedScreenNode,
@@ -4964,48 +4973,12 @@ open class LiveDeviceControlService : AccessibilityService() {
         )
 
         private val WHITESPACE_REGEX = Regex("\\s+")
-        private val GENERIC_PLACEHOLDER_PHRASES = setOf(
-            "search",
-            "cari",
-            "find",
-            "telusuri",
-            "search chats",
-            "cari chat",
-            "cari obrolan",
-            "search contacts",
-            "cari kontak",
-            "search people",
-            "cari orang",
-            "search users",
-            "cari pengguna",
-            "search whatsapp",
-            "cari di whatsapp",
-            "search tiktok",
-            "cari di tiktok",
-            "search instagram",
-            "cari di instagram",
-            "search youtube",
-            "cari di youtube",
-            "ask meta ai or search",
-            "search or ask meta ai",
-            "tanya meta ai atau cari",
-            "cari atau tanya meta ai",
-            "search or type url",
-            "search or type web address",
-            "cari atau ketik alamat web",
-            "telusuri atau ketik url",
-            "type a message",
-            "ketik pesan",
-            "write a message",
-            "tulis pesan",
-            "add comment",
-            "add a comment",
-            "tambahkan komentar",
-            "tulis komentar",
-            "message",
-            "pesan",
-        )
-        private val SEARCH_VIEW_ID_TOKENS = listOf("search", "query", "filter", "find", "cari", "et_search")
+        private val GENERIC_PLACEHOLDER_PHRASES: Set<String>
+            get() = LiveConfigRegistry.lexiconConfig.genericPlaceholderPhrases
+                .map { it.lowercase() }
+                .toSet()
+        private val SEARCH_VIEW_ID_TOKENS: List<String>
+            get() = LiveConfigRegistry.lexiconConfig.searchInputTokens
 
         fun normalizePlaceholderComparable(raw: String): String {
             return raw

@@ -1,0 +1,48 @@
+package com.adamstudio.workspace.harness.live
+
+/**
+ * Single source of truth for canonical Gemini Live tool names across guards, routers,
+ * orchestrators, coordinators, and policies (eliminates duplicated raw tool-name literals).
+ */
+object LiveToolNames {
+    const val OBSERVE_SCREEN = "observe_screen"
+    const val GET_SCREEN_ELEMENTS = "get_screen_elements"
+    const val EXTRACT_SCREEN_DIGEST = "extract_screen_digest"
+    const val TAP_NODE = "tap_node"
+    const val TAP_ELEMENT = "tap_element"
+    const val TAP_SCREEN = "tap_screen"
+    const val LONG_PRESS = "long_press"
+    const val DOUBLE_TAP = "double_tap"
+    const val TYPE_TEXT = "type_text"
+    const val PRESS_KEY = "press_key"
+    const val DRAG_SWIPE = "drag_swipe"
+    const val SWIPE_SCROLL = "swipe_scroll"
+    const val GLOBAL_ACTION = "global_action"
+    const val OPEN_APP = "open_app"
+    const val LIST_APPS = "list_apps"
+    const val OPEN_URL = "open_url"
+    const val OPEN_SETTINGS = "open_settings"
+    const val SEARCH_IN_APP = "search_in_app"
+    const val GET_DEVICE_STATE = "get_device_state"
+    const val CLIPBOARD_ACTION = "clipboard_action"
+    const val REPLY_NOTIFICATION = "reply_notification"
+    const val GET_NOTIFICATIONS = "get_notifications"
+    const val DISMISS_NOTIFICATION = "dismiss_notification"
+    const val FIND_CONTACT = "find_contact"
+    const val GET_UPCOMING_EVENTS = "get_upcoming_events"
+    const val CREATE_CALENDAR_EVENT = "create_calendar_event"
+    const val GET_CURRENT_LOCATION = "get_current_location"
+    const val NAVIGATE_MAPS = "navigate_maps"
+    const val CAPTURE_CAMERA_LOOK = "capture_camera_look"
+    const val DELEGATE_UI_MISSION = "delegate_ui_mission"
+    const val DELEGATE_WEB_RESEARCH = "delegate_web_research"
+    const val DELEGATE_WORKSPACE_TASK = "delegate_workspace_task"
+    const val JARVIS_MEMORY = "jarvis_memory"
+    const val JARVIS_ROUTINE = "jarvis_routine"
+    const val WATCH_SCREEN_RULE = "watch_screen_rule"
+    const val LIST_WATCH_RULES = "list_watch_rules"
+    const val CLEAR_WATCH_RULES = "clear_watch_rules"
+    const val HIGHLIGHT_SCREEN_AREA = "highlight_screen_area"
+    const val SET_ALARM = "set_alarm"
+    const val SET_TIMER = "set_timer"
+}

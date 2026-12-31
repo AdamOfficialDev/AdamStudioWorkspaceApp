@@ -33,6 +33,10 @@ import java.util.concurrent.TimeUnit
  */
 class AppContainer(val application: Application) {
 
+    init {
+        com.adamstudio.workspace.data.local.LiveConfigRegistry.loadOverrideFromAppFilesDir(application)
+    }
+
     val database: StudioDatabase by lazy {
         StudioDatabase.getInstance(application)
     }
@@ -121,6 +125,7 @@ class AppContainer(val application: Application) {
             harnessRuntimeProvider = harnessRuntimeProvider,
             settingsProvider = settingsProvider,
             liveSettingsSnapshotProvider = liveSettingsSnapshotProvider,
+            httpClient = liveOkHttpClient,
         )
 
     companion object {

@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.harness.live
 
 import android.graphics.Rect
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.service.IndexedScreenNode
 
 /**
@@ -19,131 +20,17 @@ object LiveElementMatcher {
     private val PUNCT_CLEAN_REGEX = Regex("""[^\p{L}\p{N}\s]""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
-    private val SYNONYM_GROUPS: List<Set<String>> = listOf(
-        setOf(
-            "komentar",
-            "komen",
-            "comment",
-            "comments",
-            "comment_btn",
-            "comment_layout",
-            "comment_icon",
-            "balasan",
-            "reply",
-            "tulis komentar",
-            "tambahkan komentar",
-            "baca atau tambahkan komentar",
-            "read or add comments",
-            "add comment",
-            "write a comment",
-        ),
-        setOf("suka", "like", "likes", "love", "favorit", "heart", "digg", "like_btn"),
-        setOf("bagikan", "share", "kirim", "send", "share_btn", "forward", "teruskan"),
-        setOf("cari", "search", "telusuri", "find", "explore", "pencarian", "search_btn", "search_bar", "search_box"),
-        setOf("beranda", "home", "utama", "for you", "fyp", "feed"),
-        setOf("profil", "profile", "akun", "account", "saya", "me", "my profile"),
-        setOf("kembali", "back", "navigate up", "mundur", "btn_back"),
-        setOf("tutup", "close", "dismiss", "cancel", "batal", "silang"),
-        setOf("ikuti", "follow", "subscribe", "langganan", "following", "mengikuti"),
-        setOf("simpan", "save", "bookmark", "favorite", "collect", "favoritkan"),
-        setOf("pesan", "chat", "dm", "inbox", "kotak masuk", "messages", "direct"),
-        setOf("putar", "play", "jeda", "pause", "resume", "lanjutkan"),
-        setOf("berikutnya", "next", "lanjut", "selanjutnya", "skip", "lewati"),
-        setOf("sebelumnya", "previous", "prev"),
-        setOf("notifikasi", "notification", "notifications", "notif", "activity", "aktivitas"),
-        setOf(
-            "setting",
-            "settings",
-            "pengaturan",
-            "setelan",
-            "settings and privacy",
-            "pengaturan dan privasi",
-            "account settings",
-            "pengaturan akun",
-            "video settings",
-            "player settings",
-            "pengaturan video",
-            "gerigi",
-            "gear",
-            "icon gerigi",
-            "ikon gerigi",
-            "setting_btn",
-            "settings_btn",
-            "settings_icon",
-        ),
-        setOf(
-            "kualitas",
-            "quality",
-            "resolusi",
-            "resolution",
-            "video quality",
-            "kualitas video",
-        ),
-        setOf("menu", "opsi", "options", "more", "lainnya", "opsi lainnya", "more options", "titik tiga", "tiga titik", "three dots", "ellipsis", "overflow", "menu_btn", "more_btn"),
-        setOf("video", "reels", "shorts", "watch", "tonton"),
-        setOf("tambah", "add", "create", "buat", "plus", "new", "baru"),
-        setOf("kamera", "camera", "foto", "photo", "ambil foto"),
-        setOf("kirim pesan", "kirim komentar", "post comment"),
-        // --- Android OS, System Dialogs, Recents & Settings Synonyms ---
-        setOf("izinkan", "allow", "setuju", "agree", "ok", "oke", "ya", "yes", "konfirmasi", "confirm", "lanjutkan", "continue", "terapkan", "apply", "selesai", "done"),
-        setOf("saat aplikasi digunakan", "while using the app", "ketika aplikasi digunakan", "only this time", "hanya kali ini"),
-        setOf("tolak", "deny", "jangan izinkan", "don't allow", "dont allow", "tidak"),
-        setOf("hapus semua", "clear all", "tutup semua", "close all", "bersihkan semua", "dismiss all", "clear_all", "dismiss_all"),
-        setOf("cancel all", "cancel semua", "batalkan semua", "batal semua", "stop all", "hentikan semua", "cancel_all", "stop_all"),
-        setOf("update all", "update semua", "perbarui semua", "upgrade all", "update_all"),
-        setOf("download all", "download semua", "unduh semua", "download_all"),
-        setOf("install all", "install semua", "instal semua", "pasang semua", "install_all"),
-        setOf("paksa berhenti", "force stop", "hentikan paksa", "force_stop"),
-        setOf("info aplikasi", "app info", "tentang aplikasi", "detail aplikasi"),
-        setOf("hapus cache", "clear cache", "bersihkan cache"),
-        setOf("copot pemasangan", "uninstall", "hapus aplikasi"),
-        setOf("mode gelap", "dark theme", "dark mode", "tema gelap", "tampilan gelap"),
-        setOf("tampilan", "display", "layar & kecerahan", "display & brightness"),
-        setOf("kecerahan adaptif", "adaptive brightness", "kecerahan otomatis", "auto brightness"),
-        setOf("jaringan & internet", "network & internet", "jaringan", "koneksi"),
-        setOf("perangkat terhubung", "connected devices", "bluetooth"),
-        setOf("suara & getaran", "sound & vibration", "suara", "sound"),
-        setOf("baterai", "battery", "daya", "penghemat baterai", "battery saver"),
-        setOf("penyimpanan", "storage", "memori"),
-        setOf("keamanan", "security", "privasi", "privacy", "keamanan & privasi", "security & privacy"),
-        setOf("lokasi", "location", "gps"),
-        setOf("aksesibilitas", "accessibility"),
-        setOf("aplikasi", "apps", "kelola aplikasi", "manage apps", "manage app", "kelola app", "manage apps and device", "kelola aplikasi dan perangkat"),
-        setOf("tentang ponsel", "about phone", "tentang perangkat", "about device"),
-        setOf("navigasi ke atas", "navigate up"),
-        // --- Universal Messaging, Status/Updates, Composer & Alarm Synonyms ---
-        setOf("pembaruan", "updates", "status", "status saya", "my status", "stories", "cerita"),
-        setOf("buat status", "create status", "tambah status", "add status", "tulis status", "type a status", "ketik status", "status teks", "text status"),
-        setOf("ketik pesan", "type a message", "tulis pesan", "write a message", "pesan baru", "new message", "keterangan", "caption", "tambah keterangan", "add a caption"),
-        setOf("kirim status", "posting", "post", "unggah", "upload", "publikasikan", "publish", "send_btn", "send_button", "fab_send", "btn_send"),
-        setOf("alarm", "set alarm", "tambah alarm", "add alarm", "alarm baru", "new alarm", "jam", "hour", "menit", "minute"),
-        setOf("ubah", "edit", "pensil", "pencil", "compose", "tulis"),
-    )
+    private val SYNONYM_GROUPS: List<Set<String>>
+        get() = LiveConfigRegistry.lexiconConfig.synonymGroups.map { it.toSet() }
 
-    /**
-     * Universal high-impact semantic modifier words. When a candidate contains one of these
-     * modifiers (e.g., `"New Incognito tab"`, `"Tab Samaran"`, `"Delete all"`) and the user's
-     * query did NOT request it, apply a steep penalty so neutral intent (`"New tab"`) always wins.
-     */
-    private val UNREQUESTED_MODIFIER_PENALTIES: List<Pair<Set<String>, Int>> = listOf(
-        setOf(
-            "incognito", "samaran", "inprivate", "private", "rahasia",
-            "secret", "anonymous", "anonim", "guest", "tamu",
-        ) to 72,
-        setOf(
-            "delete", "hapus", "remove", "uninstall", "copot", "reset",
-            "logout", "signout", "sign out", "keluar", "force stop", "paksa berhenti",
-            "block", "blokir", "report", "laporkan", "archive", "arsipkan",
-        ) to 60,
-        setOf("group", "grup") to 24,
-        setOf("all", "semua", "semuanya", "seluruh", "everything") to 68,
-    )
+    private val UNREQUESTED_MODIFIER_PENALTIES: List<Pair<Set<String>, Int>>
+        get() = LiveConfigRegistry.lexiconConfig.unrequestedModifierPenalties.map { it.terms.toSet() to it.penalty }
 
-    private val BULK_SCOPE_WORDS = setOf("all", "semua", "semuanya", "seluruh", "everything")
+    private val BULK_SCOPE_WORDS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.bulkScopeWords.toSet()
 
-    private val QUERY_STOPWORDS = setOf(
-        "di", "ke", "dari", "yang", "dan", "atau", "the", "a", "an", "in", "on", "to", "for", "of",
-    )
+    private val QUERY_STOPWORDS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.queryStopwords.toSet()
 
     private fun extractSignificantWords(normalizedText: String): Set<String> {
         if (normalizedText.isBlank()) return emptySet()

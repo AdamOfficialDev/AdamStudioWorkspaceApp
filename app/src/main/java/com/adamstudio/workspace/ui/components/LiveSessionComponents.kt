@@ -66,12 +66,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.R
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LiveTranscriptEntry
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
@@ -721,12 +724,26 @@ private data class LiveQuickCommand(
     val icon: ImageVector,
 )
 
-private val QUICK_COMMANDS = listOf(
-    LiveQuickCommand("observe", "Baca layar ini", "INDEKS UI", "Coba baca layar sekarang dan jelaskan elemen pentingnya.", Icons.Filled.Visibility),
-    LiveQuickCommand("youtube", "Buka YouTube", "PELUNCUR", "Tolong buka aplikasi YouTube.", Icons.Filled.PlayArrow),
-    LiveQuickCommand("battery", "Status HP", "DIAGNOSTIK", "Cek sisa baterai, jaringan, dan volume HP sekarang.", Icons.Filled.BatteryStd),
-    LiveQuickCommand("flash", "Nyalakan senter", "PERANGKAT", "Tolong nyalakan lampu senter HP.", Icons.Filled.FlashlightOn),
-)
+private fun iconForQuickCommandKey(iconKey: String): ImageVector = when (iconKey.lowercase()) {
+    "visibility" -> Icons.Filled.Visibility
+    "play" -> Icons.Filled.PlayArrow
+    "battery" -> Icons.Filled.BatteryStd
+    "flashlight" -> Icons.Filled.FlashlightOn
+    "touch" -> Icons.Filled.TouchApp
+    "radar" -> Icons.Filled.Radar
+    else -> Icons.Filled.AutoAwesome
+}
+
+private val QUICK_COMMANDS: List<LiveQuickCommand>
+    get() = LiveConfigRegistry.personasConfig.quickCommands.map { spec ->
+        LiveQuickCommand(
+            id = spec.id,
+            label = spec.label,
+            category = spec.category,
+            prompt = LiveConfigRegistry.applyPersonaTokens(spec.prompt),
+            icon = iconForQuickCommandKey(spec.iconKey),
+        )
+    }
 
 @Composable
 internal fun LiveQuickCommandEmptyState(
@@ -747,7 +764,11 @@ internal fun LiveQuickCommandEmptyState(
     ) {
         JarvisArcDivider(
             accent = accent,
-            label = if (isLive) "MARK VII · ONLINE" else "MARK VII · SIAP EKSEKUSI",
+            label = if (isLive) {
+                stringResource(R.string.live_hud_badge_online)
+            } else {
+                stringResource(R.string.live_hud_badge_offline)
+            },
         )
 
         Column(
@@ -755,7 +776,7 @@ internal fun LiveQuickCommandEmptyState(
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
-                text = "Baca layar dulu, lalu eksekusi",
+                text = stringResource(R.string.live_hud_title_default),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = colors.foreground,
@@ -925,7 +946,7 @@ internal fun LiveTranscriptBubble(entry: LiveTranscriptEntry) {
             }
         }
         "action" -> {
-            val isFailure = entry.text.startsWith("Gagal", ignoreCase = true)
+            val isFailure = entry.isError || entry.text.startsWith("Gagal", ignoreCase = true)
             val accent = if (isFailure) colors.destructive else colors.violet
             val latencyMs = extractActionLatencyMs(entry.text)
             Row(
@@ -979,7 +1000,7 @@ internal fun LiveTranscriptBubble(entry: LiveTranscriptEntry) {
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = "AKSI",
+                                        text = stringResource(R.string.live_role_action),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 9.sp,
@@ -1020,7 +1041,7 @@ internal fun LiveTranscriptBubble(entry: LiveTranscriptEntry) {
                     modifier = Modifier.padding(end = 4.dp),
                 ) {
                     Text(
-                        text = "KAMU · CMD",
+                        text = stringResource(R.string.live_role_user_cmd),
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 9.sp,
@@ -1068,7 +1089,7 @@ internal fun LiveTranscriptBubble(entry: LiveTranscriptEntry) {
                         modifier = Modifier.size(11.dp),
                     )
                     Text(
-                        text = "J.A.R.V.I.S.",
+                        text = LiveConfigRegistry.assistantName,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 9.sp,

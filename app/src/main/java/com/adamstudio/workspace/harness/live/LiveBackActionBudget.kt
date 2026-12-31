@@ -1,5 +1,7 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
+
 /**
  * Per-user-command execution budget for `global_action("back")`.
  *
@@ -134,20 +136,16 @@ class LiveBackActionBudget(
     }
 
     companion object {
-        const val MIN_BACK_COUNT = 1
-        const val MAX_BACK_COUNT = 5
-        const val DEFAULT_RECENT_BACK_WINDOW_MS = 2_000L
-        private const val DUPLICATE_UTTERANCE_MERGE_WINDOW_MS = 4_000L
+        val MIN_BACK_COUNT: Int get() = LiveConfigRegistry.tuning.backMinCount
+        val MAX_BACK_COUNT: Int get() = LiveConfigRegistry.tuning.backMaxCount
+        val DEFAULT_RECENT_BACK_WINDOW_MS: Long get() = LiveConfigRegistry.tuning.backRecentWindowMs
+        private val DUPLICATE_UTTERANCE_MERGE_WINDOW_MS: Long get() = LiveConfigRegistry.tuning.backDuplicateMergeWindowMs
 
-        private val NUMBER_WORDS_TO_INT = mapOf(
-            "1" to 1, "satu" to 1, "se" to 1, "sekali" to 1, "once" to 1, "one" to 1,
-            "2" to 2, "dua" to 2, "two" to 2, "twice" to 2,
-            "3" to 3, "tiga" to 3, "three" to 3, "thrice" to 3,
-            "4" to 4, "empat" to 4, "four" to 4,
-            "5" to 5, "lima" to 5, "five" to 5,
-        )
+        private val NUMBER_WORDS_TO_INT: Map<String, Int>
+            get() = LiveConfigRegistry.lexiconConfig.backNumberWords
 
-        private val BACK_CORE_TERMS = setOf("kembali", "back", "mundur", "balik")
+        private val BACK_CORE_TERMS: Set<String>
+            get() = LiveConfigRegistry.lexiconConfig.backCoreTerms.toSet()
 
         private val DIGIT_MULTIPLIER_REGEX = Regex(
             """\b([1-5])\s*(?:x|kali|times?)\b""",
@@ -164,21 +162,11 @@ class LiveBackActionBudget(
             RegexOption.IGNORE_CASE,
         )
 
-        private val BACK_FILLER_TOKENS = setOf(
-            "kembali", "back", "mundur", "balik", "go", "ke", "belakang",
-            "halaman", "sebelumnya", "layar", "menu", "previous", "page",
-            "tolong", "coba", "dong", "deh", "ya", "yuk", "aja", "saja", "dulu",
-            "pencet", "tekan", "klik", "ketuk", "tap", "press", "tombol", "button",
-            "sekali", "once", "twice", "thrice", "kali", "x", "time", "times",
-            "1", "2", "3", "4", "5", "satu", "dua", "tiga", "empat", "lima",
-            "one", "two", "three", "four", "five",
-            "1x", "2x", "3x", "4x", "5x", "di", "nya", "sini", "itu", "ini",
-        )
+        private val BACK_FILLER_TOKENS: Set<String>
+            get() = LiveConfigRegistry.lexiconConfig.backFillerTokens.toSet()
 
-        private val NON_SYSTEM_BACK_TARGETS = setOf(
-            "home", "beranda", "atas", "bawah", "top", "bottom", "awal", "utama", "depan",
-            "aplikasi", "app", "chrome", "browser", "whatsapp", "instagram", "youtube", "tiktok",
-        )
+        private val NON_SYSTEM_BACK_TARGETS: Set<String>
+            get() = LiveConfigRegistry.lexiconConfig.nonSystemBackTargets.toSet()
 
         private fun isExplicitRepeatFollowUp(norm: String): Boolean {
             return norm.contains("lagi") || norm.contains("again")

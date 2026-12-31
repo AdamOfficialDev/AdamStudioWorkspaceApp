@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.service
 
 import com.adamstudio.workspace.data.model.LiveConnectionState
+import com.adamstudio.workspace.data.model.LiveNetworkBadgeTier
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LiveSessionUiState
 import com.adamstudio.workspace.data.model.LiveTransportMode
@@ -19,6 +20,7 @@ data class LiveOverlaySnapshot(
     val captionRole: String,
     val transportBadge: String,
     val qualityBadge: String,
+    val qualityTier: LiveNetworkBadgeTier = LiveNetworkBadgeTier.NONE,
     val isLive: Boolean,
     val isSpeaking: Boolean,
     val isMuted: Boolean,
@@ -162,14 +164,15 @@ object LiveOverlayFormatter {
         }
 
         val transportBadge = if (state.activeTransportMode == LiveTransportMode.WEBRTC) "WebRTC" else "WS"
-        val qualityBadge = if (state.activeTransportMode == LiveTransportMode.WEBRTC) {
-            when (state.webRtcQuality) {
-                LiveNetworkQuality.POOR -> "UDP Lemah"
-                LiveNetworkQuality.DEGRADED -> "Jitter"
-                LiveNetworkQuality.GOOD, LiveNetworkQuality.UNKNOWN -> ""
-            }
+        val qualityTier = if (state.activeTransportMode == LiveTransportMode.WEBRTC) {
+            state.webRtcQuality.badgeTier
         } else {
-            ""
+            LiveNetworkBadgeTier.NONE
+        }
+        val qualityBadge = when (qualityTier) {
+            LiveNetworkBadgeTier.POOR -> "UDP Lemah"
+            LiveNetworkBadgeTier.DEGRADED -> "Jitter"
+            LiveNetworkBadgeTier.NONE -> ""
         }
 
         return LiveOverlaySnapshot(
@@ -181,6 +184,7 @@ object LiveOverlayFormatter {
             captionRole = captionRole,
             transportBadge = transportBadge,
             qualityBadge = qualityBadge,
+            qualityTier = qualityTier,
             isLive = isLive,
             isSpeaking = state.isModelSpeaking,
             isMuted = state.isMicMuted,

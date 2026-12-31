@@ -10,6 +10,7 @@ import com.adamstudio.workspace.data.model.JarvisMemoryEntry
 import com.adamstudio.workspace.data.model.JarvisMemorySnapshot
 import com.adamstudio.workspace.data.model.JarvisRoutine
 import com.adamstudio.workspace.data.model.JarvisRoutineStep
+import com.adamstudio.workspace.domain.TemplateResourceLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -154,7 +155,7 @@ class JarvisMemoryStore(
     ): JarvisRoutine {
         val cleanName = name.trim().take(64)
         val cleanDesc = description.trim().take(240)
-        val cleanSteps = steps.filter { it.tool.isNotBlank() }.take(12)
+        val cleanSteps = steps.filter { it.tool.isNotBlank() }.take(LiveConfigRegistry.tuning.maxRoutineSteps)
         val now = System.currentTimeMillis()
         lateinit var saved: JarvisRoutine
         updateSnapshot { cur ->
@@ -215,19 +216,36 @@ class JarvisMemoryStore(
         updateSnapshot { JarvisMemorySnapshot() }
     }
 
-    fun formatPromptContext(snapshot: JarvisMemorySnapshot, maxMemories: Int = 20): String {
+    fun formatPromptContext(
+        snapshot: JarvisMemorySnapshot,
+        maxMemories: Int = LiveConfigRegistry.tuning.defaultPromptMemories,
+    ): String {
         if (snapshot.memories.isEmpty() && snapshot.routines.isEmpty()) return ""
+        val user = LiveConfigRegistry.userName
+        val assistant = LiveConfigRegistry.assistantName
         return buildString {
             if (snapshot.memories.isNotEmpty()) {
-                append("LONG-TERM MEMORY ABOUT ADAM (persisted across sessions):\n")
+                append(
+                    TemplateResourceLoader.load(
+                        "live/memory_header.tpl",
+                        mapOf("USER_NAME_UPPER" to user.uppercase(), "USER_NAME" to user),
+                    ),
+                )
+                if (!endsWith('\n')) append('\n')
                 snapshot.memories.take(maxMemories).forEach { m ->
                     append("- [").append(m.category).append("] ").append(m.key).append(": ").append(m.value).append('\n')
                 }
             }
             if (snapshot.routines.isNotEmpty()) {
                 if (isNotEmpty()) append('\n')
-                append("SAVED J.A.R.V.I.S. ROUTINES (executable via jarvis_routine action='run'):\n")
-                snapshot.routines.take(12).forEach { r ->
+                append(
+                    TemplateResourceLoader.load(
+                        "live/routines_header.tpl",
+                        mapOf("ASSISTANT_NAME" to assistant),
+                    ),
+                )
+                if (!endsWith('\n')) append('\n')
+                snapshot.routines.take(LiveConfigRegistry.tuning.defaultPromptRoutines).forEach { r ->
                     val desc = r.description.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
                     append("- ").append(r.name).append(" (").append(r.steps.size).append(" steps)").append(desc).append('\n')
                 }
@@ -236,7 +254,7 @@ class JarvisMemoryStore(
     }
 
     companion object {
-        private const val MAX_MEMORIES = 80
-        private const val MAX_ROUTINES = 30
+        private val MAX_MEMORIES: Int get() = LiveConfigRegistry.tuning.maxMemories
+        private val MAX_ROUTINES: Int get() = LiveConfigRegistry.tuning.maxRoutines
     }
 }

@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.service.IndexedScreenNode
 
 /**
@@ -43,9 +44,8 @@ internal object LiveActionIntentGuard {
         val blockEvenWithoutNavVerb: Boolean = true,
     )
 
-    private val BULK_SCOPE_TERMS = setOf(
-        "all", "semua", "semuanya", "seluruh", "seluruhnya", "massal", "everything", "all items",
-    )
+    private val BULK_SCOPE_TERMS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.bulkScopeWords.toSet()
 
     private val NAVIGATION_ONLY_LEAD_WORDS = setOf(
         "buka", "masuk", "lihat", "cek", "tampilkan", "periksa", "intip", "baca", "cari",
@@ -200,11 +200,8 @@ internal object LiveActionIntentGuard {
         "kualitas", "quality", "resolusi", "resolution",
     )
 
-    private val UNRELATED_MEDIA_CONTROL_TERMS = setOf(
-        "pause", "jeda", "play", "putar", "cast", "connect to a device", "select a device",
-        "captions", "subtitles", "cc", "autoplay", "share", "bagikan", "like", "suka",
-        "dislike", "subscribe", "watch", "visit site",
-    )
+    private val UNRELATED_MEDIA_CONTROL_TERMS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.unrelatedMediaControlTerms.toSet()
 
     private fun hasAnyMediaPhrase(normalizedText: String, terms: Set<String>): Boolean {
         if (normalizedText.isEmpty()) return false
@@ -247,23 +244,14 @@ internal object LiveActionIntentGuard {
             normIntent.contains("go to ")
     }
 
-    private val COMPLAINT_OR_META_PATTERNS = listOf(
-        "dua kali ngeklik", "ngeklik dua kali", "ngapain dua kali", "lu dua kali", "kamu dua kali",
-        "kenapa dua kali", "kok dua kali", "tadi dua kali", "malah dua kali",
-        "ngeklik terus", "klik terus", "setiap gerak", "ketuk terus", "mati lagi", "malah mati",
-        "salah klik", "kok ke sini", "bukan itu", "jangan ngeklik", "jangan klik", "jangan gerak",
-        "jangan double tap", "jangan double click",
-    )
+    private val COMPLAINT_OR_META_PATTERNS: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.complaintOrMetaPatterns
 
-    private val COMPLAINT_CUE_TOKENS = setOf(
-        "kenapa", "kok", "kan", "ngapain", "malah", "tadi", "jangan", "bukan", "salah",
-    )
+    private val COMPLAINT_CUE_TOKENS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.complaintCueTokens.toSet()
 
-    private val EXPLICIT_IMPERATIVE_ACTION_WORDS = setOf(
-        "buka", "bukain", "masuk", "klik", "ketuk", "tap", "double", "pencet", "tekan", "aktifkan",
-        "aktifin", "nyalakan", "matikan", "nonaktifkan", "scroll", "geser", "kembali", "back",
-        "open", "go", "click", "press", "enable", "disable", "turn", "toggle", "ulangi", "ulang", "retry",
-    )
+    private val EXPLICIT_IMPERATIVE_ACTION_WORDS: Set<String>
+        get() = LiveConfigRegistry.lexiconConfig.explicitImperativeActionWords.toSet()
 
     internal fun isComplaintOrMetaFeedbackUtterance(normIntent: String): Boolean {
         if (normIntent.isEmpty()) return false
@@ -289,11 +277,8 @@ internal object LiveActionIntentGuard {
         return !startsWithImperative || hasComplainedDoubleTap
     }
 
-    private val EXPLICIT_DOUBLE_TAP_MARKERS = listOf(
-        "double tap", "double click", "ketuk dua kali", "klik dua kali", "tap dua kali",
-        "pencet dua kali", "tekan dua kali", "ketuk 2 kali", "klik 2 kali", "tap 2 kali",
-        "2x", "2 kali", "perbesar", "zoom in", "zoom",
-    )
+    private val EXPLICIT_DOUBLE_TAP_MARKERS: List<String>
+        get() = LiveConfigRegistry.lexiconConfig.explicitDoubleTapMarkers
 
     internal fun hasExplicitDoubleTapIntent(userIntent: String): Boolean {
         val norm = LiveElementMatcher.normalizeDynamicText(userIntent)

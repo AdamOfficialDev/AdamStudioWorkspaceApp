@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.harness.live
 
+import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import org.json.JSONArray
 
 /**
@@ -372,7 +373,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "get_notifications",
             kind = LiveToolKind.SYSTEM_QUERY,
-            description = "Membaca notifikasi aktif di bilah status HP Adam (WhatsApp, Telegram, Gmail, dll.) beserta kunci untuk membalas/menutup.",
+            description = "Membaca notifikasi aktif di bilah status HP {{USER_NAME}} (WhatsApp, Telegram, Gmail, dll.) beserta kunci untuk membalas/menutup.",
             params = listOf(
                 LiveToolParamSpec("package_filter", "STRING", "Opsional: filter nama aplikasi/package (misal 'whatsapp', 'telegram')."),
                 LiveToolParamSpec("limit", "INTEGER", "Maksimal jumlah notifikasi (1–50, default 20)."),
@@ -398,7 +399,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "find_contact",
             kind = LiveToolKind.SYSTEM_QUERY,
-            description = "Mencari nomor telepon dan email di daftar Kontak HP Adam berdasarkan nama.",
+            description = "Mencari nomor telepon dan email di daftar Kontak HP {{USER_NAME}} berdasarkan nama.",
             params = listOf(
                 LiveToolParamSpec("query", "STRING", "Nama kontak yang dicari.", required = true),
                 LiveToolParamSpec("limit", "INTEGER", "Maksimal jumlah hasil (1–25, default 10)."),
@@ -407,7 +408,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "get_upcoming_events",
             kind = LiveToolKind.SYSTEM_QUERY,
-            description = "Membaca agenda & jadwal kalender Adam untuk beberapa hari ke depan.",
+            description = "Membaca agenda & jadwal kalender {{USER_NAME}} untuk beberapa hari ke depan.",
             params = listOf(
                 LiveToolParamSpec("days_ahead", "INTEGER", "Rentang hari ke depan (1–60, default 7)."),
                 LiveToolParamSpec("limit", "INTEGER", "Maksimal agenda (1–30, default 12)."),
@@ -474,7 +475,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "delegate_workspace_task",
             kind = LiveToolKind.SYSTEM_MUTATION,
-            description = "Sub-Agent Workspace Architect: menjembatani suara Live dengan workspace Adam Studio (status, list_projects, open_project, inspect_files, read_file, search_code, create_project, send_task, create_checkpoint, list_checkpoints) tanpa mengganggu sesi lain.",
+            description = "Sub-Agent Workspace Architect: menjembatani suara Live dengan workspace {{APP_NAME}} (status, list_projects, open_project, inspect_files, read_file, search_code, create_project, send_task, create_checkpoint, list_checkpoints) tanpa mengganggu sesi lain.",
             params = listOf(
                 LiveToolParamSpec("action", "STRING", "Aksi: status, list_projects, open_project, inspect_files, read_file, search_code, create_project, send_task, create_checkpoint, atau list_checkpoints.", required = true),
                 LiveToolParamSpec("project_query", "STRING", "ID, judul, atau kata kunci nama proyek target (kosong = proyek aktif)."),
@@ -495,7 +496,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "jarvis_memory",
             kind = LiveToolKind.SYSTEM_MUTATION,
-            description = "Sub-Agent Memori Jangka Panjang J.A.R.V.I.S.: menyimpan, mengingat kembali, atau menghapus fakta/preferensi/konteks Adam lintas sesi Live (action: save, recall, forget, clear_all).",
+            description = "Sub-Agent Memori Jangka Panjang {{ASSISTANT_NAME}}: menyimpan, mengingat kembali, atau menghapus fakta/preferensi/konteks {{USER_NAME}} lintas sesi Live (action: save, recall, forget, clear_all).",
             params = listOf(
                 LiveToolParamSpec("action", "STRING", "Aksi: save, recall, forget, atau clear_all.", required = true),
                 LiveToolParamSpec("key", "STRING", "Kunci singkat memori (misal 'bahasa_utama', 'kontak_darurat', 'proyek_utama')."),
@@ -508,7 +509,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "jarvis_routine",
             kind = LiveToolKind.SYSTEM_MUTATION,
-            description = "Otomasi Rutinitas J.A.R.V.I.S.: menyimpan, melihat daftar, menghapus, dan menjalankan rangkaian makro multi-langkah tersimpan (action: save, list, run, delete).",
+            description = "Otomasi Rutinitas {{ASSISTANT_NAME}}: menyimpan, melihat daftar, menghapus, dan menjalankan rangkaian makro multi-langkah tersimpan (action: save, list, run, delete).",
             params = listOf(
                 LiveToolParamSpec("action", "STRING", "Aksi: save, list, run, atau delete.", required = true),
                 LiveToolParamSpec("name", "STRING", "Nama rutinitas (misal 'Mode Fokus', 'Pagi Produktif')."),
@@ -557,10 +558,15 @@ object LiveToolRegistry {
 
     fun settleDelayFor(name: String): Long = resolve(name)?.settleDelayMs ?: 0L
 
+    fun resolvedDescription(descriptor: LiveToolDescriptor): String =
+        LiveConfigRegistry.applyPersonaTokens(descriptor.description)
+
     fun toFunctionDeclarationsJsonArray(): JSONArray {
         val arr = JSONArray()
         for (d in DESCRIPTORS) {
-            arr.put(d.toFunctionDeclarationJson())
+            val decl = d.toFunctionDeclarationJson()
+            decl.put("description", resolvedDescription(d))
+            arr.put(decl)
         }
         return arr
     }

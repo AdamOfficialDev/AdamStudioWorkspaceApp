@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.data.remote
 
+import com.adamstudio.workspace.data.model.LiveFailureKind
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
@@ -285,33 +286,52 @@ open class GeminiLiveClient(
             return (baseDelayMs shl shift).coerceAtMost(maxDelayMs)
         }
 
-        internal fun isTransientFailure(statusCode: Int?, message: String): Boolean {
+        internal fun classifyFailureKind(statusCode: Int?, message: String, serverKind: LiveFailureKind = LiveFailureKind.UNKNOWN): LiveFailureKind {
+            if (serverKind != LiveFailureKind.UNKNOWN && serverKind != LiveFailureKind.NONE) return serverKind
+            if (statusCode == 401 || statusCode == 403) return LiveFailureKind.INVALID_API_KEY
+            if (statusCode == 408 || statusCode == 504) return LiveFailureKind.TIMEOUT
+            val lower = message.lowercase()
+            return when {
+                lower.contains("api key") || lower.contains("unauthenticated") || lower.contains("permission denied") ||
+                    (lower.contains("invalid") && lower.contains("key")) -> LiveFailureKind.INVALID_API_KEY
+                lower.contains("timeout") || lower.contains("timed out") -> LiveFailureKind.TIMEOUT
+                lower.contains("tidak valid") || lower.contains("invalid payload") -> LiveFailureKind.INVALID_PAYLOAD
+                lower.contains("reset") || lower.contains("terputus") || lower.contains("broken pipe") ||
+                    lower.contains("eof") || lower.contains("network") || lower.contains("unable to resolve") ||
+                    lower.contains("connection") || lower.contains("unavailable") || lower.contains("socket") ->
+                    LiveFailureKind.DISCONNECTED
+                else -> LiveFailureKind.UNKNOWN
+            }
+        }
+
+        internal fun isTransientFailure(
+            statusCode: Int?,
+            message: String,
+            failureKind: LiveFailureKind = LiveFailureKind.UNKNOWN,
+        ): Boolean {
             if (statusCode != null) {
                 return statusCode == 429 || statusCode == 408 || statusCode in 500..599
             }
-            val lower = message.lowercase()
-            if (lower.contains("api key") ||
-                lower.contains("invalid") && lower.contains("key") ||
-                lower.contains("unauthenticated") ||
-                lower.contains("permission denied") ||
-                lower.contains("billing") ||
-                lower.contains("not supported") ||
-                lower.contains("tidak valid")
-            ) {
-                return false
+            val resolved = classifyFailureKind(statusCode, message, failureKind)
+            return when (resolved) {
+                LiveFailureKind.INVALID_API_KEY,
+                LiveFailureKind.INVALID_PAYLOAD,
+                LiveFailureKind.PERMISSION_MISSING,
+                LiveFailureKind.DISABLED_BY_SETTING,
+                LiveFailureKind.USER_DENIED,
+                -> false
+                LiveFailureKind.DISCONNECTED,
+                LiveFailureKind.TIMEOUT,
+                -> true
+                else -> {
+                    val lower = message.lowercase()
+                    if (lower.contains("billing") || lower.contains("not supported")) {
+                        false
+                    } else {
+                        lower.contains("overloaded")
+                    }
+                }
             }
-            return lower.contains("timeout") ||
-                lower.contains("timed out") ||
-                lower.contains("reset") ||
-                lower.contains("terputus") ||
-                lower.contains("broken pipe") ||
-                lower.contains("eof") ||
-                lower.contains("network") ||
-                lower.contains("unable to resolve") ||
-                lower.contains("connection") ||
-                lower.contains("unavailable") ||
-                lower.contains("overloaded") ||
-                lower.contains("socket")
         }
     }
 }
