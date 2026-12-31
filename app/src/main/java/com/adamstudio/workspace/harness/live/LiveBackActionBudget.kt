@@ -102,6 +102,22 @@ class LiveBackActionBudget(
             return@synchronized commandId
         }
 
+        val shouldPreserveActiveRootReturn = activeMode == BackIntentMode.RETURN_TO_APP_ROOT &&
+            intent.mode == BackIntentMode.SINGLE_STEP &&
+            shouldPreserveRootReturnOnFollowUp(norm)
+        if (shouldPreserveActiveRootReturn) {
+            commandId += 1L
+            activeCommandTranscriptId = transcriptId
+            activeCommandNorm = norm
+            activeCommandStartedAtMs = nowMs
+            allowedCount = maxOf(allowedCount, ROOT_RETURN_MAX_STEPS)
+            if (isForceOrUnstuck) {
+                executedCount = 0
+                rootReachedForCommand = false
+            }
+            return@synchronized commandId
+        }
+
         commandId += 1L
         activeCommandTranscriptId = transcriptId
         activeCommandNorm = norm
@@ -322,6 +338,32 @@ class LiveBackActionBudget(
             "buka", "bukain", "klik", "ketuk", "tap", "pencet", "tekan", "cari", "search",
             "scroll", "geser", "kirim", "send", "hapus", "tutup", "open", "click", "type", "ketik",
         )
+
+        private val ROOT_PRESERVE_FOLLOW_UP_PHRASES = listOf(
+            "kok diam", "kok diem", "kok belum", "masih belum", "belum jalan", "belum gerak",
+            "salah", "bukan itu", "bukan di situ", "bukan disitu", "lanjut", "lanjutin",
+            "terus", "ulangi", "ulang", "coba lagi", "gas", "paksa", "jangan nanya",
+            "gak usah nanya", "tidak usah nanya", "langsung aja", "why silent", "continue",
+            "keep going", "try again", "retry", "wrong", "not there", "go on",
+        )
+
+        private val NEW_NON_BACK_COMMAND_VERBS = setOf(
+            "buka", "bukain", "open", "klik", "ketuk", "tap", "pencet", "tekan", "click",
+            "scroll", "geser", "gulir", "cari", "search", "ketik", "tulis", "type",
+            "tutup", "close", "kirim", "send", "hapus", "delete", "nyalain", "matikan",
+            "aktifkan", "nonaktifkan", "turn", "alarm", "timer", "volume", "senter",
+        )
+
+        fun shouldPreserveRootReturnOnFollowUp(norm: String): Boolean {
+            if (norm.isEmpty()) return false
+            if (isExplicitForceBackOrUnstuckPhrase(norm)) return true
+            val words = norm.split(' ').filter { it.isNotBlank() }
+            val hasBackCore = words.any { it in BACK_CORE_TERMS }
+            if (hasBackCore) return false
+            if (words.any { it in NEW_NON_BACK_COMMAND_VERBS }) return false
+            if (words.size <= 3 && words.any { it == "lagi" || it == "again" }) return true
+            return ROOT_PRESERVE_FOLLOW_UP_PHRASES.any { norm.contains(it) }
+        }
 
         fun isExplicitForceBackOrUnstuckPhrase(norm: String): Boolean {
             if (norm.isEmpty()) return false

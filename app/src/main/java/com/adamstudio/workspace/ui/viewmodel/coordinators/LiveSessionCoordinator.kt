@@ -1360,8 +1360,11 @@ internal class LiveSessionCoordinator(
         }
         // Preempt any stale UI mission when the user sends a fresh text instruction.
         cancelActiveUiMissions("Digantikan oleh instruksi teks baru pengguna.")
-        backActionBudget.onUserUtterance(clean, transcriptId = null, isFinal = true)
         val normClean = LiveFastCommandRouter.normalizeUtterance(clean)
+        if (normClean.isNotEmpty() && normClean != emptyPromiseNudgedUtteranceNorm) {
+            emptyPromiseNudgedUtteranceNorm = ""
+        }
+        backActionBudget.onUserUtterance(clean, transcriptId = null, isFinal = true)
         if (isCorrectionOrForceRetryUtterance(normClean) ||
             com.adamstudio.workspace.harness.live.LiveBackActionBudget.isExplicitForceBackOrUnstuckPhrase(normClean)
         ) {
@@ -1682,6 +1685,12 @@ internal class LiveSessionCoordinator(
                     if (myGen != transportGeneration.get()) return
                     if (text.isNotEmpty() || finished) {
                         val activeIdBefore = activeUserTranscriptId
+                        if (activeIdBefore == null && text.isNotBlank()) {
+                            val normIncoming = LiveFastCommandRouter.normalizeUtterance(text)
+                            if (normIncoming.isNotEmpty() && normIncoming != emptyPromiseNudgedUtteranceNorm) {
+                                emptyPromiseNudgedUtteranceNorm = ""
+                            }
+                        }
                         appendUserDelta(text, finished)
                         val resolvedTranscriptId = activeIdBefore ?: _uiState.value.transcripts.lastOrNull { it.role == "user" }?.id
                         val currentUtterance = if (activeIdBefore != null) {
@@ -2537,7 +2546,7 @@ internal class LiveSessionCoordinator(
                             !LiveFastCommandRouter.isCompoundUtterance(normUtteranceEarly) &&
                             !isReferentialRetryEarly
                         if (fastPathDeduplicator.shouldDeduplicate(canonicalTool, parsedArgs, activeUtterance = effectiveUtteranceEarly)) {
-                            activeTransport.sendToolResponse(
+                            sendToolResponseWithDirectives(
                                 call.id,
                                 call.name,
                                 JSONObject()
@@ -2669,7 +2678,7 @@ internal class LiveSessionCoordinator(
                         val isDismissKeyboardKey = canonicalTool == "press_key" &&
                             parsedArgs.optString("key").trim().lowercase() in setOf("dismiss_keyboard", "hide_keyboard")
                         if (isDismissKeyboardKey && backActionBudget.wasBackExecutedRecently()) {
-                            activeTransport.sendToolResponse(
+                            sendToolResponseWithDirectives(
                                 call.id,
                                 call.name,
                                 JSONObject()
@@ -2886,7 +2895,7 @@ internal class LiveSessionCoordinator(
                             canonicalTool = canonicalTool,
                             argsJson = parsedArgs,
                             responseJson = result.responseJson,
-                            lastUserUtterance = lastCompletedUserUtterance,
+                            lastUserUtterance = lastCompletedUserUtterance.ifBlank { effectiveUtterance },
                         )
                         suppressModelAudioForTurn = !allowSpeechAfterTool
                         activeTransport.setOutputAudioMuted(!allowSpeechAfterTool)
@@ -3304,6 +3313,8 @@ internal class LiveSessionCoordinator(
         val preIsOwnApp = cleanPre.equals(host.application.packageName, ignoreCase = true)
         when {
             jumpedApps && !preIsLauncher && !preIsOwnApp && !LivePrivacyGuard.isSensitivePackage(cleanPre) -> {
+                lastAutoRecoveryExecutedKey = ""
+                lastAutoRecoveryKey = ""
                 pendingRecoveryGoal = PendingRecoveryGoal(
                     userGoal = goalText,
                     originPackage = cleanPre,
@@ -3313,6 +3324,8 @@ internal class LiveSessionCoordinator(
                 )
             }
             !ok || blocked || (isMission && !missionCompleted) -> {
+                lastAutoRecoveryExecutedKey = ""
+                lastAutoRecoveryKey = ""
                 val origin = freshPrev?.originPackage?.takeIf { it.isNotBlank() }
                     ?: cleanPre.takeIf { it.isNotBlank() && !LivePrivacyGuard.isSensitivePackage(it) }.orEmpty()
                 pendingRecoveryGoal = PendingRecoveryGoal(
@@ -3342,7 +3355,13 @@ internal class LiveSessionCoordinator(
             ?: pending?.originPackage?.takeIf { it.isNotBlank() && !LivePrivacyGuard.isSensitivePackage(it) }
             ?: return null
         val curPkg = foregroundPackage.trim()
-        if (curPkg.isNotEmpty() && curPkg.equals(originPkg, ignoreCase = true)) return null
+        if (curPkg.isNotEmpty() && curPkg.equals(originPkg, ignoreCase = true)) {
+            val replayGoal = pending?.userGoal?.trim().orEmpty()
+            val hasFailure = pending != null && (pending.failedReason.isNotBlank() || pending.wrongTargetPackage.isNotBlank())
+            if (replayGoal.isEmpty() || !hasFailure) return null
+            return "[AUTO-RECOVERY] Pengguna mengoreksi bahwa aksi sebelumnya di $curPkg belum tepat. " +
+                "SEGERA ulangi tujuan pengguna (\"$replayGoal\") memakai delegate_ui_mission di dalam $curPkg — TANPA bertanya konfirmasi atau meminta maaf panjang!"
+        }
         val replaySuffix = pending?.userGoal?.takeIf { it.isNotBlank() }?.let { " (\"$it\")" }.orEmpty()
         return "[AUTO-RECOVERY] Pengguna mengoreksi bahwa layar aktif ($curPkg) bukan tempat yang dimaksud. " +
             "SEGERA kembali ke aplikasi asal ($originPkg) memakai open_app(app_name=\"$originPkg\") lalu langsung lanjutkan perintah pengguna$replaySuffix — TANPA bertanya konfirmasi atau meminta maaf panjang!"
@@ -3365,9 +3384,15 @@ internal class LiveSessionCoordinator(
             ?: pending?.originPackage?.takeIf { it.isNotBlank() && !LivePrivacyGuard.isSensitivePackage(it) }
             ?: return
         if (LivePrivacyGuard.isSensitivePackage(originPkg)) return
-        if (fgPkg.isNotBlank() && fgPkg.equals(originPkg, ignoreCase = true)) return
+        val isSameApp = fgPkg.isNotBlank() && fgPkg.equals(originPkg, ignoreCase = true)
+        val hasSameAppReplay = pending != null &&
+            pending.userGoal.isNotBlank() &&
+            (pending.failedReason.isNotBlank() || pending.wrongTargetPackage.isNotBlank()) &&
+            com.adamstudio.workspace.harness.live.LiveBackActionBudget.parseBackIntent(userUtterance).mode !=
+                com.adamstudio.workspace.harness.live.LiveBackActionBudget.BackIntentMode.RETURN_TO_APP_ROOT
+        if (isSameApp && !hasSameAppReplay) return
 
-        val execKey = "$norm|$fgPkg|$originPkg"
+        val execKey = "$norm|$fgPkg|$originPkg|${if (isSameApp) "replay" else "jump"}"
         if (execKey == lastAutoRecoveryExecutedKey) return
         if (!autoRecoveryRunning.compareAndSet(false, true)) return
         lastAutoRecoveryExecutedKey = execKey
@@ -3377,36 +3402,38 @@ internal class LiveSessionCoordinator(
             try {
                 toolExecutionMutex.withLock {
                     clearSingleStepTapLock()
-                    val openRes = runCatching {
-                        actionExecutor.execute(
-                            "open_app",
-                            JSONObject().put("app_name", originPkg).put("is_system_explicit", false).toString(),
-                        )
-                    }.getOrNull()
-                    val openedOk = openRes?.responseJson?.optBoolean("ok", false) == true
-                    if (!openedOk) {
+                    if (!isSameApp) {
+                        val openRes = runCatching {
+                            actionExecutor.execute(
+                                "open_app",
+                                JSONObject().put("app_name", originPkg).put("is_system_explicit", false).toString(),
+                            )
+                        }.getOrNull()
+                        val openedOk = openRes?.responseJson?.optBoolean("ok", false) == true
+                        if (!openedOk) {
+                            appendNewTranscript(
+                                role = "action",
+                                text = "Gagal auto-recovery kembali ke $originPkg.",
+                                isFinal = true,
+                                isError = true,
+                            )
+                            return@withLock
+                        }
+                        _uiState.update { st ->
+                            st.copy(
+                                lastDeviceAction = "Auto-recovery: kembali ke $originPkg",
+                                foregroundPackage = originPkg,
+                                deviceActionsExecuted = st.deviceActionsExecuted + 1,
+                            )
+                        }
                         appendNewTranscript(
                             role = "action",
-                            text = "Gagal auto-recovery kembali ke $originPkg.",
+                            text = "Auto-recovery: kembali ke $originPkg",
                             isFinal = true,
-                            isError = true,
-                        )
-                        return@withLock
-                    }
-                    _uiState.update { st ->
-                        st.copy(
-                            lastDeviceAction = "Auto-recovery: kembali ke $originPkg",
-                            foregroundPackage = originPkg,
-                            deviceActionsExecuted = st.deviceActionsExecuted + 1,
                         )
                     }
-                    appendNewTranscript(
-                        role = "action",
-                        text = "Auto-recovery: kembali ke $originPkg",
-                        isFinal = true,
-                    )
                     if (replayGoal.isNotBlank()) {
-                        delay(120L)
+                        if (!isSameApp) delay(120L)
                         val prevUtterance = actionExecutor.activeUserUtterance
                         val replayRes = try {
                             actionExecutor.activeUserUtterance = replayGoal
@@ -3492,13 +3519,26 @@ internal class LiveSessionCoordinator(
                         }
                         val shortcut = com.adamstudio.workspace.harness.live.LiveNavigationMemory
                             .findRootShortcutNode(nodes, targetHint)
-                        if (shortcut != null && !analyzedBefore.hasUpArrow) {
+                        if (shortcut != null) {
                             val tapRes = runCatching {
                                 actionExecutor.execute("tap_node", JSONObject().put("index", shortcut.index).toString())
                             }.getOrNull()
                             if (tapRes?.responseJson?.optBoolean("ok", false) == true) {
-                                reachedRoot = true
-                                break
+                                if (!analyzedBefore.hasUpArrow) {
+                                    reachedRoot = true
+                                    break
+                                }
+                                delay(160L)
+                                val postShortcutPkg = runCatching { svc.getCurrentForegroundPackage() }.getOrDefault(pkg)
+                                val postShortcutNodes = runCatching { svc.getSnapshotNodes() }.getOrDefault(emptyList())
+                                val analyzedShortcut = com.adamstudio.workspace.harness.live.LiveNavigationMemory
+                                    .analyzeScreen(postShortcutPkg, postShortcutNodes)
+                                if (analyzedShortcut.looksLikeRoot &&
+                                    (!analyzedShortcut.hasUpArrow || analyzedShortcut.screenHash != analyzedBefore.screenHash)
+                                ) {
+                                    reachedRoot = true
+                                    break
+                                }
                             }
                         }
                         val backRes = runCatching {
@@ -3569,13 +3609,13 @@ internal class LiveSessionCoordinator(
         if (hadToolCall) return false
         val normUser = LiveFastCommandRouter.normalizeUtterance(userUtterance)
         val normAssistant = LiveFastCommandRouter.normalizeUtterance(assistantText)
-        if (normUser.isEmpty() || normAssistant.isEmpty()) return false
+        if (normUser.isEmpty()) return false
         val actionOrCorrectionMarkers = listOf(
             "buka", "bukain", "klik", "ketuk", "tap", "pencet", "tekan", "pilih",
             "masuk", "pergi", "pindah", "kembali", "balik", "scroll", "geser", "cari",
             "ketik", "tulis", "ubah", "ganti", "nyalain", "matikan", "aktifkan", "nonaktifkan",
             "tutup", "salah", "bukan di situ", "bukan disitu", "bukan itu", "maksudnya",
-            "langsung aja", "langsung eksekusi", "kok diem", "kok diam",
+            "langsung aja", "langsung eksekusi", "kok diem", "kok diam", "kok belum",
             "open", "click", "select", "go to", "switch", "back", "find", "search", "type",
             "turn on", "turn off", "close", "wrong", "not there", "i meant",
         )
@@ -3583,6 +3623,21 @@ internal class LiveSessionCoordinator(
             normUser.contains(marker)
         }
         if (!isImperativeOrCorrection) return false
+
+        // Completely silent 0-tool-call turn: only intervene on unmistakable commands/corrections,
+        // never on genuine questions or casual chat.
+        if (normAssistant.isEmpty()) {
+            val isUnstuckOrRootReturn =
+                com.adamstudio.workspace.harness.live.LiveBackActionBudget.isExplicitForceBackOrUnstuckPhrase(normUser) ||
+                    com.adamstudio.workspace.harness.live.LiveBackActionBudget.parseBackIntent(userUtterance).mode ==
+                    com.adamstudio.workspace.harness.live.LiveBackActionBudget.BackIntentMode.RETURN_TO_APP_ROOT ||
+                    isCorrectionOrForceRetryUtterance(normUser)
+            if (isUnstuckOrRootReturn) return true
+            val isPureQuestion = userUtterance.trim().endsWith('?') ||
+                Regex("""^(apa|kenapa|siapa|berapa|bagaimana|gimana|kapan|dimana|di mana|what|why|who|how|when|where)\b""")
+                    .containsMatchIn(normUser)
+            return !isPureQuestion
+        }
 
         val promiseOrDeferralMarkers = listOf(
             "sebentar", "tunggu", "oke aku", "oke saya", "oke gua", "baik aku", "baik saya",

@@ -427,6 +427,297 @@ class LiveDualModeRecoveryAndBackE2eTest {
     }
 
     // -------------------------------------------------------------------------
+    // 9. Negated OS home & system settings intent guards + sub-agent override
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun orchestrator_negatedOsHomeAndSystemSettings_areBlocked_whileExplicitRemainAllowed() {
+        assertFalse(
+            com.adamstudio.workspace.harness.live.LiveHarnessOrchestrator
+                .hasExplicitOsHomeIntent("bukan ke home hp, kembali ke halaman awal aplikasi"),
+        )
+        assertTrue(
+            com.adamstudio.workspace.harness.live.LiveHarnessOrchestrator
+                .hasExplicitOsHomeIntent("keluar ke home hp sekarang"),
+        )
+        assertFalse(
+            com.adamstudio.workspace.harness.live.LiveHarnessOrchestrator
+                .hasExplicitSystemSettingsIntent("bukan setting hp, buka setting privasi WhatsApp"),
+        )
+        assertTrue(
+            com.adamstudio.workspace.harness.live.LiveHarnessOrchestrator
+                .hasExplicitSystemSettingsIntent("buka pengaturan android"),
+        )
+    }
+
+    @Test
+    fun orchestrator_subAgentMission_usesGoalOverrideInsteadOfComplaintUtterance() {
+        val pkg = "com.example.chat"
+        val node = makeNode(1, "Privasi", rect = Rect(40, 300, 1000, 440), pkg = pkg)
+        val svc = FakeA11yService(pkg, listOf(node))
+        LiveDeviceControlBridge.setService(svc)
+        val runtime = com.adamstudio.workspace.harness.live.LiveHarnessRuntime(
+            context = app,
+            accessibilityProvider = { svc },
+            settleDelayFn = {},
+            requestImmediateFrame = {},
+            foregroundPackageProvider = { pkg },
+            activeUserUtteranceProvider = { "salah bukan itu" },
+        )
+        val orch = com.adamstudio.workspace.harness.live.LiveHarnessOrchestrator(
+            runtime = runtime,
+            openAppHandler = { LiveActionExecutionResult("open", JSONObject().put("ok", true)) },
+            listAppsHandler = { LiveActionExecutionResult("list", JSONObject().put("ok", true)) },
+            openUrlHandler = { LiveActionExecutionResult("url", JSONObject().put("ok", true)) },
+        )
+        val res = kotlinx.coroutines.runBlocking {
+            orch.executeSubStep(
+                name = "tap_node",
+                argsJson = """{"index":1}""",
+                intentOverride = "buka privasi di WhatsApp",
+            )
+        }
+        assertFalse(
+            "Sub-agent recovery must NOT be blocked by active complaint utterance: ${res.responseJson}",
+            res.responseJson.optBoolean("blockedByIntentGuard", false),
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. RETURN_TO_APP_ROOT preserved across complaint/unstuck/continue follow-ups
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun backBudget_preservesRootReturnOnNonCommandFollowUps_andResetsOnNewActionVerb() {
+        var now = 1_000L
+        val budget = LiveBackActionBudget(defaultClock = { now })
+        budget.onUserUtterance("kembali ke halaman awal aplikasi", transcriptId = "u1", isFinal = true, nowMs = now)
+        assertEquals(BackIntentMode.RETURN_TO_APP_ROOT, budget.activeMode())
+        assertTrue(budget.tryConsume(now).allowed)
+
+        // Follow-ups without back-core verb must NOT downgrade to SINGLE_STEP(1)!
+        listOf("kok diam", "salah bukan itu", "lanjut", "coba lagi").forEachIndexed { idx, phrase ->
+            now += 1_000L
+            budget.onUserUtterance(phrase, transcriptId = "f$idx", isFinal = true, nowMs = now)
+            assertEquals("'$phrase' must preserve RETURN_TO_APP_ROOT", BackIntentMode.RETURN_TO_APP_ROOT, budget.activeMode())
+            assertTrue("'$phrase' must keep root return allowance > 1", budget.snapshot().maxAllowed >= 2)
+        }
+
+        // Genuine new non-back command resets normally.
+        now += 1_000L
+        budget.onUserUtterance("buka youtube", transcriptId = "n1", isFinal = true, nowMs = now)
+        assertEquals(BackIntentMode.SINGLE_STEP, budget.activeMode())
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Completely silent 0-tool-call turn triggers nudge & WebRTC recovery
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun coordinator_bothModes_silentZeroToolTurn_nudgesAndRecovers_butSkipsPureQuestion() {
+        listOf(LiveTransportMode.WEBRTC, LiveTransportMode.WEBSOCKET).forEach { mode ->
+            val pkg = "com.example.feed"
+            val sub = buildSubpageWithUnlabeledBack(pkg, "Detail")
+            val root = buildRootBottomNav(pkg)
+            val backs = AtomicInteger(0)
+            val harness = createHarness(
+                mode = mode,
+                initialPkg = pkg,
+                initialNodes = sub,
+                onBack = {
+                    backs.incrementAndGet()
+                    root
+                },
+            )
+            try {
+                harness.startLive()
+                // Pure question with silence must NOT trigger nudge.
+                assertFalse(
+                    harness.coordinator.shouldSendEmptyPromiseNudge(
+                        userUtterance = "apa itu?",
+                        assistantText = "",
+                        hadToolCall = false,
+                    ),
+                )
+                // Silent 0-tool-call root-return command MUST nudge (and run deterministic return on WebRTC).
+                harness.speakFinal("kembali ke halaman awal aplikasi")
+                harness.callbacks().onTurnComplete()
+
+                if (mode == LiveTransportMode.WEBRTC) {
+                    awaitTrue("[WEBRTC] Silent 0-tool turn must run deterministic root return") {
+                        backs.get() >= 1
+                    }
+                    harness.sendCloudToolCall("obs_silent", "observe_screen", "{}")
+                    val resp = harness.awaitToolResponse("obs_silent")
+                    assertTrue(
+                        "[WEBRTC] Queued [EXECUTION_REQUIRED] must arrive after silent turn",
+                        resp.optString("systemDirective").contains("[EXECUTION_REQUIRED]"),
+                    )
+                } else {
+                    awaitTrue("[WEBSOCKET] Silent 0-tool turn must send [EXECUTION_REQUIRED]") {
+                        harness.wsClient.sentTextMessages.any { it.contains("[EXECUTION_REQUIRED]") }
+                    }
+                }
+            } finally {
+                harness.close()
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. Same-app wrong-tap correction replays pending goal without open_app
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun coordinator_bothModes_sameAppWrongTapCorrection_replaysPendingGoalDirectly() {
+        listOf(LiveTransportMode.WEBRTC, LiveTransportMode.WEBSOCKET).forEach { mode ->
+            val pkg = "com.example.gallery"
+            val harness = createHarness(
+                mode = mode,
+                initialPkg = pkg,
+                initialNodes = listOf(makeNode(1, "Deodoran", rect = Rect(40, 300, 500, 700), pkg = pkg)),
+                failNextTap = true,
+            )
+            try {
+                harness.startLive()
+                harness.speakFinal("buka gambar deodoran")
+                harness.sendCloudToolCall("t_fail", "tap_node", """{"index":1}""")
+                val rFail = harness.awaitToolResponse("t_fail")
+                assertFalse(rFail.optBoolean("ok", true))
+
+                // User corrects while still inside the SAME app.
+                harness.speakFinal("salah bukan itu")
+                awaitTrue("[$mode] Same-app correction must replay delegate_ui_mission without open_app") {
+                    harness.executor.recordedCalls.any { it.first == "delegate_ui_mission" }
+                }
+                assertFalse(
+                    "[$mode] Same-app replay must NOT waste an open_app call",
+                    harness.executor.recordedCalls.any { it.first == "open_app" },
+                )
+                val replay = harness.executor.recordedCalls.first { it.first == "delegate_ui_mission" }
+                assertEquals("buka gambar deodoran", JSONObject(replay.second).optString("goal"))
+            } finally {
+                harness.close()
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. Repeated wrong-app jump resets dedupe keys so 2nd recovery executes
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun coordinator_bothModes_repeatedWrongAppJump_resetsDedupeAndRunsSecondRecovery() {
+        listOf(LiveTransportMode.WEBRTC, LiveTransportMode.WEBSOCKET).forEach { mode ->
+            val originPkg = "com.example.messenger2"
+            val harness = createHarness(
+                mode = mode,
+                initialPkg = originPkg,
+                initialNodes = buildRootBottomNav(originPkg),
+            )
+            try {
+                harness.startLive()
+                harness.speakFinal("buka privacy")
+
+                // Jump #1
+                harness.sendCloudToolCall("s1", "open_settings", """{"section":"privacy"}""")
+                harness.awaitToolResponse("s1")
+                harness.service.currentPkg = "com.android.settings"
+                harness.speakFinal("salah, bukan di situ")
+                awaitTrue("[$mode] 1st recovery open_app must fire") {
+                    harness.executor.recordedCalls.count { it.first == "open_app" } >= 1
+                }
+
+                // Jump #2 (same mistake again!)
+                harness.sendCloudToolCall("s2", "open_settings", """{"section":"privacy"}""")
+                harness.awaitToolResponse("s2")
+                harness.service.currentPkg = "com.android.settings"
+                harness.speakFinal("salah, bukan di situ")
+                awaitTrue("[$mode] 2nd recovery open_app must ALSO fire after dedupe reset") {
+                    harness.executor.recordedCalls.count { it.first == "open_app" } >= 2
+                }
+            } finally {
+                harness.close()
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. 1-tap root shortcut works with hasUpArrow=true & falls back to back
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun coordinator_bothModes_rootShortcutTriedEvenWithHasUpArrow_andFallsBackIfStillSubpage() {
+        listOf(LiveTransportMode.WEBRTC, LiveTransportMode.WEBSOCKET).forEach { mode ->
+            val pkg = "com.example.tabs"
+            val subNodes = buildSubpageWithUnlabeledBack(pkg, "Nested Tab")
+            val rootNodes = buildRootBottomNav(pkg)
+            val backs = AtomicInteger(0)
+            val harness = createHarness(
+                mode = mode,
+                initialPkg = pkg,
+                initialNodes = subNodes,
+                onTapNode = { _, svc ->
+                    // Shortcut stays on subpage -> must fall back to back!
+                    svc.currentNodes = subNodes
+                },
+                onBack = {
+                    backs.incrementAndGet()
+                    rootNodes
+                },
+            )
+            try {
+                harness.startLive()
+                harness.speakFinal("kok belum kembali ke halaman awal")
+                awaitTrue(
+                    "[$mode] Shortcut must be attempted even when hasUpArrow=true, then fall back to back " +
+                        "(calls=${harness.executor.recordedCalls}, backs=${backs.get()}, " +
+                        "shortcut=${LiveNavigationMemory.findRootShortcutNode(subNodes, LiveBackActionBudget.parseBackIntent("kok belum kembali ke halaman awal").targetHint)?.index}, " +
+                        "hasUpArrow=${LiveNavigationMemory.analyzeScreen(pkg, subNodes).hasUpArrow}, " +
+                        "transcripts=${harness.coordinator.uiState.value.transcripts.map { it.text }})",
+                ) {
+                    harness.executor.recordedCalls.any { it.first == "tap_node" } && backs.get() >= 1
+                }
+            } finally {
+                harness.close()
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 15. skippedExtraBack forwards queued WebRTC directives while keeping skipReply
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun coordinator_webrtc_skippedExtraBack_forwardsQueuedDirectiveAndPreservesSilentSkip() {
+        val pkg = "com.example.notes"
+        val harness = createHarness(
+            mode = LiveTransportMode.WEBRTC,
+            initialPkg = pkg,
+            initialNodes = buildRootBottomNav(pkg),
+        )
+        try {
+            harness.startLive()
+            harness.speakFinal("kembali")
+            harness.sendCloudToolCall("b1", "global_action", """{"action":"back"}""")
+            assertTrue(harness.awaitToolResponse("b1").optBoolean("ok", false))
+
+            assertTrue(harness.coordinator.sendOrQueueTransportDirective("[AUTO-RECOVERY] test"))
+            harness.sendCloudToolCall("k1", "press_key", """{"key":"dismiss_keyboard"}""")
+            val resp = harness.awaitToolResponse("k1")
+            assertTrue(resp.optBoolean("skippedExtraBack", false))
+            assertTrue(resp.optBoolean("skipReply", false))
+            assertEquals("SILENT_MODE_NO_AUDIO", resp.optString("speechPolicy"))
+            assertTrue(
+                "Queued directive must be attached even on skippedExtraBack: $resp",
+                resp.optString("systemDirective").contains("[AUTO-RECOVERY] test"),
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers & Real Test Doubles
     // -------------------------------------------------------------------------
 
@@ -552,6 +843,8 @@ class LiveDualModeRecoveryAndBackE2eTest {
         initialPkg: String,
         initialNodes: List<IndexedScreenNode>,
         onBack: (() -> List<IndexedScreenNode>)? = null,
+        onTapNode: ((Int, FakeA11yService) -> Unit)? = null,
+        failNextTap: Boolean = false,
     ): TestHarness {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val settingsFlow = MutableStateFlow(
@@ -566,7 +859,7 @@ class LiveDualModeRecoveryAndBackE2eTest {
         val rtcClient = FakeWebRtcTransport()
         val svc = FakeA11yService(initialPkg, initialNodes, onBack)
         LiveDeviceControlBridge.setService(svc)
-        val executor = FakeActionExecutor(app, svc)
+        val executor = FakeActionExecutor(app, svc, onTapNode = onTapNode, failNextTap = failNextTap)
         val coordinator = LiveSessionCoordinator(
             host = FakeHost(app, scope, settingsFlow),
             keyPoolManager = KeyPoolCooldownManager(SettingsStore(app)),
@@ -587,6 +880,8 @@ class LiveDualModeRecoveryAndBackE2eTest {
     private class FakeActionExecutor(
         app: Application,
         private val svc: FakeA11yService,
+        private val onTapNode: ((Int, FakeA11yService) -> Unit)? = null,
+        @Volatile private var failNextTap: Boolean = false,
     ) : LiveDeviceActionExecutor(context = app, settleDelayFn = {}) {
         val recordedCalls = CopyOnWriteArrayList<Pair<String, String>>()
         @Volatile
@@ -630,10 +925,22 @@ class LiveDualModeRecoveryAndBackE2eTest {
                     )
                 }
                 "tap_node" -> {
-                    LiveActionExecutionResult(
-                        summaryLabel = "Tap #${args.optInt("index")}",
-                        responseJson = JSONObject().put("ok", true).put("matched", "Item #${args.optInt("index")}"),
-                    )
+                    val idx = args.optInt("index")
+                    if (failNextTap) {
+                        failNextTap = false
+                        LiveActionExecutionResult(
+                            summaryLabel = "Tap #$idx gagal",
+                            responseJson = JSONObject()
+                                .put("ok", false)
+                                .put("error", "Target tidak sesuai"),
+                        )
+                    } else {
+                        onTapNode?.invoke(idx, svc)
+                        LiveActionExecutionResult(
+                            summaryLabel = "Tap #$idx",
+                            responseJson = JSONObject().put("ok", true).put("matched", "Item #$idx"),
+                        )
+                    }
                 }
                 else -> LiveActionExecutionResult(
                     summaryLabel = name,

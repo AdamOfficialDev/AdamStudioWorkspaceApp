@@ -263,6 +263,19 @@ internal open class LiveDeviceActionExecutor(
         )
 
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, launchIntent, match.label)
+        if (launchResult.ok &&
+            LiveHarnessOrchestrator.isThirdPartyForegroundApp(
+                foregroundPkg = beforePkg,
+                ownPkg = ctx.packageName,
+            ) &&
+            !beforePkg.equals(match.packageName, ignoreCase = true)
+        ) {
+            navigationMemory.recordAppTransition(
+                fromPackage = beforePkg,
+                toPackage = match.packageName,
+                reason = "open_app_fast:$query",
+            )
+        }
         return LiveActionExecutionResult(
             summaryLabel = if (launchResult.ok) "Membuka ${match.label}" else "Gagal membuka ${match.label}",
             responseJson = JSONObject()

@@ -379,14 +379,14 @@ class LiveNavigationMemory(
                 (screenW > 0 && screenH > 0 && node.px <= (screenW * 0.22f).toInt() && node.py <= (screenH * 0.16f).toInt())
             if (!inTopLeft) return false
             val labelNorm = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
-            val idNorm = node.viewId.lowercase()
+            val idNorm = node.viewId.substringAfter(":id/", node.viewId.substringAfterLast('/')).lowercase()
             if (labelNorm in UP_ARROW_LABELS) return true
             if (labelNorm.contains("navigate up") || labelNorm.contains("navigasi ke atas") || labelNorm.contains("go back")) {
                 return true
             }
             if (idNorm.contains("btn_back") || idNorm.contains("back_btn") ||
                 idNorm.contains("toolbar_back") || idNorm.contains("navigate_up") ||
-                idNorm.endsWith("/back") || idNorm.endsWith(":id/back")
+                idNorm == "back"
             ) {
                 return true
             }

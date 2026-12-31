@@ -560,10 +560,10 @@ internal object LiveSubAgentEngine {
                         .put("tool", plannedTool)
                         .put("args", plannedArgs)
                         .put("ok", false)
-                        .put("error", "BACK_BUDGET_EXHAUSTED: Batas global_action('back') ($missionBackUsed/$missionMaxBackCount) sudah habis. DILARANG tekan back lagi."),
+                        .put("error", "BACK_BUDGET_EXHAUSTED: Batas pengaman internal langkah kembali ($missionBackUsed/$missionMaxBackCount) tercapai (bukan batasan sistem Android). Laporkan kondisi layar saat ini secara jujur."),
                 )
                 failedActionsInPkg.add("back_budget_exhausted")
-                finalSummary = "Batas tombol kembali ($missionBackUsed/$missionMaxBackCount) tercapai; dihentikan agar tidak keluar aplikasi."
+                finalSummary = "Batas pengaman internal tombol kembali ($missionBackUsed/$missionMaxBackCount) tercapai (bukan batasan sistem Android); berhenti agar tidak keluar aplikasi."
                 break
             }
             val actionSignature = "$fgPkg|$curFingerprint|$plannedTool|${plannedArgs.toString().take(120)}"

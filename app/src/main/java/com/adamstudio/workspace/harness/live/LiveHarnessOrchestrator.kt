@@ -169,9 +169,16 @@ internal class LiveHarnessOrchestrator(
         ).result
     }
 
-    private fun resolveEffectiveIntent(intentOverride: String): String {
+    private fun resolveEffectiveIntent(intentOverride: String, fromSubAgent: Boolean = false): String {
+        val cleanOverride = intentOverride.trim()
         val liveUtterance = runtime.activeUserUtteranceProvider?.invoke().orEmpty().trim()
-        return if (liveUtterance.isNotEmpty()) liveUtterance else intentOverride.trim()
+        if (fromSubAgent && cleanOverride.isNotEmpty()) {
+            val normLive = LiveFastCommandRouter.normalizeUtterance(liveUtterance)
+            if (liveUtterance.isEmpty() || LiveActionIntentGuard.isComplaintOrMetaFeedbackUtterance(normLive)) {
+                return cleanOverride
+            }
+        }
+        return if (liveUtterance.isNotEmpty()) liveUtterance else cleanOverride
     }
 
     private fun buildBlockedIntentResult(
@@ -217,7 +224,7 @@ internal class LiveHarnessOrchestrator(
         val args = runCatching {
             if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
         }.getOrDefault(JSONObject())
-        val effectiveIntent = resolveEffectiveIntent(intentOverride)
+        val effectiveIntent = resolveEffectiveIntent(intentOverride, fromSubAgent = fromSubAgent)
 
         val descriptor = LiveToolRegistry.resolve(name)
             ?: return LiveHarnessStepOutcome(
@@ -1976,12 +1983,34 @@ internal class LiveHarnessOrchestrator(
             "hp", "ponsel", "android", "perangkat", "device", "phone",
         )
 
+        private val INTENT_NEGATION_TOKENS = setOf(
+            "bukan", "jangan", "tidak", "gak", "nggak", "ndak", "not", "no", "dont", "don't",
+        )
+
+        private fun hasUnnegatedMarker(norm: String, markers: List<String>): Boolean {
+            if (norm.isEmpty()) return false
+            val words = norm.split(' ').filter { it.isNotBlank() }
+            return markers.any { marker ->
+                val markerWords = marker.split(' ').filter { it.isNotBlank() }
+                if (markerWords.isEmpty()) return@any false
+                var foundUnnegated = false
+                for (i in 0..(words.size - markerWords.size)) {
+                    if (words.subList(i, i + markerWords.size) == markerWords) {
+                        val lookbackStart = (i - 5).coerceAtLeast(0)
+                        val negated = (lookbackStart until i).any { words[it] in INTENT_NEGATION_TOKENS }
+                        if (!negated) {
+                            foundUnnegated = true
+                            break
+                        }
+                    }
+                }
+                foundUnnegated
+            }
+        }
+
         fun hasExplicitOsHomeIntent(userUtterance: String): Boolean {
             val norm = LiveElementMatcher.normalizeDynamicText(userUtterance)
-            if (norm.isEmpty()) return false
-            return OS_HOME_INTENT_MARKERS.any { marker ->
-                LiveElementMatcher.containsWholePhrase(norm, marker)
-            }
+            return hasUnnegatedMarker(norm, OS_HOME_INTENT_MARKERS)
         }
 
         /**
@@ -1990,10 +2019,7 @@ internal class LiveHarnessOrchestrator(
          */
         fun hasExplicitSystemSettingsIntent(userUtterance: String): Boolean {
             val norm = LiveElementMatcher.normalizeDynamicText(userUtterance)
-            if (norm.isEmpty()) return false
-            return SYSTEM_SETTINGS_INTENT_MARKERS.any { marker ->
-                LiveElementMatcher.containsWholePhrase(norm, marker)
-            }
+            return hasUnnegatedMarker(norm, SYSTEM_SETTINGS_INTENT_MARKERS)
         }
         private val SYSTEM_SETTINGS_PACKAGES: Set<String>
             get() = LiveConfigRegistry.appCatalogConfig.systemSettingsPackagesFallback

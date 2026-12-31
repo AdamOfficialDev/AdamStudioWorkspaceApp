@@ -2552,6 +2552,17 @@ open class LiveDeviceControlService : AccessibilityService() {
      */
     open suspend fun tapStandbyNodeFast(snapshot: IndexedScreenNode): JSONObject {
         val (screenW, screenH) = screenDimensions()
+        val currentPkg = currentPrimaryAppPackage()
+        if (isSnapshotStale(snapshot, currentPkg, screenW, screenH)) {
+            return JSONObject()
+                .put("ok", false)
+                .put("appSwitched", true)
+                .put("failureKind", LiveFailureKind.APP_SWITCHED.name)
+                .put(
+                    "error",
+                    "Layar sudah berubah (${snapshot.packageName} -> $currentPkg atau resolusi berubah). Panggil observe_screen ulang sebelum mengetuk.",
+                )
+        }
         val liveMatch = findLiveNodeMatching(snapshot)
         if (liveMatch != null) {
             val snapWasFullScreen = LiveGeometryGuard.isFullScreenContainer(snapshot.rect, screenW, screenH)
