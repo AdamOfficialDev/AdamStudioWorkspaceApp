@@ -368,8 +368,13 @@ class LiveNavigationMemory(
             return if (bottomNav.size >= 3) bottomNav.minByOrNull { it.xNorm } else null
         }
 
+        private val NON_BACK_TOP_LEFT_ID_HINTS = listOf(
+            "menu", "drawer", "hamburger", "avatar", "profile", "account", "search",
+            "logo", "setting", "notif", "bell", "share", "more", "overflow", "tab", "nav", "bottom",
+        )
+
         private fun isTopLeftUpArrowNode(node: IndexedScreenNode, screenW: Int, screenH: Int): Boolean {
-            if (!node.enabled || !node.clickable) return false
+            if (!node.enabled || !node.clickable || node.checkable) return false
             val inTopLeft = (node.xNorm in 0..210 && node.yNorm in 0..160) ||
                 (screenW > 0 && screenH > 0 && node.px <= (screenW * 0.22f).toInt() && node.py <= (screenH * 0.16f).toInt())
             if (!inTopLeft) return false
@@ -379,9 +384,23 @@ class LiveNavigationMemory(
             if (labelNorm.contains("navigate up") || labelNorm.contains("navigasi ke atas") || labelNorm.contains("go back")) {
                 return true
             }
-            return idNorm.contains("btn_back") || idNorm.contains("back_btn") ||
+            if (idNorm.contains("btn_back") || idNorm.contains("back_btn") ||
                 idNorm.contains("toolbar_back") || idNorm.contains("navigate_up") ||
                 idNorm.endsWith("/back") || idNorm.endsWith(":id/back")
+            ) {
+                return true
+            }
+            // Catch unlabeled top-left ImageButton/ImageView back icons on sub-pages that still show bottom tabs.
+            val isUnlabeled = node.text.isBlank() && node.desc.isBlank() && node.hint.isBlank()
+            val clsLower = node.className.lowercase()
+            val isIconWidget = clsLower.contains("imagebutton") || clsLower.contains("imageview")
+            val isTopLeftCorner = (node.xNorm in 0..165 && node.yNorm in 15..150)
+            val isCompact = node.rect.width() <= 0 || node.rect.height() <= 0 ||
+                (screenW > 0 && screenH > 0 &&
+                    node.rect.width() <= (screenW * 0.18f).toInt() &&
+                    node.rect.height() <= (screenH * 0.10f).toInt())
+            val idLooksNonBack = NON_BACK_TOP_LEFT_ID_HINTS.any { idNorm.contains(it) }
+            return isUnlabeled && isIconWidget && isTopLeftCorner && isCompact && !idLooksNonBack
         }
 
         private fun findPrimaryBottomNavNodes(

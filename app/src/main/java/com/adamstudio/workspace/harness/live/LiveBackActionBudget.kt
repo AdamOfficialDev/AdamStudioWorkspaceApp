@@ -74,8 +74,10 @@ class LiveBackActionBudget(
         val intent = parseBackIntent(norm)
         val sameBubble = transcriptId != null && transcriptId == activeCommandTranscriptId
         val isRepeatFollowUp = isExplicitRepeatFollowUp(norm)
+        val isForceOrUnstuck = isExplicitForceBackOrUnstuckPhrase(norm)
         val isIdenticalFinalization = !sameBubble &&
             !isRepeatFollowUp &&
+            !isForceOrUnstuck &&
             activeCommandNorm.isNotEmpty() &&
             norm == activeCommandNorm &&
             (nowMs - activeCommandStartedAtMs) <= DUPLICATE_UTTERANCE_MERGE_WINDOW_MS &&
@@ -104,9 +106,14 @@ class LiveBackActionBudget(
         activeCommandTranscriptId = transcriptId
         activeCommandNorm = norm
         activeCommandStartedAtMs = nowMs
-        activeMode = intent.mode
-        activeTargetHint = intent.targetHint
-        allowedCount = intent.maxAllowed
+        if (isForceOrUnstuck && intent.mode == BackIntentMode.SINGLE_STEP && activeMode == BackIntentMode.RETURN_TO_APP_ROOT) {
+            activeMode = BackIntentMode.RETURN_TO_APP_ROOT
+            allowedCount = maxOf(allowedCount, ROOT_RETURN_MAX_STEPS)
+        } else {
+            activeMode = intent.mode
+            activeTargetHint = intent.targetHint
+            allowedCount = intent.maxAllowed
+        }
         executedCount = 0
         rootReachedForCommand = false
         commandId
@@ -163,6 +170,29 @@ class LiveBackActionBudget(
         if (executedCount > 0) {
             executedCount -= 1
         }
+    }
+
+    /**
+     * Explicitly unlocks the back budget when the user corrects a wrong turn, forces a retry,
+     * or asks to keep going back to the app's home screen after a premature stop.
+     */
+    fun reopenForUserCorrection(
+        promoteToRootReturn: Boolean = false,
+        targetHint: String = "",
+        nowMs: Long = defaultClock(),
+    ): Long = synchronized(lock) {
+        commandId += 1L
+        activeCommandStartedAtMs = nowMs
+        rootReachedForCommand = false
+        executedCount = 0
+        if (promoteToRootReturn) {
+            activeMode = BackIntentMode.RETURN_TO_APP_ROOT
+            allowedCount = maxOf(ROOT_RETURN_MAX_STEPS, 8)
+            if (targetHint.isNotBlank()) activeTargetHint = targetHint
+        } else {
+            allowedCount = maxOf(allowedCount, MIN_BACK_COUNT)
+        }
+        commandId
     }
 
     fun wasBackExecutedRecently(
@@ -279,6 +309,47 @@ class LiveBackActionBudget(
             "page", "screen", "halaman", "layar", "menu", "tab", "list", "daftar",
         )
 
+        private val FORCE_BACK_UNSTUCK_PHRASES = listOf(
+            "kok belum kembali", "kok belum balik", "masih belum kembali", "masih belum balik",
+            "belum kembali", "belum balik", "paksa kembali", "paksa back", "tetap kembali",
+            "ulangi kembali", "ulang kembali", "kembaliin lagi", "balikin lagi",
+            "not back yet", "force back", "go back anyway", "keep going back",
+        )
+
+        private val NEGATED_OS_HOME_PREFIXES = setOf("bukan", "jangan", "tidak", "gak", "nggak", "not", "no", "don't", "dont")
+
+        private val SECOND_ACTION_CLAUSE_VERBS = setOf(
+            "buka", "bukain", "klik", "ketuk", "tap", "pencet", "tekan", "cari", "search",
+            "scroll", "geser", "kirim", "send", "hapus", "tutup", "open", "click", "type", "ketik",
+        )
+
+        fun isExplicitForceBackOrUnstuckPhrase(norm: String): Boolean {
+            if (norm.isEmpty()) return false
+            return FORCE_BACK_UNSTUCK_PHRASES.any { norm.contains(it) }
+        }
+
+        private fun hasUnnegatedOsHomeQualifier(words: List<String>): Boolean {
+            for (i in words.indices) {
+                if (words[i] !in OS_HOME_QUALIFIERS) continue
+                val start = (i - 5).coerceAtLeast(0)
+                val negatedBefore = (start until i).any { words[it] in NEGATED_OS_HOME_PREFIXES }
+                if (!negatedBefore) return true
+            }
+            return false
+        }
+
+        private fun hasSecondActionClause(norm: String): Boolean {
+            if (!LiveFastCommandRouter.isCompoundUtterance(norm)) return false
+            val words = norm.split(' ').filter { it.isNotBlank() }
+            val compoundMarkers = listOf("lalu", "kemudian", "habis", "setelah", "terus", "then", "after", "and")
+            val markerIdx = words.indexOfFirst { it in compoundMarkers }
+            if (markerIdx < 0) return true
+            val after = words.drop(markerIdx + 1)
+            if (after.isEmpty()) return false
+            // Allow "kembali terus ke halaman awal" / "kembali ke halaman awal terus" without downgrading.
+            return after.any { it in SECOND_ACTION_CLAUSE_VERBS }
+        }
+
         fun isExplicitRepeatFollowUp(norm: String): Boolean {
             if (norm.isEmpty()) return false
             val words = norm.split(' ').filter { it.isNotBlank() }
@@ -302,7 +373,8 @@ class LiveBackActionBudget(
             val norm = LiveFastCommandRouter.normalizeUtterance(rawUtterance)
             if (norm.isEmpty()) return BackIntent(BackIntentMode.SINGLE_STEP, MIN_BACK_COUNT)
             val words = norm.split(' ').filter { it.isNotBlank() }
-            if (words.none { it in BACK_CORE_TERMS }) {
+            val hasBackCore = words.any { it in BACK_CORE_TERMS } || words.any { it == "pulang" }
+            if (!hasBackCore) {
                 return BackIntent(BackIntentMode.SINGLE_STEP, MIN_BACK_COUNT)
             }
 
@@ -317,11 +389,11 @@ class LiveBackActionBudget(
             }
 
             // 2) Universal in-app root return ("kembali ke halaman awal ...", "balik ke halaman chat ...",
-            //    "kembali ke menu utama", "go back to main screen"). Exclude compound commands, scroll-to-top,
-            //    and explicit OS launcher home requests ("kembali ke beranda hp").
-            if (!LiveFastCommandRouter.isCompoundUtterance(norm) &&
+            //    "bukan ke home hp, kembali ke halaman awal aplikasi", "kembali ke menu utama").
+            //    Exclude genuine second-action compound commands, scroll-to-top, and unnegated OS launcher requests.
+            if (!hasSecondActionClause(norm) &&
                 SCROLL_TOP_EXCLUSIONS.none { norm.contains(it) } &&
-                words.none { it in OS_HOME_QUALIFIERS }
+                !hasUnnegatedOsHomeQualifier(words)
             ) {
                 val matchedTarget = matchRootReturnTarget(norm, words)
                 if (matchedTarget != null) {
