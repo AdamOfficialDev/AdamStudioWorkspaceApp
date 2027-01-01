@@ -127,9 +127,9 @@ data class VmMediaEntry(
     val scope: String,
 )
 
-private fun round3(value: Double): Double = (value * 1000.0).roundToLong() / 1000.0
+internal fun round3(value: Double): Double = (value * 1000.0).roundToLong() / 1000.0
 
-private fun fmtDouble(value: Double, decimals: Int = 3): String =
+internal fun fmtDouble(value: Double, decimals: Int = 3): String =
     String.format(Locale.US, "%.${decimals}f", value)
 
 fun sanitizeRawMediaFileName(
@@ -831,6 +831,17 @@ fun buildClipCutNormalizeScript(
     lutIntensity: Double = 1.0,
     voiceCleanup: Boolean = false,
     speedFactor: Double? = null,
+    flipH: Boolean = false,
+    flipV: Boolean = false,
+    rotateDeg: Int = 0,
+    vignette: Double = 0.0,
+    denoiseVideo: Boolean = false,
+    fadeInSec: Double = 0.0,
+    fadeOutSec: Double = 0.0,
+    reverse: Boolean = false,
+    blurBackdropFill: Boolean = false,
+    targetWidth: Int? = null,
+    targetHeight: Int? = null,
 ): String {
     val cleanSrcB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
     val cleanOutB64 = outputRelPathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
@@ -839,6 +850,8 @@ fun buildClipCutNormalizeScript(
     val clampedFps = fps.coerceIn(15, 60)
     val clampedLufs = targetLufs.coerceIn(-24.0, -8.0)
     val clampedMaxW = maxWidth?.coerceIn(320, 3840)?.let { (it / 2) * 2 } ?: 0
+    val safeTargetW = targetWidth?.coerceIn(320, 3840)?.let { (it / 2) * 2 } ?: 0
+    val safeTargetH = targetHeight?.coerceIn(320, 3840)?.let { (it / 2) * 2 } ?: 0
     val safeContrast = colorContrast?.takeIf { it.isFinite() }?.coerceIn(0.5, 1.8) ?: 1.0
     val safeSaturate = colorSaturate?.takeIf { it.isFinite() }?.coerceIn(0.0, 2.2) ?: 1.0
     val safeBrightness = colorBrightness?.takeIf { it.isFinite() }?.coerceIn(0.5, 1.6) ?: 1.0
@@ -859,6 +872,14 @@ fun buildClipCutNormalizeScript(
         "megaphone" -> "highpass=f=500,lowpass=f=2800,acrusher=level_in=1:level_out=1:bits=8:mode=log:aa=1,acompressor=threshold=-20dB:ratio=6"
         "hall-reverb" -> "aecho=0.8:0.88:60|140|260|420:0.42|0.30|0.20|0.12"
         "underwater-muffled" -> "lowpass=f=480,equalizer=f=180:width_type=h:width=100:g=4"
+        "telephone-old" -> "highpass=f=420,lowpass=f=2400,acompressor=threshold=-14dB:ratio=5"
+        "stadium-pa" -> "highpass=f=220,lowpass=f=4800,aecho=0.85:0.88:110|240|390:0.40|0.28|0.16"
+        "vinyl-lofi" -> "highpass=f=120,lowpass=f=3600,acrusher=level_in=1:level_out=1:bits=10:mode=log:aa=1,equalizer=f=240:width_type=h:width=140:g=2.5"
+        "studio-broadcast" -> "highpass=f=75,equalizer=f=140:width_type=h:width=100:g=2.5,equalizer=f=3800:width_type=h:width=1000:g=2.0,acompressor=threshold=-18dB:ratio=3.5:attack=4:release=50"
+        "bass-boost" -> "equalizer=f=90:width_type=h:width=80:g=6,equalizer=f=180:width_type=h:width=120:g=2.5"
+        "de-mud-voice" -> "highpass=f=95,equalizer=f=320:width_type=h:width=160:g=-4,equalizer=f=3000:width_type=h:width=900:g=2.5"
+        "robot-flanger" -> "flanger=delay=2:depth=4:regen=50:width=80:speed=1.8,acompressor=threshold=-16dB:ratio=4"
+        "whisper-soft" -> "highpass=f=260,equalizer=f=4200:width_type=h:width=1600:g=3.5,acompressor=threshold=-24dB:ratio=2.5:attack=10:release=120"
         "deep-voice", "chipmunk" -> "" // Resolved dynamically in Python using probed stream sample_rate
         else -> ""
     }
@@ -882,6 +903,16 @@ fun buildClipCutNormalizeScript(
         "duotone-cobalt" -> "hue=s=0,colorbalance=rs=-0.35:gs=-0.05:bs=0.45:rm=-0.15:gm=0.05:bm=0.25:rh=0.10:gh=0.12:bh=0.18,eq=contrast=1.22"
         "duotone-crimson" -> "hue=s=0,colorbalance=rs=0.42:gs=-0.18:bs=-0.20:rm=0.22:gm=-0.08:bm=-0.10,eq=contrast=1.22"
         "dreamy-soft" -> "curves=master='0/0.06 0.5/0.56 1/0.97',eq=saturation=0.92:contrast=0.96,colorbalance=rh=0.05:gh=0.02:bh=-0.02"
+        "vignette-heavy" -> "vignette=angle=PI/3.5"
+        "cool-slate-news" -> "colorbalance=rs=-0.06:gs=-0.01:bs=0.08:rh=-0.02:bh=0.04,eq=contrast=1.16:saturation=0.88"
+        "warm-halation" -> "colorbalance=rh=0.14:gh=0.04:bh=-0.08:rm=0.05:bm=-0.03,curves=master='0/0.02 0.7/0.76 1/0.99',eq=saturation=1.08"
+        "posterize-pop" -> "eq=contrast=1.22:saturation=1.28,curves=master='0/0 0.25/0.15 0.5/0.55 0.75/0.88 1/1'"
+        "night-vision" -> "hue=s=0,colorchannelmixer=rr=0.08:gg=1.18:bb=0.08,noise=alls=16:allf=t+u,vignette=angle=PI/3.8"
+        "negative-invert" -> "negate"
+        "mirror-h" -> "hflip"
+        "scanline-crt" -> "drawgrid=w=0:h=3:t=1:c=black@0.28,eq=contrast=1.12:saturation=0.92"
+        "comic-edge" -> "edgedetect=low=0.08:high=0.22:mode=colormix,eq=contrast=1.25:saturation=1.20"
+        "high-clarity-pop" -> "unsharp=5:5:1.15:3:3:0.0,eq=contrast=1.14:saturation=1.12"
         else -> ""
     }
     val lookPresetExpr = when (lookPreset.trim().lowercase(Locale.US)) {
@@ -893,6 +924,14 @@ fun buildClipCutNormalizeScript(
         "moody-emerald" -> "colorbalance=rs=-0.05:gs=0.04:bs=0.03:rm=-0.02:gm=0.03:bm=0.01:rh=0.02:gh=0.01:bh=-0.02,eq=contrast=1.14:saturation=0.88"
         "warm-sepia-matte" -> "colorbalance=rs=0.06:gs=0.02:bs=-0.05:rm=0.03:gm=0.01:bm=-0.03,curves=master='0/0.06 0.5/0.52 1/0.94',eq=saturation=0.72"
         "high-fashion-bw" -> "hue=s=0,curves=master='0/0.02 0.22/0.14 0.5/0.52 0.8/0.88 1/0.99',eq=contrast=1.18"
+        "tokyo-neon" -> "colorbalance=rs=-0.04:gs=-0.03:bs=0.09:rh=0.09:gh=-0.03:bh=0.07,eq=contrast=1.18:saturation=1.22"
+        "nordic-cold" -> "colorbalance=rs=-0.05:gs=0.01:bs=0.06:rm=-0.03:bm=0.04:rh=-0.02:bh=0.03,eq=contrast=1.06:saturation=0.82"
+        "sunset-magenta" -> "colorbalance=rs=0.07:gs=-0.02:bs=0.03:rh=0.10:gh=0.0:bh=0.02,eq=contrast=1.08:saturation=1.14"
+        "indie-amber" -> "colorbalance=rs=0.05:gs=0.02:bs=-0.05:rm=0.04:gm=0.01:bm=-0.04,curves=master='0/0.04 0.5/0.52 1/0.95',eq=contrast=1.04:saturation=0.92"
+        "desert-ochre" -> "colorbalance=rs=0.06:gs=0.03:bs=-0.06:rh=0.07:gh=0.03:bh=-0.06,eq=contrast=1.10:saturation=0.95"
+        "velvet-noir" -> "hue=s=0,curves=master='0/0.04 0.25/0.18 0.5/0.48 0.8/0.86 1/0.96',eq=contrast=1.22:brightness=-0.02"
+        "broadcast-neutral" -> "eq=contrast=1.06:saturation=1.04:brightness=0.01,unsharp=3:3:0.35:3:3:0.0"
+        "cafe-latte" -> "colorbalance=rs=0.04:gs=0.02:bs=-0.03:rm=0.03:gm=0.01:bm=-0.02,curves=master='0/0.05 0.5/0.54 1/0.96',eq=saturation=0.86:contrast=0.98"
         else -> ""
     }
     val resolvedBuiltinLutSpec = com.adamstudio.workspace.domain.RemotionLutCatalog.findPreset(lutPreset)
@@ -935,6 +974,25 @@ fun buildClipCutNormalizeScript(
     } else {
         ""
     }
+    val normRotate = ((rotateDeg % 360) + 360) % 360
+    val geomFilterExpr = buildList {
+        when (normRotate) {
+            90 -> add("transpose=1")
+            180 -> add("hflip,vflip")
+            270 -> add("transpose=2")
+        }
+        if (flipH) add("hflip")
+        if (flipV) add("vflip")
+    }.joinToString(",")
+    val safeVignette = vignette.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+    val vignetteExpr = if (safeVignette > 0.01) {
+        "vignette=angle=${fmtDouble(1.45 - safeVignette * 0.72, 2)}"
+    } else {
+        ""
+    }
+    val denoiseExpr = if (denoiseVideo) "hqdn3d=1.5:1.5:6:6" else ""
+    val safeFadeIn = fadeInSec.takeIf { it.isFinite() }?.coerceIn(0.0, 10.0) ?: 0.0
+    val safeFadeOut = fadeOutSec.takeIf { it.isFinite() }?.coerceIn(0.0, 10.0) ?: 0.0
     return """
 set -e
 ${buildEnsureFfmpegSnippet(requirePython = true)}
@@ -947,6 +1005,9 @@ export ADAM_NORM_LOUD='${if (normalizeLoudness) "1" else "0"}'
 export ADAM_TARGET_LUFS='${fmtDouble(clampedLufs, 1)}'
 export ADAM_MAKE_PROXY='${if (makeProxy && cleanProxyB64.isNotBlank()) "1" else "0"}'
 export ADAM_MAX_WIDTH='$clampedMaxW'
+export ADAM_TARGET_W='$safeTargetW'
+export ADAM_TARGET_H='$safeTargetH'
+export ADAM_BLUR_FILL='${if (blurBackdropFill && safeTargetW > 0 && safeTargetH > 0) "1" else "0"}'
 export ADAM_EQ_FILTER='$eqExpr'
 export ADAM_VIDEO_PRESET_FILTER="$videoPresetExpr"
 export ADAM_LOOK_FILTER="$lookPresetExpr"
@@ -956,8 +1017,15 @@ export ADAM_LUT_INTENSITY='${fmtDouble(safeLutIntensity, 3)}'
 export ADAM_VOICE_CLEANUP_FILTER='$voiceCleanupExpr'
 export ADAM_AUDIO_FX_FILTER='$audioFxExpr'
 export ADAM_AUDIO_PITCH_MODE='$audioPitchMode'
+export ADAM_SPEED_FACTOR='${fmtDouble(safeSpeed, 4)}'
 export ADAM_SPEED_VIDEO_FILTER='$speedVideoExpr'
 export ADAM_SPEED_AUDIO_FILTER='$speedAudioExpr'
+export ADAM_GEOM_FILTER='$geomFilterExpr'
+export ADAM_VIGNETTE_FILTER='$vignetteExpr'
+export ADAM_DENOISE_FILTER='$denoiseExpr'
+export ADAM_FADE_IN_SEC='${fmtDouble(safeFadeIn, 3)}'
+export ADAM_FADE_OUT_SEC='${fmtDouble(safeFadeOut, 3)}'
+export ADAM_REVERSE='${if (reverse) "1" else "0"}'
 python3 - <<'PYEOF'
 import base64, json, os, subprocess, sys, tempfile
 
@@ -1000,6 +1068,16 @@ afx_filter = os.environ.get('ADAM_AUDIO_FX_FILTER', '').strip()
 audio_pitch_mode = os.environ.get('ADAM_AUDIO_PITCH_MODE', '').strip()
 speed_v_filter = os.environ.get('ADAM_SPEED_VIDEO_FILTER', '').strip()
 speed_a_filter = os.environ.get('ADAM_SPEED_AUDIO_FILTER', '').strip()
+speed_factor_val = max(0.25, min(4.0, float(os.environ.get('ADAM_SPEED_FACTOR', '1.0') or '1.0')))
+target_w = int(os.environ.get('ADAM_TARGET_W', '0') or '0')
+target_h = int(os.environ.get('ADAM_TARGET_H', '0') or '0')
+blur_fill = os.environ.get('ADAM_BLUR_FILL', '0') == '1' and target_w > 0 and target_h > 0
+geom_filter = os.environ.get('ADAM_GEOM_FILTER', '').strip()
+vignette_filter = os.environ.get('ADAM_VIGNETTE_FILTER', '').strip()
+denoise_filter = os.environ.get('ADAM_DENOISE_FILTER', '').strip()
+fade_in_sec = max(0.0, float(os.environ.get('ADAM_FADE_IN_SEC', '0') or '0'))
+fade_out_sec = max(0.0, float(os.environ.get('ADAM_FADE_OUT_SEC', '0') or '0'))
+reverse_clip = os.environ.get('ADAM_REVERSE', '0') == '1'
 
 def _clamp01(v):
     return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
@@ -1162,11 +1240,39 @@ try:
         esc_lut = temp_lut_path.replace('\\', '\\\\').replace(':', '\\:').replace("'", "\\'")
         lut_filter = f"lut3d=file='{esc_lut}'"
 
-    scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-    pre_fps_part = f"{speed_v_filter}," if speed_v_filter else ""
-    v_filters = [f for f in (vpreset_filter, look_filter, lut_filter, eq_filter) if f]
-    eq_part = ("," + ",".join(v_filters)) if v_filters else ""
-    fc_lines.append(f'{v_in}{pre_fps_part}fps={fps},{scale_expr}{eq_part},format=yuv420p[vout]')
+    est_dur = sum(e - s for s, e in clean_segs) / speed_factor_val
+    v_fade_in = f'fade=t=in:st=0:d={fade_in_sec:.3f}' if fade_in_sec >= 0.05 else ''
+    v_fade_out = ''
+    a_fade_in = f'afade=t=in:st=0:d={fade_in_sec:.3f}' if fade_in_sec >= 0.05 else ''
+    a_fade_out = ''
+    if fade_out_sec >= 0.05 and est_dur > 0.12:
+        fd_out = min(fade_out_sec, est_dur * 0.45)
+        st_out = max(0.0, est_dur - fd_out)
+        v_fade_out = f'fade=t=out:st={st_out:.3f}:d={fd_out:.3f}'
+        a_fade_out = f'afade=t=out:st={st_out:.3f}:d={fd_out:.3f}'
+
+    rev_v = 'reverse' if reverse_clip else ''
+    rev_a = 'areverse' if reverse_clip else ''
+
+    post_filters = [
+        f for f in (
+            vpreset_filter, look_filter, lut_filter, eq_filter,
+            vignette_filter, rev_v, v_fade_in, v_fade_out,
+        ) if f
+    ]
+    post_part = (',' + ','.join(post_filters)) if post_filters else ''
+
+    if blur_fill:
+        pre_chain = ','.join(f for f in (speed_v_filter, f'fps={fps}', geom_filter, denoise_filter) if f)
+        fc_lines.append(f'{v_in}{pre_chain},split=2[_bg_src][_fg_src]')
+        fc_lines.append(f'[_bg_src]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h},boxblur=20:2[_bg_blur]')
+        fc_lines.append(f'[_fg_src]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease[_fg_fit]')
+        fc_lines.append(f'[_bg_blur][_fg_fit]overlay=(W-w)/2:(H-h)/2[v_sized]')
+        fc_lines.append(f'[v_sized]{",".join(post_filters + ["format=yuv420p"])}[vout]')
+    else:
+        scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        base_chain = ','.join(f for f in (speed_v_filter, f'fps={fps}', geom_filter, scale_expr, denoise_filter) if f)
+        fc_lines.append(f'{v_in}{base_chain}{post_part},format=yuv420p[vout]')
     if has_audio:
         pitch_filter = ''
         if audio_pitch_mode in ('deep-voice', 'chipmunk'):
@@ -1181,9 +1287,13 @@ try:
                 pitch_filter = f'asetrate={int(round(in_sr * 0.80))},aresample={in_sr},atempo=1.2500'
             else:
                 pitch_filter = f'asetrate={int(round(in_sr * 1.32))},aresample={in_sr},atempo=0.7576'
-        a_filters = [f for f in (voice_cleanup_filter, afx_filter, pitch_filter, speed_a_filter) if f]
+        a_filters = [f for f in (voice_cleanup_filter, afx_filter, pitch_filter, speed_a_filter, rev_a) if f]
         if norm_loud:
             a_filters.append(f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11')
+        if a_fade_in:
+            a_filters.append(a_fade_in)
+        if a_fade_out:
+            a_filters.append(a_fade_out)
         a_filters.append('aresample=48000,aformat=channel_layouts=stereo|mono')
         fc_lines.append(f'{a_in}' + ','.join(a_filters) + '[aout]')
 
@@ -1894,6 +2004,17 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
     lutIntensity: Double = 1.0,
     voiceCleanup: Boolean = false,
     speedFactor: Double? = null,
+    flipH: Boolean = false,
+    flipV: Boolean = false,
+    rotateDeg: Int = 0,
+    vignette: Double = 0.0,
+    denoiseVideo: Boolean = false,
+    fadeInSec: Double = 0.0,
+    fadeOutSec: Double = 0.0,
+    reverse: Boolean = false,
+    blurBackdropFill: Boolean = false,
+    targetWidth: Int? = null,
+    targetHeight: Int? = null,
     apiKey: String,
     apiUrl: String? = null,
     toolboxBaseUrl: String? = null,
@@ -1939,6 +2060,17 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
         lutIntensity = lutIntensity,
         voiceCleanup = voiceCleanup,
         speedFactor = speedFactor,
+        flipH = flipH,
+        flipV = flipV,
+        rotateDeg = rotateDeg,
+        vignette = vignette,
+        denoiseVideo = denoiseVideo,
+        fadeInSec = fadeInSec,
+        fadeOutSec = fadeOutSec,
+        reverse = reverse,
+        blurBackdropFill = blurBackdropFill,
+        targetWidth = targetWidth,
+        targetHeight = targetHeight,
     )
     return suspendRunCatching {
         val exec = execCommandResilient(

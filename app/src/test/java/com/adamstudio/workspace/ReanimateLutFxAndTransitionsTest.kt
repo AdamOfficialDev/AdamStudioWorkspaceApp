@@ -58,8 +58,8 @@ class ReanimateLutFxAndTransitionsTest {
     }
 
     @Test
-    fun lutCatalog_generatesValidIridasCubeForAll12PresetsAndRespectsIntensity() {
-        assertEquals(12, RemotionLutCatalog.PRESETS.size)
+    fun lutCatalog_generatesValidIridasCubeForAll24PresetsAndRespectsIntensity() {
+        assertEquals(24, RemotionLutCatalog.PRESETS.size)
         for (preset in RemotionLutCatalog.PRESETS) {
             val cubeFull = RemotionLutCatalog.generateCubeContent(preset, size = 17, intensity = 1.0)
             val lines = cubeFull.trim().lines()
@@ -136,6 +136,9 @@ class ReanimateLutFxAndTransitionsTest {
         assertEquals(RemotionLutCatalog.SUPPORTED_LOOK_PRESETS.toSet(), enumSet("lookPreset"))
         assertEquals(RemotionLutCatalog.SUPPORTED_AUDIO_FX_PRESETS.toSet(), enumSet("audioFx"))
         assertTrue(props.has("lutIntensity"))
+        val actions = enumSet("action")
+        assertTrue("extract_frame" in actions && "export_gif" in actions && "stabilize_clip" in actions)
+        assertTrue(props.has("flipH") && props.has("rotateDeg") && props.has("vignette") && props.has("blurBackdropFill") && props.has("reverse"))
 
         val reanimatePrompt = GeminiSystemPrompts.buildReanimateSkill()
         assertTrue(reanimatePrompt.contains("lutPreset"))
@@ -178,13 +181,19 @@ class ReanimateLutFxAndTransitionsTest {
         listOf(
             "wipe-right", "slide-left", "slide-right", "zoom-through",
             "whip-pan-left", "iris-circle", "split-curtain", "flash-white", "glitch-slice",
+            "whip-pan-right", "wipe-up", "wipe-down", "fade-black", "fade-white",
+            "diagonal-wipe", "shutter-bars", "spin-zoom",
             "resolveSegmentTransitionFlash",
             "vhs-scanlines", "film-dust-flicker", "rgb-glitch-flash", "spotlight-focus", "duotone-tint",
+            "cool-noir", "warm-amber-glow", "vignette-dramatic", "strobe-flash", "heartbeat-zoom", "letterbox-cinematic",
         ).forEach { token ->
             assertTrue("edl.ts missing '$token'", edlTs.contains(token))
         }
 
-        listOf("vhs-scanlines", "film-dust-flicker", "rgb-glitch-flash", "spotlight-focus", "duotone-tint").forEach { kind ->
+        listOf(
+            "vhs-scanlines", "film-dust-flicker", "rgb-glitch-flash", "spotlight-focus", "duotone-tint",
+            "cool-noir", "warm-amber-glow", "vignette-dramatic", "strobe-flash", "heartbeat-zoom", "letterbox-cinematic",
+        ).forEach { kind ->
             assertTrue("MotionCutaways.tsx missing overlay for '$kind'", motionTsx.contains("effect.kind === '$kind'"))
         }
 

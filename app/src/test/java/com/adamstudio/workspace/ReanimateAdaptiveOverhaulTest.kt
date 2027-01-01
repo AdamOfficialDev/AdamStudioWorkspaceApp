@@ -261,7 +261,7 @@ class ReanimateAdaptiveOverhaulTest {
         val skill = GeminiSystemPrompts.buildReanimateSkill()
         assertTrue(skill.contains("VIDEO MENTAH SUDAH DILAMPIRKAN"))
         assertTrue(skill.contains("src/remotion/audioCatalog.ts"))
-        assertTrue(skill.contains("24 ASET SIAP PAKAI"))
+        assertTrue(skill.contains("39 ASET SIAP PAKAI"))
         assertTrue(skill.contains("autoDetectStyleArchetype"))
         assertTrue(skill.contains("true `<Freeze>`"))
 

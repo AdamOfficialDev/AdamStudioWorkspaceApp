@@ -13,6 +13,8 @@ import com.adamstudio.workspace.data.remote.FaceBox
 import com.adamstudio.workspace.data.remote.analyzeAudioBeatsInSandbox
 import com.adamstudio.workspace.data.remote.cutAndNormalizeClipInSandbox
 import com.adamstudio.workspace.data.remote.detectScenesInSandbox
+import com.adamstudio.workspace.data.remote.exportGifInSandbox
+import com.adamstudio.workspace.data.remote.extractFramesInSandbox
 import com.adamstudio.workspace.data.remote.extractSpeechMp3Base64InSandbox
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.data.remote.inferMediaExtensionFromMime
@@ -21,9 +23,12 @@ import com.adamstudio.workspace.data.remote.listVmMediaInSandbox
 import com.adamstudio.workspace.data.remote.precompositeGridInSandbox
 import com.adamstudio.workspace.data.remote.probeVideoInSandbox
 import com.adamstudio.workspace.data.remote.resolveSandboxHomeDir
+import com.adamstudio.workspace.data.remote.sanitizeAssetImagePrefix
 import com.adamstudio.workspace.data.remote.sanitizeClipOutputName
+import com.adamstudio.workspace.data.remote.sanitizeGifOutputName
 import com.adamstudio.workspace.data.remote.sanitizeMaskOutputName
 import com.adamstudio.workspace.data.remote.sanitizeRawMediaFileName
+import com.adamstudio.workspace.data.remote.stabilizeClipInSandbox
 import com.adamstudio.workspace.data.remote.trackFacesInSandbox
 import com.adamstudio.workspace.data.remote.transcribeVideoWithWhisperInSandbox
 import com.adamstudio.workspace.data.remote.uploadBytesStreaming
@@ -88,6 +93,9 @@ internal object SandboxVideoClipperTool : HarnessTool {
             act == "cut_clip" ||
             act == "precomposite_grid" ||
             act == "isolate_subject" ||
+            act == "extract_frame" ||
+            act == "export_gif" ||
+            act == "stabilize_clip" ||
             (act == "transcribe" && args.optBoolean("writeCaptionsTs", false))
     }
 
@@ -105,15 +113,24 @@ internal object SandboxVideoClipperTool : HarnessTool {
             "cut_clip" -> "cut ${args.optString("outputName", "clip_01.mp4")}"
             "precomposite_grid" -> "grid ${args.optString("outputName", "clip_grid.mp4")}"
             "isolate_subject" -> "mask ${args.optString("outputName", "clip_fg_mask.webm")}"
+            "extract_frame" -> "frame ${args.optString("outputName", "frame")}"
+            "export_gif" -> "gif ${args.optString("outputName", "clip_loop.gif")}"
+            "stabilize_clip" -> "stabilize ${args.optString("outputName", "clip_stab.mp4")}"
             else -> act
         }
     }
 
-    override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
-        "sandbox_video_clipper",
-        "Bridge video mentah (streaming multipart upload hingga 200 MB ke \$HOME/.adam-media di Daytona VM) & mesin clipper FFmpeg + faster-whisper (dengan audio preprocessing, beam search, & koreksi audio Gemini) + PySceneDetect + MediaPipe (probe metadata/silence, deteksi potongan adegan, face-track auto-reframe ter-smoothing, transkrip per-kata akurat, potong & normalisasi CFR 30fps / -14 LUFS ke public/clips/<out>.mp4).",
-        """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["list_attachments","upload_attachment","list_vm_media","probe","detect_scenes","track_faces","analyze_audio_beats","transcribe","cut_clip","precomposite_grid","isolate_subject"],"description":"Aksi clipper yang dijalankan. Gunakan analyze_audio_beats untuk deteksi BPM, beat markers, & energy peaks (read-only). Gunakan isolate_subject (MediaPipe Selfie Segmenter + FFmpeg VP9 alpha) untuk menghasilkan cutout transparan .webm bagi efek Text Behind Subject."},"attachmentId":{"type":"STRING","description":"Untuk upload_attachment: ID lampiran video dari pesan user (otomatis jika hanya ada 1 video)."},"remotePath":{"type":"STRING","description":"Untuk probe/detect_scenes/track_faces/analyze_audio_beats/transcribe/cut_clip/precomposite_grid/isolate_subject: path absolut di ${'$'}HOME/.adam-media/... atau relatif .adam-media/... / public/clips/..."},"genreProfile":{"type":"STRING","enum":["education","meme","podcast","cinematic"],"description":"Opsional untuk probe/cut_clip: menentukan ambang silence default (meme=0.20s, podcast=0.35s, education=0.45s, cinematic=0.90s)."},"noiseDb":{"type":"NUMBER","description":"Untuk probe: ambang kebisingan silencedetect dB (default -32)."},"minSilenceSec":{"type":"NUMBER","description":"Untuk probe: durasi hening minimal detik (override genreProfile)."},"paddingSec":{"type":"NUMBER","description":"Padding lembut di sekitar potongan hening (default 0.08 detik)."},"threshold":{"type":"NUMBER","description":"Untuk detect_scenes: ambang ContentDetector PySceneDetect 5-90 (default 27). Untuk isolate_subject: ambang mask segmentasi 0.15-0.85 (default 0.5)."},"minSceneLenSec":{"type":"NUMBER","description":"Untuk detect_scenes: durasi adegan minimal detik (default 0.6)."},"sampleFps":{"type":"NUMBER","description":"Untuk track_faces: laju sampling MediaPipe 1-10 fps (default 3.0)."},"minConfidence":{"type":"NUMBER","description":"Untuk track_faces: ambang kepercayaan wajah 0.15-0.95 (default 0.5)."},"emaAlpha":{"type":"NUMBER","description":"Untuk track_faces: faktor EMA smoothing 0.05-1.0 (default 0.24)."},"deadzoneX":{"type":"NUMBER","description":"Untuk track_faces: deadzone horizontal 0-0.25 agar kamera tidak goyang (default 0.045)."},"deadzoneY":{"type":"NUMBER","description":"Untuk track_faces: deadzone vertikal 0-0.25 (default 0.06)."},"sceneCutTimesSec":{"type":"ARRAY","items":{"type":"NUMBER"},"description":"Untuk track_faces: daftar detik potongan adegan (dari detect_scenes) agar perpindahan kamera snap tajam antar pembicara."},"model":{"type":"STRING","enum":["tiny","base","small","medium","large-v3-turbo"],"description":"Untuk transcribe: model faster-whisper CPU int8 (default 'small'; gunakan 'medium' atau 'large-v3-turbo' untuk akurasi maksimal podcast Indonesia/bising)."},"language":{"type":"STRING","description":"Opsional kode bahasa ISO (mis. 'id', 'en'). Isi 'id' bila jelas bahasa Indonesia; kosongkan untuk deteksi otomatis."},"initialPrompt":{"type":"STRING","description":"Opsional konteks/petunjuk kosakata untuk transcribe (nama host/tamu, topik podcast, istilah khusus/brand, atau ejaan bahasa gaul) agar ejaan jauh lebih akurat."},"proofreadWithAi":{"type":"BOOLEAN","description":"Untuk transcribe: otomatis dengarkan audio MP3 asli via Gemini untuk mengoreksi salah dengar, bahasa gaul, nama, dan tanda baca sambil mempertahankan timestamp presisi Whisper (default true)."},"censorProfanity":{"type":"BOOLEAN","description":"Untuk transcribe (default true): Gemini otomatis mendeteksi kata kasar/umpatan secara kontekstual dalam bahasa apa pun (tanpa daftar kata kaku) dan menyensornya sebagian dengan 1–2 tanda bintang '*' (mis. 'gob*ok'/'go**ok') sambil tetap mentranskrip/menerjemahkan kata beserta timestamp aslinya — tidak dihapus dan tidak disensor seluruh huruf."},"startSec":{"type":"NUMBER","description":"Awal rentang detik (detect_scenes/track_faces/analyze_audio_beats/transcribe/cut_clip/precomposite_grid/isolate_subject)."},"endSec":{"type":"NUMBER","description":"Akhir rentang detik (detect_scenes/track_faces/analyze_audio_beats/transcribe/cut_clip/precomposite_grid/isolate_subject)."},"maxBeats":{"type":"INTEGER","description":"Untuk analyze_audio_beats: batas maksimal beat markers yang dikembalikan (default 180)."},"maxPeaks":{"type":"INTEGER","description":"Untuk analyze_audio_beats: batas maksimal puncak energi RMS (default 40)."},"writeCaptionsTs":{"type":"BOOLEAN","description":"Untuk transcribe: tulis hasil timestamp ke src/remotion/captions.ts (audioPath='')."},"shiftByStartSec":{"type":"BOOLEAN","description":"Untuk transcribe: geser timestamp mundur sebesar startSec agar mulai dari 0."},"targetCaptionsPath":{"type":"STRING","description":"Opsional path tujuan captions TS di bawah src/remotion/ (default 'src/remotion/captions.ts')."},"outputName":{"type":"STRING","description":"Untuk cut_clip/precomposite_grid/isolate_subject: nama file output di public/clips/ (mis. 'clip_01.mp4' atau 'clip_01_fg.webm')."},"segments":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startSec":{"type":"NUMBER"},"endSec":{"type":"NUMBER"}},"required":["startSec","endSec"]},"description":"Untuk cut_clip: daftar segmen [startSec, endSec] yang digabung (jump-cut)."},"faces":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"x":{"type":"NUMBER"},"y":{"type":"NUMBER"},"w":{"type":"NUMBER"},"h":{"type":"NUMBER"}},"required":["x","y","w","h"]},"description":"Untuk precomposite_grid: 2-3 bounding box wajah ternormalisasi (0..1) dari track_faces untuk dibakar menjadi 1 MP4 grid."},"layout":{"type":"STRING","enum":["grid-2","grid-3"],"description":"Untuk precomposite_grid: mode split-screen grid (default 'grid-3' bila >= 3 wajah)."},"targetWidth":{"type":"INTEGER","description":"Untuk precomposite_grid: lebar output target (default 1080)."},"targetHeight":{"type":"INTEGER","description":"Untuk precomposite_grid: tinggi output target (default 1920)."},"trimSilences":{"type":"BOOLEAN","description":"Untuk cut_clip dengan startSec/endSec: otomatis buang jeda hening sebelum memotong."},"fps":{"type":"INTEGER","description":"Target frame rate CFR output (default 30)."},"normalizeLoudness":{"type":"BOOLEAN","description":"Normalisasi audio ke targetLufs via loudnorm (default true)."},"targetLufs":{"type":"NUMBER","description":"Target loudness LUFS (default -14)."},"makeProxy":{"type":"BOOLEAN","description":"Buat proxy preview ringan 480px di public/clips/<out>_proxy.mp4/.webm (default true agar URL preview lancar tanpa buffering; render MP4 final tetap Full HD)."},"maxWidth":{"type":"INTEGER","description":"Opsional batas lebar maksimum output video (320-3840; isolate_subject maks 1920)."},"colorGrade":{"type":"OBJECT","properties":{"contrast":{"type":"NUMBER"},"saturate":{"type":"NUMBER"},"brightness":{"type":"NUMBER"}},"description":"Opsional untuk cut_clip: bake eq color grade langsung via FFmpeg (bebas biaya CPU CSS filter di Remotion; set colorGrade.baked=true di EDL)."},"audioFx":{"type":"STRING","enum":["none","radio-eq","dramatic-echo","podcast-warm","deep-voice","chipmunk","megaphone","hall-reverb","underwater-muffled"],"description":"Opsional untuk cut_clip: preset polish audio FFmpeg (radio-eq, dramatic-echo, podcast-warm, deep-voice, chipmunk, megaphone, hall-reverb, underwater-muffled)."},"videoFilterPreset":{"type":"STRING","enum":["none","bw-dramatic","sepia-vintage","high-contrast-news","rgb-split","film-grain","vhs-retro","crisp-sharpen","duotone-cobalt","duotone-crimson","dreamy-soft"],"description":"Opsional untuk cut_clip: bake efek visual FFmpeg CPU-safe langsung ke klip (bw-dramatic, sepia-vintage, high-contrast-news, rgb-split, film-grain, vhs-retro, crisp-sharpen, duotone-cobalt, duotone-crimson, dreamy-soft)."},"lookPreset":{"type":"STRING","enum":["none","teal-orange-subtle","clean-editorial-warm","crisp-tech-cool","film-matte","golden-hour-glow","moody-emerald","warm-sepia-matte","high-fashion-bw"],"description":"Opsional untuk cut_clip: bake finishing color look sinematik CPU-safe via FFmpeg colorbalance/curves."},"lutPreset":{"type":"STRING","enum":["kodak-2383","fuji-eternal","teal-orange-cinema","moody-noir","golden-hour","warm-documentary","clean-saas-crisp","vintage-polaroid","cyber-cool-night","editorial-matte","horror-desat-cold","bleach-bypass"],"description":"Opsional untuk cut_clip: 12 preset 3D LUT (.cube 17x17x17) built-in yang di-generate otomatis di VM (lihat src/remotion/lutCatalog.ts) dan di-bake dalam 1 pass lut3d."},"lutIntensity":{"type":"NUMBER","description":"Opsional untuk cut_clip: kekuatan pencampuran lutPreset 0.0-1.0 (default 1.0)."},"lutPath":{"type":"STRING","description":"Opsional untuk cut_clip: path file 3D LUT .cube custom di dalam ~/adam-app atau ~/.adam-media (atau 'builtin:<id>' untuk lutPreset built-in)."},"voiceCleanup":{"type":"BOOLEAN","description":"Opsional untuk cut_clip: bersihkan vokal (afftdn + highpass 80Hz + compressor + de-harsh) sebelum loudnorm."},"speedFactor":{"type":"NUMBER","description":"Opsional untuk cut_clip: bake perubahan kecepatan video/audio 0.25-4.0 (setpts + chained atempo)."}},"required":["action"]}""",
-    )
+    override fun declaration(caps: HarnessCapabilities): JSONObject {
+        val audioFxEnum = JSONArray(RemotionLutCatalog.SUPPORTED_AUDIO_FX_PRESETS).toString()
+        val videoFxEnum = JSONArray(RemotionLutCatalog.SUPPORTED_VIDEO_FILTER_PRESETS).toString()
+        val lookEnum = JSONArray(RemotionLutCatalog.SUPPORTED_LOOK_PRESETS).toString()
+        val lutEnum = JSONArray(RemotionLutCatalog.SUPPORTED_LUT_IDS).toString()
+        return toolDecl(
+            "sandbox_video_clipper",
+            "Bridge video mentah (streaming multipart upload hingga 200 MB ke \$HOME/.adam-media di Daytona VM) & mesin clipper FFmpeg Pro + faster-whisper + PySceneDetect + MediaPipe: probe, detect_scenes, track_faces, analyze_audio_beats, transcribe, cut_clip (24 LUT 3D, 20 filter, 16 look, 16 audio FX, transformasi flip/rotate/vignette/denoise/fade/reverse/blurBackdropFill), precomposite_grid, isolate_subject, extract_frame, export_gif, dan stabilize_clip.",
+            """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["list_attachments","upload_attachment","list_vm_media","probe","detect_scenes","track_faces","analyze_audio_beats","transcribe","cut_clip","precomposite_grid","isolate_subject","extract_frame","export_gif","stabilize_clip"],"description":"Aksi clipper yang dijalankan. Gunakan extract_frame untuk snapshot JPG/PNG B-roll, export_gif untuk GIF loop palettegen, stabilize_clip untuk stabilisasi kamera deshake, analyze_audio_beats untuk BPM/beat markers, dan isolate_subject untuk cutout VP9 alpha."},"attachmentId":{"type":"STRING","description":"Untuk upload_attachment: ID lampiran video dari pesan user (otomatis jika hanya ada 1 video)."},"remotePath":{"type":"STRING","description":"Path absolut di ${'$'}HOME/.adam-media/... atau relatif .adam-media/... / public/clips/..."},"genreProfile":{"type":"STRING","enum":["education","meme","podcast","cinematic"],"description":"Opsional untuk probe/cut_clip: menentukan ambang silence default (meme=0.20s, podcast=0.35s, education=0.45s, cinematic=0.90s)."},"noiseDb":{"type":"NUMBER","description":"Untuk probe: ambang kebisingan silencedetect dB (default -32)."},"minSilenceSec":{"type":"NUMBER","description":"Untuk probe: durasi hening minimal detik (override genreProfile)."},"paddingSec":{"type":"NUMBER","description":"Padding lembut di sekitar potongan hening (default 0.08 detik)."},"threshold":{"type":"NUMBER","description":"Untuk detect_scenes: ambang ContentDetector PySceneDetect 5-90 (default 27). Untuk isolate_subject: ambang mask segmentasi 0.15-0.85 (default 0.5)."},"minSceneLenSec":{"type":"NUMBER","description":"Untuk detect_scenes: durasi adegan minimal detik (default 0.6)."},"sampleFps":{"type":"NUMBER","description":"Untuk track_faces: laju sampling MediaPipe 1-10 fps (default 3.0)."},"minConfidence":{"type":"NUMBER","description":"Untuk track_faces: ambang kepercayaan wajah 0.15-0.95 (default 0.5)."},"emaAlpha":{"type":"NUMBER","description":"Untuk track_faces: faktor EMA smoothing 0.05-1.0 (default 0.24)."},"deadzoneX":{"type":"NUMBER","description":"Untuk track_faces: deadzone horizontal 0-0.25 agar kamera tidak goyang (default 0.045)."},"deadzoneY":{"type":"NUMBER","description":"Untuk track_faces: deadzone vertikal 0-0.25 (default 0.06)."},"sceneCutTimesSec":{"type":"ARRAY","items":{"type":"NUMBER"},"description":"Untuk track_faces: daftar detik potongan adegan (dari detect_scenes) agar perpindahan kamera snap tajam antar pembicara."},"model":{"type":"STRING","enum":["tiny","base","small","medium","large-v3-turbo"],"description":"Untuk transcribe: model faster-whisper CPU int8 (default 'small'; gunakan 'medium' atau 'large-v3-turbo' untuk akurasi maksimal podcast Indonesia/bising)."},"language":{"type":"STRING","description":"Opsional kode bahasa ISO (mis. 'id', 'en')."},"initialPrompt":{"type":"STRING","description":"Opsional konteks/petunjuk kosakata untuk transcribe (nama host/tamu, istilah khusus/brand)."},"proofreadWithAi":{"type":"BOOLEAN","description":"Untuk transcribe: otomatis dengarkan audio MP3 asli via Gemini untuk koreksi ejaan & tanda baca sambil menjaga timestamp Whisper (default true)."},"censorProfanity":{"type":"BOOLEAN","description":"Untuk transcribe (default true): sensor kontekstual kata kasar 1-2 huruf tengah dengan '*'."},"startSec":{"type":"NUMBER","description":"Awal rentang detik (detect_scenes/track_faces/analyze_audio_beats/transcribe/cut_clip/precomposite_grid/isolate_subject/extract_frame/export_gif)."},"endSec":{"type":"NUMBER","description":"Akhir rentang detik (detect_scenes/track_faces/analyze_audio_beats/transcribe/cut_clip/precomposite_grid/isolate_subject/export_gif)."},"timesSec":{"type":"ARRAY","items":{"type":"NUMBER"},"description":"Untuk extract_frame: daftar detik snapshot (maks 24 frame) ke public/assets/<outputName>_XX.<fmt>."},"imageFormat":{"type":"STRING","enum":["jpg","png"],"description":"Untuk extract_frame: format gambar output (default 'jpg')."},"gifWidth":{"type":"INTEGER","description":"Untuk export_gif: lebar GIF 160-1280px (default 480)."},"gifFps":{"type":"INTEGER","description":"Untuk export_gif: frame rate GIF 5-25fps (default 12)."},"maxBeats":{"type":"INTEGER","description":"Untuk analyze_audio_beats: batas maksimal beat markers (default 180)."},"maxPeaks":{"type":"INTEGER","description":"Untuk analyze_audio_beats: batas maksimal puncak energi RMS (default 40)."},"writeCaptionsTs":{"type":"BOOLEAN","description":"Untuk transcribe: tulis hasil timestamp ke src/remotion/captions.ts (audioPath='')."},"shiftByStartSec":{"type":"BOOLEAN","description":"Untuk transcribe: geser timestamp mundur sebesar startSec agar mulai dari 0."},"targetCaptionsPath":{"type":"STRING","description":"Opsional path tujuan captions TS di bawah src/remotion/ (default 'src/remotion/captions.ts')."},"outputName":{"type":"STRING","description":"Nama file output di public/clips/ (atau prefix di public/assets/ untuk extract_frame)."},"segments":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startSec":{"type":"NUMBER"},"endSec":{"type":"NUMBER"}},"required":["startSec","endSec"]},"description":"Untuk cut_clip: daftar segmen [startSec, endSec] yang digabung (jump-cut)."},"faces":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"x":{"type":"NUMBER"},"y":{"type":"NUMBER"},"w":{"type":"NUMBER"},"h":{"type":"NUMBER"}},"required":["x","y","w","h"]},"description":"Untuk precomposite_grid: 2-3 bounding box wajah ternormalisasi (0..1) dari track_faces."},"layout":{"type":"STRING","enum":["grid-2","grid-3"],"description":"Untuk precomposite_grid: mode split-screen grid (default 'grid-3' bila >= 3 wajah)."},"targetWidth":{"type":"INTEGER","description":"Lebar target untuk precomposite_grid atau cut_clip(blurBackdropFill=true) (default 1080)."},"targetHeight":{"type":"INTEGER","description":"Tinggi target untuk precomposite_grid atau cut_clip(blurBackdropFill=true) (default 1920)."},"trimSilences":{"type":"BOOLEAN","description":"Untuk cut_clip dengan startSec/endSec: otomatis buang jeda hening sebelum memotong."},"fps":{"type":"INTEGER","description":"Target frame rate CFR output (default 30)."},"normalizeLoudness":{"type":"BOOLEAN","description":"Normalisasi audio ke targetLufs via loudnorm (default true)."},"targetLufs":{"type":"NUMBER","description":"Target loudness LUFS (default -14)."},"makeProxy":{"type":"BOOLEAN","description":"Buat proxy preview ringan 480px di public/clips/<out>_proxy.mp4/.webm (default true)."},"maxWidth":{"type":"INTEGER","description":"Opsional batas lebar maksimum output video (320-3840; extract_frame 160-3840; isolate_subject maks 1920)."},"colorGrade":{"type":"OBJECT","properties":{"contrast":{"type":"NUMBER"},"saturate":{"type":"NUMBER"},"brightness":{"type":"NUMBER"}},"description":"Opsional untuk cut_clip: bake eq color grade langsung via FFmpeg."},"audioFx":{"type":"STRING","enum":$audioFxEnum,"description":"Opsional untuk cut_clip: 16 preset audio FX FFmpeg."},"videoFilterPreset":{"type":"STRING","enum":$videoFxEnum,"description":"Opsional untuk cut_clip: 20 preset filter visual FFmpeg CPU-safe."},"lookPreset":{"type":"STRING","enum":$lookEnum,"description":"Opsional untuk cut_clip: 16 preset finishing color look sinematik FFmpeg."},"lutPreset":{"type":"STRING","enum":$lutEnum,"description":"Opsional untuk cut_clip: 24 preset 3D LUT (.cube 17x17x17) built-in (lihat src/remotion/lutCatalog.ts)."},"lutIntensity":{"type":"NUMBER","description":"Opsional untuk cut_clip: kekuatan pencampuran lutPreset 0.0-1.0 (default 1.0)."},"lutPath":{"type":"STRING","description":"Opsional untuk cut_clip: path file 3D LUT .cube custom di dalam ~/adam-app atau ~/.adam-media (atau 'builtin:<id>')."},"voiceCleanup":{"type":"BOOLEAN","description":"Opsional untuk cut_clip: bersihkan vokal (afftdn + highpass 80Hz + compressor + de-harsh) sebelum loudnorm."},"speedFactor":{"type":"NUMBER","description":"Opsional untuk cut_clip: bake perubahan kecepatan video/audio 0.25-4.0 (setpts + chained atempo)."},"flipH":{"type":"BOOLEAN","description":"Opsional untuk cut_clip: mirror horizontal (hflip)."},"flipV":{"type":"BOOLEAN","description":"Opsional untuk cut_clip: balik vertikal (vflip)."},"rotateDeg":{"type":"INTEGER","enum":[0,90,180,270,-90],"description":"Opsional untuk cut_clip: rotasi video 90/180/270 derajat (transpose/flip)."},"vignette":{"type":"NUMBER","description":"Opsional untuk cut_clip: intensitas vignette tepi gelap 0.0-1.0."},"denoiseVideo":{"type":"BOOLEAN","description":"Opsional untuk cut_clip: kurangi noise/grain kamera via FFmpeg hqdn3d."},"fadeInSec":{"type":"NUMBER","description":"Opsional untuk cut_clip: fade-in video & audio (detik, 0-10)."},"fadeOutSec":{"type":"NUMBER","description":"Opsional untuk cut_clip: fade-out video & audio (detik, 0-10)."},"reverse":{"type":"BOOLEAN","description":"Opsional untuk cut_clip: putar balik video & audio (reverse/areverse)."},"blurBackdropFill":{"type":"BOOLEAN","description":"Opsional untuk cut_clip: bake latar blur rasio penuh (mis. 16:9→9:16 tanpa bar hitam) menggunakan targetWidth/targetHeight (default 1080×1920)."}},"required":["action"]}""",
+        )
+    }
 
     override suspend fun execute(
         toolName: String,
@@ -139,6 +156,9 @@ internal object SandboxVideoClipperTool : HarnessTool {
             "cut_clip" -> handleCutClip(args, ctx)
             "precomposite_grid" -> handlePrecompositeGrid(args, ctx)
             "isolate_subject" -> handleIsolateSubject(args, ctx)
+            "extract_frame" -> handleExtractFrame(args, ctx)
+            "export_gif" -> handleExportGif(args, ctx)
+            "stabilize_clip" -> handleStabilizeClip(args, ctx)
             else -> AgentToolResult(
                 false,
                 JSONObject().put("ok", false).put("error", "Action sandbox_video_clipper tidak dikenal: $action"),
@@ -667,6 +687,41 @@ internal object SandboxVideoClipperTool : HarnessTool {
         } else {
             null
         }
+        val flipH = args.optBoolean("flipH", false)
+        val flipV = args.optBoolean("flipV", false)
+        val rotateDeg = args.optInt("rotateDeg", 0)
+        val vignette = if (args.has("vignette") && !args.isNull("vignette")) {
+            args.optDouble("vignette", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+        } else {
+            0.0
+        }
+        val denoiseVideo = args.optBoolean("denoiseVideo", false)
+        val fadeInSec = if (args.has("fadeInSec") && !args.isNull("fadeInSec")) {
+            args.optDouble("fadeInSec", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 10.0) ?: 0.0
+        } else {
+            0.0
+        }
+        val fadeOutSec = if (args.has("fadeOutSec") && !args.isNull("fadeOutSec")) {
+            args.optDouble("fadeOutSec", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 10.0) ?: 0.0
+        } else {
+            0.0
+        }
+        val reverse = args.optBoolean("reverse", false)
+        val blurBackdropFill = args.optBoolean("blurBackdropFill", false)
+        val targetWidth = if (blurBackdropFill) {
+            args.optInt("targetWidth", 1080).coerceIn(320, 3840)
+        } else if (args.has("targetWidth") && !args.isNull("targetWidth")) {
+            args.optInt("targetWidth", 0).takeIf { it >= 320 }
+        } else {
+            null
+        }
+        val targetHeight = if (blurBackdropFill) {
+            args.optInt("targetHeight", 1920).coerceIn(320, 3840)
+        } else if (args.has("targetHeight") && !args.isNull("targetHeight")) {
+            args.optInt("targetHeight", 0).takeIf { it >= 320 }
+        } else {
+            null
+        }
 
         val (ws, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
         val daytona = ctx.runtime.daytonaClient
@@ -743,6 +798,17 @@ internal object SandboxVideoClipperTool : HarnessTool {
             lutIntensity = lutIntensity,
             voiceCleanup = voiceCleanup,
             speedFactor = speedFactor,
+            flipH = flipH,
+            flipV = flipV,
+            rotateDeg = rotateDeg,
+            vignette = vignette,
+            denoiseVideo = denoiseVideo,
+            fadeInSec = fadeInSec,
+            fadeOutSec = fadeOutSec,
+            reverse = reverse,
+            blurBackdropFill = blurBackdropFill,
+            targetWidth = targetWidth,
+            targetHeight = targetHeight,
             apiKey = settings.daytonaApiKey,
             apiUrl = settings.daytonaApiUrl,
         ).getOrElse { return err("Potong klip gagal: ${it.message}") }
@@ -793,6 +859,15 @@ internal object SandboxVideoClipperTool : HarnessTool {
         if (cut.lutApplied) out.put("lutApplied", true)
         if (voiceCleanup) out.put("voiceCleanup", true)
         if (speedFactor != null) out.put("speedFactor", speedFactor)
+        if (flipH) out.put("flipH", true)
+        if (flipV) out.put("flipV", true)
+        if (rotateDeg != 0) out.put("rotateDeg", rotateDeg)
+        if (vignette > 0.01) out.put("vignette", vignette)
+        if (denoiseVideo) out.put("denoiseVideo", true)
+        if (fadeInSec >= 0.05) out.put("fadeInSec", fadeInSec)
+        if (fadeOutSec >= 0.05) out.put("fadeOutSec", fadeOutSec)
+        if (reverse) out.put("reverse", true)
+        if (blurBackdropFill) out.put("blurBackdropFill", true)
         if (!cut.proxyRelPath.isNullOrBlank()) {
             out.put("proxyRelPath", cut.proxyRelPath)
             out.put("proxyStaticFileArg", cut.proxyRelPath.removePrefix("public/"))
@@ -1165,6 +1240,158 @@ internal object SandboxVideoClipperTool : HarnessTool {
                 .put("durationSec", res.durationSec)
                 .put("outputSizeBytes", res.outputSizeBytes)
                 .put("summary", "Subject cutout siap → ${res.outputRelPath} (${res.width}×${res.height}, ${res.frameCount}f, ${res.durationSec}s)"),
+        )
+    }
+
+    private suspend fun handleExtractFrame(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val remotePath = args.optString("remotePath", "").trim()
+        if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
+        val timesArr = args.optJSONArray("timesSec")
+        val times: List<Double> = if (timesArr != null && timesArr.length() > 0) {
+            buildList {
+                for (i in 0 until timesArr.length()) {
+                    val t = timesArr.optDouble(i, Double.NaN)
+                    if (t.isFinite() && t >= 0.0) add(t)
+                }
+            }
+        } else if (args.has("startSec") && !args.isNull("startSec")) {
+            val t = args.optDouble("startSec", Double.NaN)
+            if (t.isFinite() && t >= 0.0) listOf(t) else emptyList()
+        } else {
+            listOf(0.5)
+        }
+        if (times.isEmpty()) return err("Berikan 'timesSec' atau 'startSec' yang valid (>= 0).")
+        val prefix = sanitizeAssetImagePrefix(args.optString("outputName"), "frame")
+        val rawFormat = args.optString("imageFormat", "jpg").trim().lowercase(Locale.US).ifBlank { "jpg" }
+        val imageFormat = when (rawFormat) {
+            "jpg", "jpeg" -> "jpg"
+            "png" -> "png"
+            else -> return err("imageFormat tidak didukung: '$rawFormat'. Pilihan valid: jpg atau png.")
+        }
+        val maxWidth = if (args.has("maxWidth") && !args.isNull("maxWidth")) args.optInt("maxWidth", 0).takeIf { it >= 160 } else null
+
+        val (ws, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        ctx.onStatus("Mengekstrak ${times.size} frame dari ${remotePath.substringAfterLast('/')}…")
+        val res = ctx.runtime.daytonaClient.extractFramesInSandbox(
+            sandboxId = sandboxId,
+            remotePath = remotePath,
+            outputPrefix = prefix,
+            timesSec = times,
+            imageFormat = imageFormat,
+            maxWidth = maxWidth,
+            apiKey = ctx.settings.daytonaApiKey,
+            apiUrl = ctx.settings.daytonaApiUrl,
+        ).getOrElse { return err("extract_frame gagal: ${it.message}") }
+
+        val nextTree = (ws.vmFileTree + res.frames.map { it.relPath }).distinct().sorted()
+        ctx.onWorkspaceUpdate(ws.copy(daytonaSandboxId = sandboxId, vmBacked = true, vmFileTree = nextTree))
+
+        val framesJson = JSONArray()
+        res.frames.forEach { f ->
+            framesJson.put(
+                JSONObject()
+                    .put("relPath", f.relPath)
+                    .put("staticFileArg", f.relPath.removePrefix("public/"))
+                    .put("timeSec", f.timeSec)
+                    .put("sizeBytes", f.sizeBytes)
+                    .put("width", f.width)
+                    .put("height", f.height),
+            )
+        }
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "extract_frame")
+                .put("frames", framesJson)
+                .put("count", res.frames.size)
+                .put("summary", "${res.frames.size} frame diekstrak ke public/assets/ ($imageFormat)."),
+        )
+    }
+
+    private suspend fun handleExportGif(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val remotePath = args.optString("remotePath", "").trim()
+        if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
+        val outputName = sanitizeGifOutputName(args.optString("outputName"), "clip_loop")
+        val outputRelPath = "public/clips/$outputName"
+        val startSec = if (args.has("startSec") && !args.isNull("startSec")) args.optDouble("startSec", 0.0) else 0.0
+        val endSec = if (args.has("endSec") && !args.isNull("endSec")) args.optDouble("endSec", Double.NaN).takeIf { it.isFinite() } else null
+        val gifWidth = args.optInt("gifWidth", 480).coerceIn(160, 1280)
+        val gifFps = args.optInt("gifFps", 12).coerceIn(5, 25)
+
+        val (ws, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        ctx.onStatus("Mengekspor GIF $outputName (${gifWidth}px @ ${gifFps}fps)…")
+        val res = ctx.runtime.daytonaClient.exportGifInSandbox(
+            sandboxId = sandboxId,
+            remotePath = remotePath,
+            outputRelPath = outputRelPath,
+            startSec = startSec,
+            endSec = endSec,
+            width = gifWidth,
+            fps = gifFps,
+            apiKey = ctx.settings.daytonaApiKey,
+            apiUrl = ctx.settings.daytonaApiUrl,
+        ).getOrElse { return err("export_gif gagal: ${it.message}") }
+
+        val nextTree = (ws.vmFileTree + res.outputRelPath).distinct().sorted()
+        ctx.onWorkspaceUpdate(ws.copy(daytonaSandboxId = sandboxId, vmBacked = true, vmFileTree = nextTree))
+
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "export_gif")
+                .put("outputRelPath", res.outputRelPath)
+                .put("staticFileArg", res.outputRelPath.removePrefix("public/"))
+                .put("outputSizeBytes", res.outputSizeBytes)
+                .put("durationSec", res.durationSec)
+                .put("width", res.width)
+                .put("height", res.height)
+                .put("fps", res.fps)
+                .put("summary", "GIF $outputName siap (${res.width}x${res.height}, ${res.fps}fps, ${StudioFormatUtils.formatBytes(res.outputSizeBytes)})."),
+        )
+    }
+
+    private suspend fun handleStabilizeClip(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val remotePath = args.optString("remotePath", "").trim()
+        if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
+        val outputName = sanitizeClipOutputName(args.optString("outputName"), "clip_stab")
+        val outputRelPath = "public/clips/$outputName"
+        val makeProxy = args.optBoolean("makeProxy", true)
+        val proxyRelPath = if (makeProxy) "public/clips/${outputName.removeSuffix(".mp4")}_proxy.mp4" else null
+        val fps = args.optInt("fps", 30).coerceIn(15, 60)
+
+        val (ws, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        ctx.onStatus("Menstabilkan klip $outputName dengan FFmpeg deshake…")
+        val res = ctx.runtime.daytonaClient.stabilizeClipInSandbox(
+            sandboxId = sandboxId,
+            remotePath = remotePath,
+            outputRelPath = outputRelPath,
+            fps = fps,
+            makeProxy = makeProxy,
+            proxyRelPath = proxyRelPath,
+            apiKey = ctx.settings.daytonaApiKey,
+            apiUrl = ctx.settings.daytonaApiUrl,
+        ).getOrElse { return err("stabilize_clip gagal: ${it.message}") }
+
+        val nextTree = (ws.vmFileTree + listOfNotNull(res.outputRelPath, res.proxyRelPath)).distinct().sorted()
+        ctx.onWorkspaceUpdate(ws.copy(daytonaSandboxId = sandboxId, vmBacked = true, vmFileTree = nextTree))
+
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "stabilize_clip")
+                .put("outputRelPath", res.outputRelPath)
+                .put("staticFileArg", res.outputRelPath.removePrefix("public/"))
+                .put("outputSizeBytes", res.outputSizeBytes)
+                .put("durationSec", res.durationSec)
+                .put("width", res.width)
+                .put("height", res.height)
+                .put("fps", res.fps)
+                .put("hasAudio", res.hasAudio)
+                .put("proxyRelPath", res.proxyRelPath ?: JSONObject.NULL)
+                .put("summary", "Klip stabil $outputName siap (${res.durationSec}s, ${res.width}x${res.height}, ${res.fps}fps)."),
         )
     }
 

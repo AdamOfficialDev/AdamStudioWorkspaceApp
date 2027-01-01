@@ -55,6 +55,11 @@ object RemotionAudioGenerator {
         "comedy-quirky",
         "investigative-tension",
         "motivation-piano-drive",
+        "corporate-clean",
+        "dark-synthwave",
+        "acoustic-warm",
+        "epic-trailer",
+        "ambient-pad",
     )
 
     val SUPPORTED_SFX_STYLES: List<String> = listOf(
@@ -75,6 +80,16 @@ object RemotionAudioGenerator {
         "cinematic-riser",
         "sub-impact",
         "heartbeat-pulse",
+        "swoosh-fast",
+        "glitch-zap",
+        "cash-register",
+        "notification-ping",
+        "page-flip",
+        "keyboard-tap",
+        "alarm-buzz",
+        "clock-tick",
+        "level-up",
+        "error-buzz",
     )
 
     fun normalizeAudioPath(rawPath: String?, kind: String, styleOrName: String, ext: String = "wav"): String {
@@ -378,10 +393,15 @@ object RemotionAudioGenerator {
         val pcm = ShortArray(totalSamples)
 
         val bpm = when (cleanStyle) {
+            "ambient-pad" -> 72.0
             "lofi-chill" -> 86.0
             "investigative-tension" -> 92.0
+            "acoustic-warm" -> 94.0
             "cinematic-rise" -> 96.0
+            "epic-trailer" -> 104.0
             "motivation-piano-drive" -> 110.0
+            "corporate-clean" -> 116.0
+            "dark-synthwave" -> 118.0
             "upbeat-pop" -> 124.0
             "comedy-quirky" -> 128.0
             else -> 120.0
@@ -426,6 +446,36 @@ object RemotionAudioGenerator {
                 doubleArrayOf(261.63, 329.63, 392.00, 523.25), // C
                 doubleArrayOf(196.00, 246.94, 293.66, 392.00), // G
             )
+            "corporate-clean" -> listOf(
+                doubleArrayOf(261.63, 329.63, 392.00, 493.88), // Cmaj7
+                doubleArrayOf(196.00, 246.94, 293.66, 440.00), // Gadd9
+                doubleArrayOf(220.00, 261.63, 329.63, 392.00), // Am7
+                doubleArrayOf(174.61, 220.00, 261.63, 392.00), // Fadd9
+            )
+            "dark-synthwave" -> listOf(
+                doubleArrayOf(110.00, 130.81, 164.81, 246.94), // Am(add9)
+                doubleArrayOf(87.31, 130.81, 174.61, 220.00),  // Fmaj7 low
+                doubleArrayOf(98.00, 146.83, 196.00, 246.94),  // G
+                doubleArrayOf(82.41, 123.47, 164.81, 196.00),  // Em
+            )
+            "acoustic-warm" -> listOf(
+                doubleArrayOf(196.00, 246.94, 293.66, 392.00), // G
+                doubleArrayOf(164.81, 196.00, 246.94, 329.63), // Em
+                doubleArrayOf(130.81, 196.00, 261.63, 329.63), // C
+                doubleArrayOf(146.83, 220.00, 293.66, 369.99), // D
+            )
+            "epic-trailer" -> listOf(
+                doubleArrayOf(73.42, 110.00, 146.83, 220.00),  // D5 heavy
+                doubleArrayOf(58.27, 87.31, 116.54, 174.61),   // Bb5
+                doubleArrayOf(65.41, 98.00, 130.81, 196.00),   // C5
+                doubleArrayOf(82.41, 110.00, 164.81, 220.00),  // Asus4/E
+            )
+            "ambient-pad" -> listOf(
+                doubleArrayOf(174.61, 220.00, 261.63, 329.63), // Fmaj7 airy
+                doubleArrayOf(130.81, 196.00, 246.94, 329.63), // Cmaj7
+                doubleArrayOf(196.00, 246.94, 293.66, 392.00), // G6
+                doubleArrayOf(164.81, 220.00, 246.94, 329.63), // Em7
+            )
             else -> listOf(
                 doubleArrayOf(130.81, 196.00, 246.94, 329.63), // Cmaj7
                 doubleArrayOf(110.00, 164.81, 220.00, 261.63), // Am
@@ -441,6 +491,11 @@ object RemotionAudioGenerator {
             "comedy-quirky" -> doubleArrayOf(523.25, 659.25, 587.33, 783.99, 739.99, 783.99, 1046.50, 659.25)
             "investigative-tension" -> doubleArrayOf(440.00, 329.63, 493.88, 329.63, 523.25, 329.63, 493.88, 311.13)
             "motivation-piano-drive" -> doubleArrayOf(440.00, 523.25, 659.25, 880.00, 659.25, 783.99, 880.00, 1046.50)
+            "corporate-clean" -> doubleArrayOf(523.25, 659.25, 783.99, 659.25, 587.33, 783.99, 987.77, 783.99)
+            "dark-synthwave" -> doubleArrayOf(220.00, 261.63, 329.63, 220.00, 246.94, 329.63, 392.00, 329.63)
+            "acoustic-warm" -> doubleArrayOf(392.00, 493.88, 587.33, 493.88, 392.00, 523.25, 659.25, 587.33)
+            "epic-trailer" -> doubleArrayOf(146.83, 220.00, 293.66, 220.00, 146.83, 174.61, 220.00, 293.66)
+            "ambient-pad" -> doubleArrayOf(349.23, 440.00, 523.25, 440.00, 329.63, 392.00, 523.25, 392.00)
             else -> doubleArrayOf(523.25, 659.25, 783.99, 987.77, 783.99, 659.25, 523.25, 392.00)
         }
 
@@ -595,6 +650,7 @@ object RemotionAudioGenerator {
             // Dynamic swell for cinematic & motivation
             val swellGain = when (cleanStyle) {
                 "cinematic-rise" -> 0.55 + 0.45 * (t / safeDur)
+                "epic-trailer" -> 0.62 + 0.38 * (t / safeDur)
                 "motivation-piano-drive" -> 0.78 + 0.22 * (t / safeDur)
                 else -> 1.0
             }
@@ -655,7 +711,7 @@ object RemotionAudioGenerator {
     }
 
     /**
-     * Returns all 24 pre-bundled starter WAV tracks (7 genre BGMs + 17 punchline/news/cinematic SFX)
+     * Returns all 39 pre-bundled starter WAV tracks (12 genre BGMs + 27 pro SFX)
      * as `public/audio/ *.wav` -> data URI map, cached lazily so project scaffolding is instant.
      */
     fun getStarterAudioBundle(): Map<String, String> = starterAudioBundleCache
@@ -667,14 +723,19 @@ object RemotionAudioGenerator {
     ): GeneratedRemotionAudio {
         val cleanStyle = style.trim().lowercase().ifBlank { "whoosh" }
         val durationSec = when (cleanStyle) {
-            "typewriter-tick" -> 0.14
-            "pop", "tick" -> 0.24
-            "camera-shutter" -> 0.26
-            "highlight-swish" -> 0.38
+            "typewriter-tick", "keyboard-tap" -> 0.14
+            "clock-tick" -> 0.16
+            "pop", "tick", "swoosh-fast" -> 0.24
+            "camera-shutter", "page-flip" -> 0.26
+            "glitch-zap" -> 0.30
+            "error-buzz" -> 0.34
+            "highlight-swish", "notification-ping" -> 0.38
             "censor-bleep" -> 0.42
+            "cash-register" -> 0.46
             "record-scratch" -> 0.52
-            "chime" -> 0.55
+            "chime", "alarm-buzz" -> 0.55
             "rimshot" -> 0.58
+            "level-up" -> 0.68
             "news-stinger", "sub-impact" -> 0.75
             "bass-drop", "sad-deflate", "heartbeat-pulse" -> 0.85
             "vine-boom" -> 0.95
@@ -823,6 +884,72 @@ object RemotionAudioGenerator {
                         return sin(2.0 * PI * f * localT) * exp(-localT * 18.0) * min(1.0, localT / 0.008)
                     }
                     (beatPulse(t - 0.02, 54.0) * 0.9 + beatPulse(t - 0.24, 48.0) * 0.72) * 0.88
+                }
+                "swoosh-fast" -> {
+                    val bellEnv = sin(PI * norm)
+                    val cutoff = 0.08 + 0.55 * bellEnv
+                    lpState += cutoff * (noise() - lpState)
+                    val air = sin(2.0 * PI * (340.0 + 1250.0 * norm) * t) * 0.22
+                    (lpState * 0.82 + air) * bellEnv * 0.88
+                }
+                "glitch-zap" -> {
+                    val stepFreq = if (((t * 48.0).toInt() % 2) == 0) 980.0 - 600.0 * norm else 220.0 + 1400.0 * norm
+                    phaseAcc += 2.0 * PI * stepFreq / sampleRate
+                    val env = exp(-t * 9.0) * min(1.0, t / 0.003)
+                    (sin(phaseAcc) * 0.65 + noise() * 0.35) * env * 0.80
+                }
+                "cash-register" -> {
+                    val kaching1 = if (t < 0.12) sin(2.0 * PI * 2093.0 * t) * exp(-t * 22.0) * 0.55 else 0.0
+                    val t2 = t - 0.09
+                    val kaching2 = if (t2 >= 0.0) (sin(2.0 * PI * 2637.0 * t2) * 0.6 + sin(2.0 * PI * 3951.0 * t2) * 0.35) * exp(-t2 * 7.5) * 0.78 else 0.0
+                    val drawer = if (t < 0.06) noise() * exp(-t * 48.0) * 0.35 else 0.0
+                    (kaching1 + kaching2 + drawer) * 0.82
+                }
+                "notification-ping" -> {
+                    val env1 = exp(-t * 14.0) * min(1.0, t / 0.005)
+                    val t2 = t - 0.08
+                    val n2 = if (t2 >= 0.0) sin(2.0 * PI * 1318.5 * t2) * exp(-t2 * 10.0) * 0.68 else 0.0
+                    (sin(2.0 * PI * 880.0 * t) * env1 * 0.55 + n2) * 0.80
+                }
+                "page-flip" -> {
+                    lpState += 0.32 * (noise() - lpState)
+                    val env = sin(PI * norm) * exp(-t * 4.5)
+                    lpState * env * 0.92
+                }
+                "keyboard-tap" -> {
+                    val env = exp(-t * 95.0) * min(1.0, t / 0.002)
+                    val body = sin(2.0 * PI * 1750.0 * t) * 0.35 + sin(2.0 * PI * 620.0 * t) * 0.30
+                    (body + noise() * 0.55) * env * 0.76
+                }
+                "alarm-buzz" -> {
+                    val pulse = if ((t * 12.0).toInt() % 2 == 0) 1.0 else 0.15
+                    val tone = sin(2.0 * PI * 880.0 * t) * 0.6 + sin(2.0 * PI * 1760.0 * t) * 0.28
+                    tone * pulse * min(1.0, t / 0.01) * 0.68
+                }
+                "clock-tick" -> {
+                    val env = exp(-t * 88.0) * min(1.0, t / 0.002)
+                    (sin(2.0 * PI * 2400.0 * t) * 0.5 + noise() * 0.4) * env * 0.72
+                }
+                "level-up" -> {
+                    val noteFreq = when {
+                        t < 0.12 -> 523.25
+                        t < 0.24 -> 659.25
+                        t < 0.36 -> 783.99
+                        else -> 1046.50
+                    }
+                    val localT = when {
+                        t < 0.12 -> t
+                        t < 0.24 -> t - 0.12
+                        t < 0.36 -> t - 0.24
+                        else -> t - 0.36
+                    }
+                    val env = exp(-localT * (if (t >= 0.36) 5.5 else 11.0)) * min(1.0, localT / 0.006)
+                    (sin(2.0 * PI * noteFreq * t) * 0.7 + sin(2.0 * PI * noteFreq * 2.0 * t) * 0.25) * env * 0.78
+                }
+                "error-buzz" -> {
+                    val gate = if (t < 0.14 || (t in 0.18..0.32)) 1.0 else 0.0
+                    val buzz = sin(2.0 * PI * 155.0 * t) * 0.55 + sin(2.0 * PI * 232.0 * t) * 0.40
+                    buzz * gate * min(1.0, t / 0.006) * 0.78
                 }
                 else -> {
                     // whoosh: smooth swept lowpass noise + subtle air tone

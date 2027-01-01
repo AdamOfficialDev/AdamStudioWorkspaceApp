@@ -3078,6 +3078,98 @@ export const VideoEffectOverlay: React.FC<VideoEffectOverlayProps> = ({
     );
   }
 
+  if (effect.kind === 'cool-noir') {
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          backgroundColor: '#0f172a',
+          opacity: fade * strength * 0.24,
+        }}
+      />
+    );
+  }
+
+  if (effect.kind === 'warm-amber-glow') {
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          backgroundColor: '#d97706',
+          opacity: fade * strength * 0.16,
+        }}
+      />
+    );
+  }
+
+  if (effect.kind === 'vignette-dramatic') {
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          background: `radial-gradient(circle at 50% 48%, transparent 32%, rgba(0, 0, 0, ${(0.82 * strength).toFixed(2)}) 94%)`,
+          opacity: fade,
+        }}
+      />
+    );
+  }
+
+  if (effect.kind === 'strobe-flash') {
+    const beat = localFrame % 6;
+    if (beat >= 2) {
+      return null;
+    }
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          backgroundColor: '#ffffff',
+          opacity: fade * strength * (beat === 0 ? 0.32 : 0.14),
+        }}
+      />
+    );
+  }
+
+  if (effect.kind === 'heartbeat-zoom') {
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          boxShadow: `inset 0 0 ${Math.round(baseUnit * 0.08)}px rgba(225, 29, 72, ${(0.38 * strength).toFixed(2)})`,
+          opacity: fade,
+        }}
+      />
+    );
+  }
+
+  if (effect.kind === 'letterbox-cinematic') {
+    const barPct = (11.5 * fade * strength).toFixed(2);
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none' }}>
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: `${barPct}%`,
+            backgroundColor: '#000000',
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: `${barPct}%`,
+            backgroundColor: '#000000',
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
   if (!labelText) {
     return null;
   }

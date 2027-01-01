@@ -67,7 +67,7 @@ class TokenOptimizationHarnessTest {
             "WARNA SOLID-FIRST",
             "backdropFilter",
             "16 `STYLE_ARCHETYPES`",
-            "24 ASET SIAP PAKAI",
+            "39 ASET SIAP PAKAI",
             "kodak-2383",
             "rgb-split",
             "deep-voice",

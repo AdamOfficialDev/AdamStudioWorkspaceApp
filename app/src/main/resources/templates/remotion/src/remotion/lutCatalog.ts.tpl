@@ -8,7 +8,7 @@ export interface BuiltinLutPresetEntry {
 }
 
 /**
- * 12 built-in 3D LUT (.cube) presets generated on-the-fly in Daytona VM when passed
+ * 24 built-in 3D LUT (.cube) presets generated on-the-fly in Daytona VM when passed
  * to `sandbox_video_clipper(action="cut_clip", lutPreset="<id>", lutIntensity=0.85)`.
  * Baked in a single fast FFmpeg `lut3d` pass with zero runtime CPU cost in Remotion.
  */
@@ -25,6 +25,18 @@ export const BUILTIN_LUT_CATALOG: readonly BuiltinLutPresetEntry[] = [
   { id: 'editorial-matte', label: 'Editorial Matte', mood: 'Magazine matte tone curve with restrained greens and crisp ink', genres: ['editorial-poster-cutout', 'vox-visual-essay', 'podcast'] },
   { id: 'horror-desat-cold', label: 'Cold Suspense', mood: 'Desaturated steel teal-green shadows for tension and news', genres: ['politics-news', 'debate', 'investigative'] },
   { id: 'bleach-bypass', label: 'Bleach Bypass', mood: 'Gritty high-contrast silver retention with muted saturation', genres: ['cinematic', 'motivation', 'politics-news'] },
+  { id: 'kodak-portra-400', label: 'Kodak Portra 400', mood: 'Airy pastel film stock with flattering warm natural skin tones', genres: ['podcast', 'lifestyle', 'calm-aesthetic'] },
+  { id: 'fuji-velvia-vivid', label: 'Fuji Velvia 50 Vivid', mood: 'Lush saturated slide film with deep greens and vibrant highlights', genres: ['travel', 'storytelling', 'product-promo'] },
+  { id: 'cinestill-800t', label: 'CineStill 800T Night', mood: 'Tungsten cyan-blue shadows with warm amber-red night highlights', genres: ['cinematic', 'dark-parallax-25d', 'velocity-montage'] },
+  { id: 'arri-log-neutral', label: 'ARRI Clean Rec.709', mood: 'Balanced cinema neutral transform with smooth highlight roll-off', genres: ['cinematic', 'education', 'podcast'] },
+  { id: 'fuji-acros-bw', label: 'Fuji Acros 100 B&W', mood: 'Refined monochrome film grain curve with deep rich blacks', genres: ['cinematic', 'editorial-poster-cutout', 'motivation'] },
+  { id: 'wes-pastel', label: 'Pastel Editorial', mood: 'Airy warm yellow-pastel highlights with soft matte shadows', genres: ['paper-collage', 'storytelling', 'calm-aesthetic'] },
+  { id: 'cross-process-y2k', label: 'Cross Process Y2K', mood: 'Retro shifted teal shadows and punchy yellow-magenta highlights', genres: ['meme', 'velocity-montage', 'paper-collage'] },
+  { id: 'cafe-cream-warm', label: 'Cafe Cream Warm', mood: 'Cozy lifted shadows and warm espresso-amber midtones', genres: ['calm-aesthetic', 'podcast', 'lifestyle'] },
+  { id: 'matrix-green-tech', label: 'Tech Green Grade', mood: 'Cool phosphor-emerald shadows with crisp cybernetic contrast', genres: ['dark-saas-motion', 'explainer-tech', 'screencast-demo'] },
+  { id: 'rose-gold-glam', label: 'Rose Gold Glam', mood: 'Warm peach-rose highlights and luminous smooth skin contrast', genres: ['product-promo', 'lifestyle', 'motivation'] },
+  { id: 'arctic-blue-crisp', label: 'Arctic Blue Crisp', mood: 'Glacial crisp whites and airy cool blue shadows for tech & travel', genres: ['explainer-tech', 'screencast-demo', 'product-promo'] },
+  { id: 'sunset-magenta-film', label: 'Sunset Magenta Film', mood: 'Deep plum shadows paired with warm coral-magenta sky highlights', genres: ['velocity-montage', 'storytelling', 'product-promo'] },
 ];
 
 export const BUILTIN_VIDEO_FX_PRESETS: readonly string[] = [
@@ -38,6 +50,35 @@ export const BUILTIN_VIDEO_FX_PRESETS: readonly string[] = [
   'duotone-cobalt',
   'duotone-crimson',
   'dreamy-soft',
+  'vignette-heavy',
+  'cool-slate-news',
+  'warm-halation',
+  'posterize-pop',
+  'night-vision',
+  'negative-invert',
+  'mirror-h',
+  'scanline-crt',
+  'comic-edge',
+  'high-clarity-pop',
+];
+
+export const BUILTIN_LOOK_PRESETS: readonly string[] = [
+  'teal-orange-subtle',
+  'clean-editorial-warm',
+  'crisp-tech-cool',
+  'film-matte',
+  'golden-hour-glow',
+  'moody-emerald',
+  'warm-sepia-matte',
+  'high-fashion-bw',
+  'tokyo-neon',
+  'nordic-cold',
+  'sunset-magenta',
+  'indie-amber',
+  'desert-ochre',
+  'velvet-noir',
+  'broadcast-neutral',
+  'cafe-latte',
 ];
 
 export const BUILTIN_AUDIO_FX_PRESETS: readonly string[] = [
@@ -49,6 +90,14 @@ export const BUILTIN_AUDIO_FX_PRESETS: readonly string[] = [
   'megaphone',
   'hall-reverb',
   'underwater-muffled',
+  'telephone-old',
+  'stadium-pa',
+  'vinyl-lofi',
+  'studio-broadcast',
+  'bass-boost',
+  'de-mud-voice',
+  'robot-flanger',
+  'whisper-soft',
 ];
 
 export function resolveRecommendedLutPreset(genre?: VideoGenreProfile | string): string {
@@ -64,8 +113,13 @@ export function resolveRecommendedLutPreset(genre?: VideoGenreProfile | string):
     case 'debate':
       return 'horror-desat-cold';
     case 'podcast':
+      return 'kodak-portra-400';
     case 'storytelling':
       return 'warm-documentary';
+    case 'calm-aesthetic':
+      return 'cafe-cream-warm';
+    case 'velocity-montage':
+      return 'cinestill-800t';
     case 'explainer-tech':
     case 'dark-saas-motion':
     case 'product-promo':

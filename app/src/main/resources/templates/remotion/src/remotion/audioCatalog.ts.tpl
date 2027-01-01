@@ -73,6 +73,46 @@ export const PREBUNDLED_BGM_LIBRARY: readonly PrebundledAudioEntry[] = [
     genres: ['product-promo', 'meme', 'lifestyle'],
     mood: 'Energetic bright hook and bounce',
   },
+  {
+    id: 'corporate-clean',
+    kind: 'bgm',
+    path: 'audio/bgm-corporate-clean.wav',
+    label: 'Corporate Clean',
+    genres: ['explainer-tech', 'dark-saas-motion', 'product-promo'],
+    mood: 'Optimistic modern brand presentation groove',
+  },
+  {
+    id: 'dark-synthwave',
+    kind: 'bgm',
+    path: 'audio/bgm-dark-synthwave.wav',
+    label: 'Dark Synthwave',
+    genres: ['dark-parallax-25d', 'velocity-montage', 'explainer-tech'],
+    mood: 'Moody retro-futuristic night pulse',
+  },
+  {
+    id: 'acoustic-warm',
+    kind: 'bgm',
+    path: 'audio/bgm-acoustic-warm.wav',
+    label: 'Acoustic Warm',
+    genres: ['storytelling', 'lifestyle', 'calm-aesthetic', 'podcast'],
+    mood: 'Intimate organic warmth for authentic stories',
+  },
+  {
+    id: 'epic-trailer',
+    kind: 'bgm',
+    path: 'audio/bgm-epic-trailer.wav',
+    label: 'Epic Trailer',
+    genres: ['cinematic', 'motivation', 'product-promo'],
+    mood: 'Heavy dramatic build for trailer-grade moments',
+  },
+  {
+    id: 'ambient-pad',
+    kind: 'bgm',
+    path: 'audio/bgm-ambient-pad.wav',
+    label: 'Ambient Pad',
+    genres: ['calm-aesthetic', 'documentary', 'podcast', 'vox-visual-essay'],
+    mood: 'Airy minimalist bed under reflective speech',
+  },
 ];
 
 export const PREBUNDLED_SFX_LIBRARY: readonly PrebundledAudioEntry[] = [
@@ -93,6 +133,16 @@ export const PREBUNDLED_SFX_LIBRARY: readonly PrebundledAudioEntry[] = [
   { id: 'cinematic-riser', kind: 'sfx', path: 'audio/sfx-cinematic-riser.wav', label: 'Cinematic Riser', genres: ['cinematic', 'motivation', 'storytelling'], mood: 'Building tension before reveal' },
   { id: 'sub-impact', kind: 'sfx', path: 'audio/sfx-sub-impact.wav', label: 'Sub Impact', genres: ['cinematic', 'motivation', 'politics-news'], mood: 'Metallic deep dramatic hit' },
   { id: 'heartbeat-pulse', kind: 'sfx', path: 'audio/sfx-heartbeat-pulse.wav', label: 'Heartbeat Pulse', genres: ['cinematic', 'storytelling', 'politics-news'], mood: 'Emotional tension double-beat' },
+  { id: 'swoosh-fast', kind: 'sfx', path: 'audio/sfx-swoosh-fast.wav', label: 'Swoosh Fast', genres: ['velocity-montage', 'product-promo', 'meme'], mood: 'Snappy whip-pan / fast cut swoosh' },
+  { id: 'glitch-zap', kind: 'sfx', path: 'audio/sfx-glitch-zap.wav', label: 'Glitch Zap', genres: ['dark-parallax-25d', 'explainer-tech', 'meme'], mood: 'Digital stutter / RGB glitch hit' },
+  { id: 'cash-register', kind: 'sfx', path: 'audio/sfx-cash-register.wav', label: 'Cash Register', genres: ['product-promo', 'education', 'meme'], mood: 'Classic ka-ching revenue / money reveal' },
+  { id: 'notification-ping', kind: 'sfx', path: 'audio/sfx-notification-ping.wav', label: 'Notification Ping', genres: ['explainer-tech', 'dark-saas-motion', 'product-promo'], mood: 'Clean two-tone mobile alert ping' },
+  { id: 'page-flip', kind: 'sfx', path: 'audio/sfx-page-flip.wav', label: 'Page Flip', genres: ['paper-collage', 'vox-visual-essay', 'education'], mood: 'Tactile paper / chapter turn' },
+  { id: 'keyboard-tap', kind: 'sfx', path: 'audio/sfx-keyboard-tap.wav', label: 'Keyboard Tap', genres: ['screencast-demo', 'dark-saas-motion', 'explainer-tech'], mood: 'Mechanical key click accent' },
+  { id: 'alarm-buzz', kind: 'sfx', path: 'audio/sfx-alarm-buzz.wav', label: 'Alarm Buzz', genres: ['politics-news', 'meme', 'education'], mood: 'Urgent warning / red-alert buzz' },
+  { id: 'clock-tick', kind: 'sfx', path: 'audio/sfx-clock-tick.wav', label: 'Clock Tick', genres: ['storytelling', 'cinematic', 'politics-news'], mood: 'Crisp suspense countdown tick' },
+  { id: 'level-up', kind: 'sfx', path: 'audio/sfx-level-up.wav', label: 'Level Up', genres: ['education', 'meme', 'product-promo'], mood: 'Ascending 4-note achievement chime' },
+  { id: 'error-buzz', kind: 'sfx', path: 'audio/sfx-error-buzz.wav', label: 'Error Buzz', genres: ['meme', 'education', 'screencast-demo'], mood: 'Double low buzzer for wrong answer / myth' },
 ];
 
 export const AUDIO_LIBRARY_CATALOG: readonly PrebundledAudioEntry[] = [
@@ -118,6 +168,14 @@ export function resolveRecommendedBgmPath(genre?: VideoGenreProfile | string): s
       return 'audio/bgm-lofi-chill.wav';
     case 'product-promo':
       return 'audio/bgm-upbeat-pop.wav';
+    case 'dark-saas-motion':
+    case 'screencast-demo':
+      return 'audio/bgm-corporate-clean.wav';
+    case 'dark-parallax-25d':
+    case 'velocity-montage':
+      return 'audio/bgm-dark-synthwave.wav';
+    case 'calm-aesthetic':
+      return 'audio/bgm-ambient-pad.wav';
     default:
       return 'audio/bgm-pulse.wav';
   }

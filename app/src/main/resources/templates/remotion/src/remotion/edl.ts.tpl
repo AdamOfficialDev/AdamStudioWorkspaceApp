@@ -57,7 +57,15 @@ export type EdlSegmentTransition =
   | 'iris-circle'
   | 'split-curtain'
   | 'flash-white'
-  | 'glitch-slice';
+  | 'glitch-slice'
+  | 'whip-pan-right'
+  | 'wipe-up'
+  | 'wipe-down'
+  | 'fade-black'
+  | 'fade-white'
+  | 'diagonal-wipe'
+  | 'shutter-bars'
+  | 'spin-zoom';
 
 export type EdlSpeedRampPreset =
   | 'constant'
@@ -335,7 +343,13 @@ export type EdlVideoEffectKind =
   | 'film-dust-flicker'
   | 'rgb-glitch-flash'
   | 'spotlight-focus'
-  | 'duotone-tint';
+  | 'duotone-tint'
+  | 'cool-noir'
+  | 'warm-amber-glow'
+  | 'vignette-dramatic'
+  | 'strobe-flash'
+  | 'heartbeat-zoom'
+  | 'letterbox-cinematic';
 
 export interface EdlVideoEffect {
   id: string;
@@ -1171,6 +1185,43 @@ export function resolveEdlVideoEffectsState(
         filters.push(`contrast(${(1 + 0.20 * strength).toFixed(2)})`);
         break;
       }
+      case 'cool-noir': {
+        filters.push(`grayscale(${(0.75 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.28 * strength).toFixed(2)})`);
+        filters.push(`brightness(${(1 - 0.06 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'warm-amber-glow': {
+        filters.push(`sepia(${(0.32 * strength).toFixed(2)})`);
+        filters.push(`saturate(${(1 + 0.28 * strength).toFixed(2)})`);
+        filters.push(`brightness(${(1 + 0.04 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'vignette-dramatic': {
+        filters.push(`contrast(${(1 + 0.14 * strength).toFixed(2)})`);
+        filters.push(`brightness(${(1 - 0.04 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'strobe-flash': {
+        const beat = local % 6;
+        if (beat < 2) {
+          filters.push(`brightness(${(1 + 0.35 * strength).toFixed(2)})`);
+          filters.push(`contrast(${(1 + 0.20 * strength).toFixed(2)})`);
+        }
+        break;
+      }
+      case 'heartbeat-zoom': {
+        const cycle = (local % Math.max(12, Math.round(safeFps * 0.9))) / Math.max(12, Math.round(safeFps * 0.9));
+        const thump1 = cycle < 0.16 ? Math.sin((cycle / 0.16) * Math.PI) : 0;
+        const thump2 = cycle >= 0.22 && cycle < 0.36 ? Math.sin(((cycle - 0.22) / 0.14) * Math.PI) * 0.72 : 0;
+        cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.08 * strength * Math.max(thump1, thump2));
+        filters.push(`contrast(${(1 + 0.10 * strength * Math.max(thump1, thump2)).toFixed(2)})`);
+        break;
+      }
+      case 'letterbox-cinematic': {
+        filters.push(`contrast(${(1 + 0.08 * strength).toFixed(2)})`);
+        break;
+      }
       default:
         break;
     }
@@ -1296,6 +1347,57 @@ export function resolveSegmentTransitionVisual(
         clipPath: `inset(${topClip}% 0 ${botClip}% 0)`,
       };
     }
+    case 'whip-pan-right': {
+      const eased = 1 - Math.pow(1 - p, 3);
+      return {
+        opacity: Math.min(1, p * 1.8),
+        transform: `translateX(${(-(1 - eased) * 100).toFixed(2)}%) scale(${(1.06 - 0.06 * eased).toFixed(3)})`,
+      };
+    }
+    case 'wipe-up':
+      return {
+        opacity: 1,
+        transform: 'none',
+        clipPath: `inset(${((1 - p) * 100).toFixed(1)}% 0 0 0)`,
+      };
+    case 'wipe-down':
+      return {
+        opacity: 1,
+        transform: 'none',
+        clipPath: `inset(0 0 ${((1 - p) * 100).toFixed(1)}% 0)`,
+      };
+    case 'fade-black':
+    case 'fade-white':
+      return {
+        opacity: Math.min(1, p * 1.9),
+        transform: 'none',
+      };
+    case 'diagonal-wipe': {
+      const eased = 1 - Math.pow(1 - p, 2);
+      const topX = Math.min(130, eased * 130).toFixed(1);
+      const botX = Math.max(0, Math.min(130, eased * 130 - 30)).toFixed(1);
+      return {
+        opacity: 1,
+        transform: 'none',
+        clipPath: `polygon(0 0, ${topX}% 0, ${botX}% 100%, 0 100%)`,
+      };
+    }
+    case 'shutter-bars': {
+      const eased = 1 - Math.pow(1 - p, 2.4);
+      const insetY = ((1 - eased) * 50).toFixed(1);
+      return {
+        opacity: 1,
+        transform: `scale(${(1.04 - 0.04 * eased).toFixed(3)})`,
+        clipPath: `inset(${insetY}% 0 ${insetY}% 0)`,
+      };
+    }
+    case 'spin-zoom': {
+      const eased = 1 - Math.pow(1 - p, 2.6);
+      return {
+        opacity: Math.min(1, p * 1.6),
+        transform: `scale(${(0.86 + 0.14 * eased).toFixed(3)}) rotate(${((1 - eased) * -8).toFixed(2)}deg)`,
+      };
+    }
     default:
       return { opacity: 1, transform: 'none' };
   }
@@ -1326,6 +1428,20 @@ export function resolveSegmentTransitionFlash(
       extrapolateRight: 'clamp',
     });
     return opacity > 0.02 ? { color: '#ffffff', opacity } : null;
+  }
+  if (kind === 'fade-black') {
+    const opacity = interpolate(localFrame, [0, trFrames], [0.96, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    return opacity > 0.02 ? { color: '#000000', opacity } : null;
+  }
+  if (kind === 'fade-white') {
+    const opacity = interpolate(localFrame, [0, trFrames], [0.94, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    return opacity > 0.02 ? { color: '#f8fafc', opacity } : null;
   }
   if (kind === 'glitch-slice') {
     const flashLen = Math.min(4, trFrames);

@@ -79,6 +79,7 @@ class ReanimateLutFxFinalVerificationTest {
             .replace(Regex("export interface [^{]+\\{[^}]*\\}"), "")
             .replace("export const BUILTIN_LUT_CATALOG: readonly BuiltinLutPresetEntry[] =", "const BUILTIN_LUT_CATALOG =")
             .replace("export const BUILTIN_VIDEO_FX_PRESETS: readonly string[] =", "const BUILTIN_VIDEO_FX_PRESETS =")
+            .replace("export const BUILTIN_LOOK_PRESETS: readonly string[] =", "const BUILTIN_LOOK_PRESETS =")
             .replace("export const BUILTIN_AUDIO_FX_PRESETS: readonly string[] =", "const BUILTIN_AUDIO_FX_PRESETS =")
             .replace(
                 "export function resolveRecommendedLutPreset(genre?: VideoGenreProfile | string): string",
@@ -87,7 +88,7 @@ class ReanimateLutFxFinalVerificationTest {
 
         val driver = """
             $jsBody
-            const genres = ['cinematic','motivation','meme','comedy-podcast','politics-news','news','debate','podcast','storytelling','explainer-tech','dark-saas-motion','product-promo','unknown-custom',undefined];
+            const genres = ['cinematic','motivation','meme','comedy-podcast','politics-news','news','debate','podcast','storytelling','explainer-tech','dark-saas-motion','product-promo','calm-aesthetic','velocity-montage','unknown-custom',undefined];
             const recs = {};
             for (const g of genres) {
               recs[String(g)] = resolveRecommendedLutPreset(g);
@@ -95,6 +96,7 @@ class ReanimateLutFxFinalVerificationTest {
             console.log(JSON.stringify({
               luts: BUILTIN_LUT_CATALOG,
               vfx: BUILTIN_VIDEO_FX_PRESETS,
+              looks: BUILTIN_LOOK_PRESETS,
               afx: BUILTIN_AUDIO_FX_PRESETS,
               recs
             }));
@@ -121,8 +123,10 @@ class ReanimateLutFxFinalVerificationTest {
             }
 
             val tsVfx = obj.getJSONArray("vfx").let { a -> (0 until a.length()).map { a.getString(it) } }
+            val tsLooks = obj.getJSONArray("looks").let { a -> (0 until a.length()).map { a.getString(it) } }
             val tsAfx = obj.getJSONArray("afx").let { a -> (0 until a.length()).map { a.getString(it) } }
             assertEquals(RemotionLutCatalog.SUPPORTED_VIDEO_FILTER_PRESETS.filter { it != "none" }, tsVfx)
+            assertEquals(RemotionLutCatalog.SUPPORTED_LOOK_PRESETS.filter { it != "none" }, tsLooks)
             assertEquals(RemotionLutCatalog.SUPPORTED_AUDIO_FX_PRESETS.filter { it != "none" }, tsAfx)
 
             val recs = obj.getJSONObject("recs")
