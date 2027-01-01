@@ -490,6 +490,7 @@ data class AppSettings(
     val ttsModelId: String = ModelCatalog.DEFAULT_TTS_MODEL_ID,
     val liveModelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val liveTransportMode: LiveTransportMode = LiveTransportMode.WEBRTC,
+    val liveDuplexThinkingLevel: LiveDuplexThinkingLevel = LiveDuplexThinkingLevel.HIGH,
     val liveVoiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
     val liveVoiceEffect: LiveVoiceEffect = LiveVoiceEffect.NATURAL,
     val liveAutoOverlay: Boolean = true,

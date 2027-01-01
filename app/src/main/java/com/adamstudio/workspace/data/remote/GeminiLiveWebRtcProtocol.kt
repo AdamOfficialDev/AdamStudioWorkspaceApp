@@ -76,7 +76,7 @@ object GeminiLiveWebRtcProtocol {
                 JSONArray().put(JSONObject().put("voice", voiceName)),
             )
         if (LiveModelCatalog.protocolForModel(modelId) == LiveProtocolMode.LIVE_INTERACTIONS) {
-            generationConfig.put("thinking_level", "low")
+            generationConfig.put("thinking_level", config.duplexThinkingLevel.apiValue)
         }
 
         val root = JSONObject()

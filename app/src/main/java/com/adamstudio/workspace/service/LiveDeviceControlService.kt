@@ -4201,8 +4201,58 @@ open class LiveDeviceControlService : AccessibilityService() {
         return when (clean) {
             "close_app", "close_current_app", "tutup_aplikasi" -> executeCloseAppInRecents()
             "clear_recents", "close_all_apps", "tutup_semua_aplikasi", "hapus_semua" -> executeClearAllRecents()
+            "home" -> executeHomeWithVerification()
             else -> executeGlobalAction(action)
         }
+    }
+
+    private suspend fun executeHomeWithVerification(): JSONObject {
+        val ok = dispatchSystemGlobalAction(GLOBAL_ACTION_HOME)
+        if (!ok) {
+            return JSONObject()
+                .put("ok", false)
+                .put("verified", false)
+                .put("taskState", "FAILED")
+                .put("action", "home")
+                .put("error", "Aksi global gagal dijalankan sistem.")
+        }
+        val launcherPkgs = resolveHomeLauncherPackages()
+        var currentPkg = ""
+        var verified = false
+        for (attempt in 0 until 7) {
+            currentPkg = getCurrentForegroundPackage().orEmpty()
+            if (currentPkg.isNotBlank() && launcherPkgs.any { it.equals(currentPkg, ignoreCase = true) }) {
+                verified = true
+                break
+            }
+            if (attempt < 6) delay(80L)
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("verified", verified)
+            .put("taskState", if (verified) "COMPLETED" else "ACTION_SENT")
+            .put("action", "home")
+            .apply {
+                if (currentPkg.isNotBlank()) put("foregroundPackage", currentPkg)
+                if (!verified) put("note", "Perintah Beranda sudah dikirim; pastikan layar sudah berpindah ke launcher.")
+            }
+    }
+
+    private fun resolveHomeLauncherPackages(): Set<String> {
+        val ctx = runCatching { applicationContext }.getOrNull()
+            ?: LiveDeviceControlBridge.fallbackAppContext
+            ?: return emptySet()
+        val pm = ctx.packageManager ?: return emptySet()
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(homeIntent, android.content.pm.PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(homeIntent, 0)
+            }
+        }.getOrNull().orEmpty()
+        return resolved.mapNotNull { it.activityInfo?.packageName?.takeIf { p -> p.isNotBlank() } }.toSet()
     }
 
     open fun dispatchSystemGlobalAction(actionCode: Int): Boolean = performGlobalAction(actionCode)
@@ -4219,16 +4269,18 @@ open class LiveDeviceControlService : AccessibilityService() {
             "lock_screen", "lock" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 GLOBAL_ACTION_LOCK_SCREEN
             } else {
-                return JSONObject().put("ok", false).put("error", "Kunci layar butuh Android 9+.")
+                return JSONObject().put("ok", false).put("verified", false).put("taskState", "FAILED").put("error", "Kunci layar butuh Android 9+.")
             }
             "take_screenshot", "screenshot" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 GLOBAL_ACTION_TAKE_SCREENSHOT
             } else {
-                return JSONObject().put("ok", false).put("error", "Tangkapan layar butuh Android 9+.")
+                return JSONObject().put("ok", false).put("verified", false).put("taskState", "FAILED").put("error", "Tangkapan layar butuh Android 9+.")
             }
             "split_screen", "split" -> GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
             else -> return JSONObject()
                 .put("ok", false)
+                .put("verified", false)
+                .put("taskState", "FAILED")
                 .put(
                     "error",
                     "Aksi tidak dikenal: gunakan back, home, recents, close_app, clear_recents, notifications, quick_settings, split_screen, power_dialog, lock_screen, atau take_screenshot.",
@@ -4237,6 +4289,8 @@ open class LiveDeviceControlService : AccessibilityService() {
         val ok = dispatchSystemGlobalAction(code)
         return JSONObject()
             .put("ok", ok)
+            .put("verified", ok)
+            .put("taskState", if (ok) "COMPLETED" else "FAILED")
             .put("action", clean)
             .apply { if (!ok) put("error", "Aksi global gagal dijalankan sistem.") }
     }

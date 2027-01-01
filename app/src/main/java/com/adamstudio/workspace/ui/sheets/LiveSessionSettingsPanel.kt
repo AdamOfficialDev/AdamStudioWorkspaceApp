@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.R
 import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.LiveCapabilitiesStatus
+import com.adamstudio.workspace.data.model.LiveDuplexThinkingLevel
 import com.adamstudio.workspace.data.model.LiveInteractionMode
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LivePersonaStyle
@@ -138,6 +140,7 @@ internal data class LiveSettingsSnapshot(
     val isLocked: Boolean,
     val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
     val interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
+    val duplexThinkingLevel: LiveDuplexThinkingLevel = LiveDuplexThinkingLevel.HIGH,
     val memoryEnabled: Boolean = true,
     val notificationAccessEnabled: Boolean = true,
     val proactiveNotifAlerts: Boolean = false,
@@ -212,6 +215,7 @@ internal fun LiveSessionSettingsPanel(
     onRequestLocationPermission: () -> Unit = {},
     onUpdateUiSubAgentModel: (String) -> Unit = {},
     onSelectUiSubAgentThinkingLevel: (ThinkingLevel) -> Unit = {},
+    onSelectDuplexThinkingLevel: (LiveDuplexThinkingLevel) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     val editable = !snapshot.isLocked
@@ -725,6 +729,66 @@ internal fun LiveSessionSettingsPanel(
                             else ->
                                 "WebSocket (TCP) mengutamakan paket utuh di jaringan lemah dan mendukung input teks terpisah pada model non-duplex (seperti Gemini Live 1 & Gemini 3.8 Live)."
                         },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = if (snapshot.isLocked) {
+                            "THINKING LEVEL DUPLEX (berlaku untuk sesi berikutnya)"
+                        } else {
+                            "THINKING LEVEL DUPLEX"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.7.sp,
+                        color = colors.mutedForeground,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LiveDuplexThinkingLevel.entries.forEach { level ->
+                            val selected = snapshot.duplexThinkingLevel == level
+                            StudioInteractiveSurface(
+                                onClick = { if (editable) onSelectDuplexThinkingLevel(level) },
+                                enabled = editable,
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) colors.violet.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.42f),
+                                borderColor = if (selected) colors.violet.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.58f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("live_duplex_thinking_level_${level.apiValue}"),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = level.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) colors.violet else colors.foreground,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = level.badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.sp,
+                                        color = if (selected) colors.violet else colors.mutedForeground,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = "${snapshot.duplexThinkingLevel.description} Berlaku untuk model Live Interactions (seperti Gemini Live Duplex 1).",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.mutedForeground,
                     )

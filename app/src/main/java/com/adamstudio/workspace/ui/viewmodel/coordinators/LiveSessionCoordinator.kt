@@ -190,6 +190,7 @@ internal class LiveSessionCoordinator(
                 fallbackModel = host.settings.value.fallbackModel,
             ),
             uiSubAgentThinkingLevel = host.settings.value.liveUiSubAgentThinkingLevel,
+            duplexThinkingLevel = host.settings.value.liveDuplexThinkingLevel,
             webRtcAudioMode = host.settings.value.liveWebRtcAudioMode,
             webRtcAntiClipEnabled = host.settings.value.liveWebRtcAntiClipEnabled,
             isAccessibilityActive = initialAccessibilityStatus == AccessibilityBridgeStatus.CONNECTED,
@@ -241,6 +242,8 @@ internal class LiveSessionCoordinator(
     private var activeUserTranscriptId: String? = null
     private var lastFinalizedUserTranscript: String = ""
     private var activeAssistantTranscriptId: String? = null
+    private var assistantTurnNeedsNewBubble: Boolean = true
+    private var lastAssistantChunkWasFinal: Boolean = false
     private var usedOutputTranscriptionInTurn = false
     @Volatile
     private var currentTurnHadToolCall = false
@@ -349,6 +352,8 @@ internal class LiveSessionCoordinator(
                                     fallbackModel = cfg.fallbackModel,
                                 ),
                                 uiSubAgentThinkingLevel = cfg.liveUiSubAgentThinkingLevel,
+                                duplexThinkingLevel = cfg.liveDuplexThinkingLevel,
+                                duplexThinkingLevel = cfg.liveDuplexThinkingLevel,
                                 webRtcAudioMode = cfg.liveWebRtcAudioMode,
                                 webRtcAntiClipEnabled = cfg.liveWebRtcAntiClipEnabled,
                                 jarvisMemoryEnabled = cfg.liveMemoryEnabled,
@@ -842,6 +847,18 @@ internal class LiveSessionCoordinator(
         _uiState.update { it.copy(uiSubAgentThinkingLevel = level) }
     }
 
+    fun selectLiveDuplexThinkingLevel(level: com.adamstudio.workspace.data.model.LiveDuplexThinkingLevel) {
+        val curSettings = host.settings.value
+        if (curSettings.liveDuplexThinkingLevel != level) {
+            host.updateSettings(curSettings.copy(liveDuplexThinkingLevel = level))
+        }
+        val state = _uiState.value.connectionState
+        if (state == LiveConnectionState.IDLE || state == LiveConnectionState.ERROR) {
+            _uiState.update { it.copy(duplexThinkingLevel = level) }
+        }
+        host.showToast("Thinking level Duplex diatur ke ${level.label} (${level.badge})")
+    }
+
     fun setWebRtcAudioMode(mode: LiveWebRtcAudioMode) {
         val curSettings = host.settings.value
         if (curSettings.liveWebRtcAudioMode != mode) {
@@ -1064,6 +1081,12 @@ internal class LiveSessionCoordinator(
     fun clearTranscripts() {
         activeUserTranscriptId = null
         activeAssistantTranscriptId = null
+        assistantTurnNeedsNewBubble = true
+        lastAssistantChunkWasFinal = false
+        assistantTurnNeedsNewBubble = true
+        lastAssistantChunkWasFinal = false
+        assistantTurnNeedsNewBubble = true
+        lastAssistantChunkWasFinal = false
         lastFinalizedUserTranscript = ""
         lastCompletedUserUtterance = ""
         lastRetainedUserUtterance = ""
@@ -1234,6 +1257,7 @@ internal class LiveSessionCoordinator(
             workspaceBridgeEnabled = settings.liveWorkspaceBridgeEnabled,
             cameraLookEnabled = settings.liveCameraLookEnabled,
             personalSensesEnabled = settings.livePersonalSensesEnabled,
+            duplexThinkingLevel = settings.liveDuplexThinkingLevel,
         )
         audioEngine.setVoiceEffect(settings.liveVoiceEffect)
 
@@ -1247,6 +1271,7 @@ internal class LiveSessionCoordinator(
                 voiceEffect = settings.liveVoiceEffect,
                 personaStyle = settings.livePersonaStyle,
                 interactionMode = settings.liveInteractionMode,
+                duplexThinkingLevel = settings.liveDuplexThinkingLevel,
                 deviceControlEnabled = settings.liveDeviceControlEnabled,
                 cursorEnabled = settings.liveCursorEnabled,
                 streamFps = activeSessionConfig.fps,
@@ -1431,6 +1456,8 @@ internal class LiveSessionCoordinator(
         if (sent) {
             activeUserTranscriptId = null
             activeAssistantTranscriptId = null
+            assistantTurnNeedsNewBubble = true
+            lastAssistantChunkWasFinal = false
             usedOutputTranscriptionInTurn = false
             appendNewTranscript(role = "user", text = clean, isFinal = true)
         } else {
@@ -1943,10 +1970,12 @@ internal class LiveSessionCoordinator(
                         appendAssistantDelta(guardResult.sanitizedChunk, finished)
                     } else if (finished) {
                         finalizeActiveAssistantTranscript()
+                    assistantTurnNeedsNewBubble = true
+                    lastAssistantChunkWasFinal = false
+                    duplexOutputGuard.reset()
                     }
-                    if (finished) {
-                        duplexOutputGuard.reset()
-                    }
+                    // Do NOT reset duplexOutputGuard here: Live Interactions can emit finished=true
+                    // on short word/clause chunks while looping; only reset on true turn boundaries.
                     refreshProtocolDiagnostics()
                 }
 
@@ -2057,6 +2086,8 @@ internal class LiveSessionCoordinator(
                     val wasLoopBroken = duplexOutputGuard.isLoopBroken()
                     duplexOutputGuard.reset()
                     duplexIntentSupervisor.resetTurn()
+                    assistantTurnNeedsNewBubble = true
+                    lastAssistantChunkWasFinal = false
                     if (wasLoopBroken && _uiState.value.interactionMode == LiveInteractionMode.OBROLAN) {
                         suppressModelAudioForTurn = false
                         activeTransport.setOutputAudioMuted(false)
@@ -3416,6 +3447,8 @@ internal class LiveSessionCoordinator(
                 val id = UUID.randomUUID().toString()
                 activeUserTranscriptId = if (finished) null else id
                 activeAssistantTranscriptId = null
+                assistantTurnNeedsNewBubble = true
+                lastAssistantChunkWasFinal = false
                 (state.transcripts + LiveTranscriptEntry(id = id, role = "user", text = text.trimStart(), isFinal = finished)).takeLast(80)
             } else {
                 state.transcripts
@@ -3428,28 +3461,44 @@ internal class LiveSessionCoordinator(
     private fun appendAssistantDelta(text: String, finished: Boolean) {
         _uiState.update { state ->
             val currentId = activeAssistantTranscriptId
-            val existingIdx = if (currentId != null) {
-                state.transcripts.indexOfLast { it.id == currentId }
-            } else {
-                -1
+            val existingIdx = when {
+                currentId != null -> state.transcripts.indexOfLast { it.id == currentId }
+                !assistantTurnNeedsNewBubble && state.transcripts.lastOrNull()?.role == "assistant" ->
+                    state.transcripts.lastIndex
+                else -> -1
             }
             val updatedList = if (existingIdx >= 0) {
                 state.transcripts.toMutableList().apply {
                     val prev = this[existingIdx]
+                    val merged = if (text.isNotEmpty()) {
+                        mergeTranscriptText(
+                            existing = prev.text,
+                            chunk = text,
+                            separateChunkBoundary = lastAssistantChunkWasFinal,
+                        )
+                    } else {
+                        prev.text
+                    }
                     this[existingIdx] = prev.copy(
-                        text = mergeTranscriptText(prev.text, text),
+                        text = merged,
                         isFinal = finished,
                     )
+                    activeAssistantTranscriptId = prev.id
                 }
             } else if (text.isNotBlank()) {
                 val id = UUID.randomUUID().toString()
-                activeAssistantTranscriptId = if (finished) null else id
+                activeAssistantTranscriptId = id
                 activeUserTranscriptId = null
                 (state.transcripts + LiveTranscriptEntry(id = id, role = "assistant", text = text.trimStart(), isFinal = finished)).takeLast(80)
             } else {
                 state.transcripts
             }
-            if (finished) activeAssistantTranscriptId = null
+            if (text.isNotBlank()) {
+                assistantTurnNeedsNewBubble = false
+                lastAssistantChunkWasFinal = finished
+            } else if (finished) {
+                lastAssistantChunkWasFinal = true
+            }
             state.copy(transcripts = updatedList)
         }
     }
@@ -3487,6 +3536,7 @@ internal class LiveSessionCoordinator(
     }
 
     private fun appendNewTranscript(role: String, text: String, isFinal: Boolean, isError: Boolean = false) {
+        val prevAssistantId = if (role != "assistant") activeAssistantTranscriptId else null
         val entry = LiveTranscriptEntry(
             id = UUID.randomUUID().toString(),
             role = role,
@@ -3495,16 +3545,35 @@ internal class LiveSessionCoordinator(
             isError = isError,
         )
         _uiState.update { state ->
-            state.copy(transcripts = (state.transcripts + entry).takeLast(80))
+            val updated = if (prevAssistantId != null) {
+                state.transcripts.map { item ->
+                    if (item.id == prevAssistantId && !item.isFinal) item.copy(isFinal = true) else item
+                }
+            } else {
+                state.transcripts
+            }
+            state.copy(transcripts = (updated + entry).takeLast(80))
+        }
+        if (role != "assistant") {
+            activeAssistantTranscriptId = null
+            assistantTurnNeedsNewBubble = true
+            lastAssistantChunkWasFinal = false
         }
     }
 
-    private fun mergeTranscriptText(existing: String, chunk: String): String {
+    private fun mergeTranscriptText(
+        existing: String,
+        chunk: String,
+        separateChunkBoundary: Boolean = false,
+    ): String {
         if (chunk.isEmpty()) return existing
         if (existing.isEmpty()) return chunk.trimStart()
         val startsWithPunct = chunk.first().let { it == '.' || it == ',' || it == '!' || it == '?' || it == ':' || it == ';' }
         if (existing.endsWith(' ') || chunk.startsWith(' ')) {
             return existing + chunk
+        }
+        if (separateChunkBoundary && !startsWithPunct) {
+            return "$existing $chunk"
         }
         val prevWord = existing.substringAfterLast(' ').lowercase()
         val nextWord = chunk.substringBefore(' ').lowercase()
@@ -3840,8 +3909,8 @@ internal class LiveSessionCoordinator(
                 duplexActionLedger.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP, targetKey)
                 fastPathDeduplicator.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP)
                 val failLabel = "Gagal: $appLabel belum terbuka"
-                _uiState.update { cur -> cur.copy(lastDeviceAction = failLabel) }
                 appendNewTranscript(role = "action", text = failLabel, isFinal = true, isError = true)
+                _uiState.update { cur -> cur.copy(lastDeviceAction = failLabel) }
             }
         }
     }

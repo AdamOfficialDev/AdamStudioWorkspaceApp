@@ -188,6 +188,7 @@ internal fun LiveSessionSheet(
     onRequestLocationPermission: () -> Unit = {},
     onUpdateUiSubAgentModel: (String) -> Unit = {},
     onSelectUiSubAgentThinkingLevel: (ThinkingLevel) -> Unit = {},
+    onSelectDuplexThinkingLevel: (com.adamstudio.workspace.data.model.LiveDuplexThinkingLevel) -> Unit = {},
     trackerUnreadIssueCount: Int = 0,
     onOpenUniversalTracker: () -> Unit = {},
 ) {
@@ -473,6 +474,7 @@ internal fun LiveSessionSheet(
                     state.webRtcAntiClipEnabled,
                     state.personaStyle,
                     state.interactionMode,
+                    state.duplexThinkingLevel,
                     state.jarvisMemoryEnabled,
                     state.jarvisNotificationAccessEnabled,
                     state.jarvisProactiveNotifAlerts,
@@ -515,6 +517,7 @@ internal fun LiveSessionSheet(
                         isLocked = isLive || isConnecting,
                         personaStyle = state.personaStyle,
                         interactionMode = state.interactionMode,
+                        duplexThinkingLevel = state.duplexThinkingLevel,
                         memoryEnabled = state.jarvisMemoryEnabled,
                         notificationAccessEnabled = state.jarvisNotificationAccessEnabled,
                         proactiveNotifAlerts = state.jarvisProactiveNotifAlerts,
@@ -571,6 +574,7 @@ internal fun LiveSessionSheet(
                     onRequestLocationPermission = onRequestLocationPermission,
                     onUpdateUiSubAgentModel = onUpdateUiSubAgentModel,
                     onSelectUiSubAgentThinkingLevel = onSelectUiSubAgentThinkingLevel,
+                    onSelectDuplexThinkingLevel = onSelectDuplexThinkingLevel,
                 )
             } else {
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {

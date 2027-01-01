@@ -672,9 +672,11 @@ class LiveDuplexSkydiveEngineE2eTest {
             interactionMode = LiveInteractionMode.OBROLAN,
             isFullDuplexInteractions = true,
         )
-        assertTrue(prompt.contains("TOOL FIRST, ZERO PREAMBLE"))
-        assertTrue(prompt.contains("Memastikan tidak ada kendala"))
+        assertTrue(prompt.contains("CALL TOOLS IMMEDIATELY"))
+        assertTrue(prompt.contains("global_action(action=\"home\")"))
         assertTrue(prompt.contains("LAUNCH_SENT"))
+        assertFalse(prompt.contains("Memastikan tidak ada kendala"))
+        assertFalse(prompt.contains("Masih memproses pembukaan"))
     }
 
     // -------------------------------------------------------------------------

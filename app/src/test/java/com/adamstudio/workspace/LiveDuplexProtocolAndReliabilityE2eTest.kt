@@ -103,21 +103,35 @@ class LiveDuplexProtocolAndReliabilityE2eTest {
     }
 
     @Test
-    fun `thinking_level low is set for Duplex in both WebRTC and Interactions payloads and omitted for Bidi`() {
+    fun `thinking_level defaults to high and supports low medium high for Duplex while omitted for Bidi`() {
         val duplexConfig = LiveSessionConfig(modelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID)
         val bidiConfig = LiveSessionConfig(modelId = "gemini-live-1")
 
         val webrtcDuplex = JSONObject(GeminiLiveWebRtcProtocol.buildCreateInteractionPayloadJson(duplexConfig))
-        assertEquals("low", webrtcDuplex.getJSONObject("generation_config").getString("thinking_level"))
+        assertEquals("high", webrtcDuplex.getJSONObject("generation_config").getString("thinking_level"))
 
         val webrtcBidi = JSONObject(GeminiLiveWebRtcProtocol.buildCreateInteractionPayloadJson(bidiConfig))
         assertFalse(webrtcBidi.getJSONObject("generation_config").has("thinking_level"))
 
         val wsDuplex = JSONObject(GeminiLiveInteractionsProtocol.buildInteractionCreateJson(duplexConfig))
-        assertEquals("low", wsDuplex.getJSONObject("generation_config").getString("thinking_level"))
+        assertEquals("high", wsDuplex.getJSONObject("generation_config").getString("thinking_level"))
 
         val wsBidi = JSONObject(GeminiLiveInteractionsProtocol.buildInteractionCreateJson(bidiConfig))
         assertFalse(wsBidi.getJSONObject("generation_config").has("thinking_level"))
+
+        com.adamstudio.workspace.data.model.LiveDuplexThinkingLevel.entries.forEach { level ->
+            val cfg = duplexConfig.copy(duplexThinkingLevel = level)
+            assertEquals(
+                level.apiValue,
+                JSONObject(GeminiLiveWebRtcProtocol.buildCreateInteractionPayloadJson(cfg))
+                    .getJSONObject("generation_config").getString("thinking_level"),
+            )
+            assertEquals(
+                level.apiValue,
+                JSONObject(GeminiLiveInteractionsProtocol.buildInteractionCreateJson(cfg))
+                    .getJSONObject("generation_config").getString("thinking_level"),
+            )
+        }
     }
 
     @Test

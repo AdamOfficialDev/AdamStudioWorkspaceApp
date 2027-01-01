@@ -1211,6 +1211,8 @@ class StudioViewModel(
     fun updateLiveUiSubAgentModel(rawModel: String) = liveSessionCoordinator.updateLiveUiSubAgentModel(rawModel)
     fun selectLiveUiSubAgentThinkingLevel(level: com.adamstudio.workspace.data.model.ThinkingLevel) =
         liveSessionCoordinator.selectLiveUiSubAgentThinkingLevel(level)
+    fun selectLiveDuplexThinkingLevel(level: com.adamstudio.workspace.data.model.LiveDuplexThinkingLevel) =
+        liveSessionCoordinator.selectLiveDuplexThinkingLevel(level)
     fun selectLiveWebRtcAudioMode(mode: com.adamstudio.workspace.data.model.LiveWebRtcAudioMode) =
         liveSessionCoordinator.setWebRtcAudioMode(mode)
     fun setLiveWebRtcAntiClipEnabled(enabled: Boolean) =

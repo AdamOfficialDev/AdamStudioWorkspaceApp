@@ -265,6 +265,37 @@ enum class LiveVoiceEffect {
     val usesPcmDsp: Boolean get() = this != NATURAL
 }
 
+/**
+ * Reasoning depth for Gemini Live Interactions (`gemini-live-duplex-1`).
+ * Official API contract accepts "low", "medium", or "high" ("minimal" is rejected by Duplex 1).
+ */
+@Serializable
+enum class LiveDuplexThinkingLevel(
+    val apiValue: String,
+    val label: String,
+    val badge: String,
+    val description: String,
+) {
+    LOW(
+        apiValue = "low",
+        label = "Rendah",
+        badge = "LOW",
+        description = "Respons suara tercepat dengan penalaran tool ringan.",
+    ),
+    MEDIUM(
+        apiValue = "medium",
+        label = "Sedang",
+        badge = "MED",
+        description = "Seimbang antara kecepatan bicara dan akurasi tool call.",
+    ),
+    HIGH(
+        apiValue = "high",
+        label = "Tinggi",
+        badge = "HIGH",
+        description = "Penalaran asinkron & perencanaan tool paling akurat (default).",
+    ),
+}
+
 data class LiveSessionConfig(
     val modelId: String = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
     val voiceName: String = LiveModelCatalog.DEFAULT_VOICE_NAME,
@@ -272,6 +303,7 @@ data class LiveSessionConfig(
     val systemInstruction: String = LiveModelCatalog.DEFAULT_SYSTEM_INSTRUCTION,
     val personaStyle: LivePersonaStyle = LivePersonaStyle.JARVIS_ADAM,
     val interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
+    val duplexThinkingLevel: LiveDuplexThinkingLevel = LiveDuplexThinkingLevel.HIGH,
     val fps: Int = LiveModelCatalog.DEFAULT_FPS,
     val jpegQuality: Int = LiveModelCatalog.DEFAULT_JPEG_QUALITY,
     val maxFrameEdgePx: Int = LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
@@ -287,6 +319,7 @@ data class LiveSessionConfig(
     val workspaceBridgeEnabled: Boolean = true,
     val cameraLookEnabled: Boolean = true,
     val personalSensesEnabled: Boolean = true,
+    val duplexThinkingLevel: LiveDuplexThinkingLevel = LiveDuplexThinkingLevel.HIGH,
 )
 
 data class LiveSessionUiState(

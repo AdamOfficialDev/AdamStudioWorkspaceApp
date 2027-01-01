@@ -175,9 +175,10 @@ class LiveDuplexSyncAndReliabilityE2eTest {
             interactionMode = LiveInteractionMode.OBROLAN,
             isFullDuplexInteractions = true,
         )
-        assertTrue(duplexPrompt.contains("FULL-DUPLEX INTERACTIONS SYNC DISCIPLINE"))
-        assertTrue(duplexPrompt.contains("NO CONTINUOUS FILLER NARRATION"))
-        assertTrue(duplexPrompt.contains("ZERO CONFABULATION ON ERRORS"))
+        assertTrue(duplexPrompt.contains("FULL-DUPLEX OPERATOR DISCIPLINE"))
+        assertTrue(duplexPrompt.contains("CALL TOOLS IMMEDIATELY"))
+        assertTrue(duplexPrompt.contains("ONE BRIEF ACKNOWLEDGMENT ONLY"))
+        assertTrue(duplexPrompt.contains("GROUNDED, TRUTHFUL REPORTS ONLY"))
         assertTrue(duplexPrompt.contains("delegate_ui_mission"))
 
         val bidiPrompt = LivePromptCatalog.buildSystemInstruction(
@@ -185,7 +186,7 @@ class LiveDuplexSyncAndReliabilityE2eTest {
             interactionMode = LiveInteractionMode.OBROLAN,
             isFullDuplexInteractions = false,
         )
-        assertFalse(bidiPrompt.contains("FULL-DUPLEX INTERACTIONS SYNC DISCIPLINE"))
+        assertFalse(bidiPrompt.contains("FULL-DUPLEX OPERATOR DISCIPLINE"))
     }
 
     @Test
@@ -389,11 +390,16 @@ class LiveDuplexSyncAndReliabilityE2eTest {
             )
 
             coordinator.startLiveSession(projectionResult = -1 to Intent())
+            val connectDeadline = System.currentTimeMillis() + 5_000L
+            while (webRtcTransport.lastConfig == null && System.currentTimeMillis() < connectDeadline) {
+                runCurrent()
+                Thread.sleep(15L)
+            }
             runCurrent()
             assertNotNull(webRtcTransport.lastConfig)
             assertTrue(
-                "Duplex system instruction must include full-duplex sync discipline",
-                webRtcTransport.lastConfig!!.systemInstruction.contains("FULL-DUPLEX INTERACTIONS SYNC DISCIPLINE"),
+                "Duplex system instruction must include full-duplex operator discipline",
+                webRtcTransport.lastConfig!!.systemInstruction.contains("FULL-DUPLEX OPERATOR DISCIPLINE"),
             )
 
             webRtcTransport.lastCallbacks!!.onSetupComplete()

@@ -51,7 +51,7 @@ object GeminiLiveInteractionsProtocol {
                 JSONObject().put("input_stream", INPUT_AUDIO_MIME),
             )
         if (LiveModelCatalog.protocolForModel(modelId) == LiveProtocolMode.LIVE_INTERACTIONS) {
-            generationConfig.put("thinking_level", "low")
+            generationConfig.put("thinking_level", config.duplexThinkingLevel.apiValue)
         }
 
         val root = JSONObject()
@@ -288,6 +288,22 @@ object GeminiLiveInteractionsProtocol {
                         ?: root.optString("message").takeIf { it.isNotBlank() }
                         ?: "Error Gemini Live Interactions (${errObj?.optInt("code", -1) ?: -1})"
                     events.add(LiveServerEvent.Error(msg))
+                }
+
+                "interaction.connected",
+                "output.audio.start",
+                "output.audio.stop",
+                -> {
+                    // Official Live Interactions lifecycle/media markers (no action required).
+                }
+
+                "interaction.status_update" -> {
+                    root.optJSONObject("error")?.let { errObj ->
+                        val msg = errObj.optString("message").ifBlank {
+                            "Error Gemini Live Interactions (${errObj.optInt("code", -1)})"
+                        }
+                        events.add(LiveServerEvent.Error(msg))
+                    }
                 }
 
                 "interaction.completed" -> {
