@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -251,7 +253,13 @@ internal fun LiveSessionSettingsPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.card.copy(alpha = if (colors.isDark) 0.94f else 0.98f)),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 788.dp)
+                    .fillMaxWidth(),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -380,11 +388,11 @@ internal fun LiveSessionSettingsPanel(
                         color = if (selected) statusAccent.copy(alpha = if (colors.isDark) 0.20f else 0.14f) else colors.secondary.copy(alpha = 0.50f),
                         borderColor = if (selected) statusAccent.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.55f),
                         modifier = Modifier
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("live_settings_filter_${category.id}"),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 12.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -398,6 +406,7 @@ internal fun LiveSessionSettingsPanel(
                     }
                 }
             }
+            }
         }
         StudioGradientHairline(accent = statusAccent, alpha = 0.45f)
 
@@ -405,15 +414,20 @@ internal fun LiveSessionSettingsPanel(
         LaunchedEffect(selectedCategory) {
             settingsListState.scrollToItem(0)
         }
-        LazyColumn(
-            state = settingsListState,
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .testTag("live_settings_list"),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f),
         ) {
+            val sidePadding = ((maxWidth - 760.dp) / 2).coerceAtLeast(14.dp)
+            LazyColumn(
+                state = settingsListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("live_settings_list"),
+                contentPadding = PaddingValues(horizontal = sidePadding, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             // Card 1: Model & Transport
             if (showCategory(LiveSettingsCategory.CORE)) {
             item(key = "section_model_transport") {
@@ -1984,6 +1998,7 @@ internal fun LiveSessionSettingsPanel(
                 }
             }
             }
+        }
         }
     }
 }

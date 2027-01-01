@@ -10,14 +10,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
@@ -234,42 +238,52 @@ internal fun JarvisAlertFrame(
                 inset = 1.dp,
             ),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Vertical glowing telemetry rail
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // Vertical glowing telemetry rail spanning full dynamic banner height without intrinsic measurement
             Box(
                 modifier = Modifier
-                    .width(3.dp)
-                    .height(44.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                animatedAccent.copy(alpha = 0.25f),
-                                animatedAccent,
-                                animatedAccent.copy(alpha = 0.25f),
+                    .matchParentSize(),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    animatedAccent.copy(alpha = 0.25f),
+                                    animatedAccent,
+                                    animatedAccent.copy(alpha = 0.25f),
+                                ),
                             ),
                         ),
-                    ),
-            )
-            Box(
-                modifier = Modifier
-                    .padding(start = 10.dp)
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(animatedAccent.copy(alpha = if (colors.isDark) 0.20f else 0.14f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = animatedAccent,
-                    modifier = Modifier.size(16.dp),
                 )
             }
-            Box(modifier = Modifier.weight(1f)) {
-                content()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 10.dp)
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(animatedAccent.copy(alpha = if (colors.isDark) 0.20f else 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = animatedAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    content()
+                }
             }
         }
     }
@@ -459,12 +473,14 @@ internal fun JarvisVoiceEffectStrip(
 ) {
     val colors = LocalStudioColors.current
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val compact = maxWidth < 360.dp
+        val veryCompact = maxWidth < 330.dp
+        val compact = maxWidth < 380.dp
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .testTag("live_voice_effect_strip"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (veryCompact) 4.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LiveVoiceEffect.entries.forEach { effect ->
@@ -479,6 +495,7 @@ internal fun JarvisVoiceEffectStrip(
                     LiveVoiceEffect.JARVIS_TACTICAL -> accent
                     LiveVoiceEffect.ROBOTIC_SYNTH -> colors.violet
                 }
+                val showWsDot = compact && effect.usesPcmDsp && isWebRtcActive && selected
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (selected) {
@@ -492,8 +509,9 @@ internal fun JarvisVoiceEffectStrip(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .fillMaxHeight()
                         .minimumInteractiveComponentSize()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { onSelectEffect(effect) }
                         .then(
@@ -509,35 +527,49 @@ internal fun JarvisVoiceEffectStrip(
                         )
                         .testTag("live_voice_effect_chip_${effect.name.lowercase()}"),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = if (compact) 6.dp else 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (selected) itemAccent else colors.mutedForeground,
-                            modifier = Modifier.size(if (compact) 14.dp else 15.dp),
-                        )
-                        Spacer(modifier = Modifier.width(if (compact) 4.dp else 5.dp))
-                        Text(
-                            text = effect.displayName,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) itemAccent else colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontSize = if (compact) 10.sp else 11.sp,
-                        )
-                        if (!compact && effect.usesPcmDsp && isWebRtcActive && selected) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            JarvisHudBadge(
-                                text = "WS",
-                                accent = colors.amber,
-                                filled = true,
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = if (veryCompact) 4.dp else if (compact) 6.dp else 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (!veryCompact) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (selected) itemAccent else colors.mutedForeground,
+                                    modifier = Modifier.size(if (compact) 14.dp else 15.dp),
+                                )
+                                Spacer(modifier = Modifier.width(if (compact) 4.dp else 5.dp))
+                            }
+                            Text(
+                                text = effect.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) itemAccent else colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = if (compact) 10.sp else 11.sp,
+                            )
+                            if (!compact && effect.usesPcmDsp && isWebRtcActive && selected) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                JarvisHudBadge(
+                                    text = "WS",
+                                    accent = colors.amber,
+                                    filled = true,
+                                )
+                            }
+                        }
+                        if (showWsDot) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.amber),
                             )
                         }
                     }
