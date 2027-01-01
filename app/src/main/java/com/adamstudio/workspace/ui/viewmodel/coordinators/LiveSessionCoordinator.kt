@@ -32,6 +32,9 @@ import com.adamstudio.workspace.data.remote.LiveSessionTransport
 import com.adamstudio.workspace.data.remote.LiveToolCall
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.harness.live.LiveActionIntentGuard
+import com.adamstudio.workspace.harness.live.LiveDuplexActionLedger
+import com.adamstudio.workspace.harness.live.LiveDuplexIntentSupervisor
+import com.adamstudio.workspace.harness.live.LiveDuplexOutputGuard
 import com.adamstudio.workspace.harness.live.LiveFastCommandRouter
 import com.adamstudio.workspace.harness.live.LiveInteractionModePolicy
 import com.adamstudio.workspace.harness.live.LivePrivacyGuard
@@ -241,6 +244,8 @@ internal class LiveSessionCoordinator(
     private var usedOutputTranscriptionInTurn = false
     @Volatile
     private var currentTurnHadToolCall = false
+    @Volatile
+    private var currentTurnHadAppLaunchToolCall = false
     private val currentTurnAssistantText = StringBuilder()
     private data class PendingRecoveryGoal(
         val userGoal: String,
@@ -282,6 +287,11 @@ internal class LiveSessionCoordinator(
     @Volatile
     private var lastRetainedUserUtteranceAtMs: Long = 0L
     private val fastPathDeduplicator = LiveFastCommandRouter.FastPathDeduplicator()
+    private val duplexOutputGuard = LiveDuplexOutputGuard()
+    private val duplexActionLedger = LiveDuplexActionLedger()
+    private val duplexIntentSupervisor = LiveDuplexIntentSupervisor()
+    @Volatile
+    private var lastLoopBreakReconnectAtMs: Long = 0L
     private val backActionBudget = com.adamstudio.workspace.harness.live.LiveBackActionBudget()
     private val fastPathLock = Any()
     private var lastFastPathTranscriptId: String? = null
@@ -1147,6 +1157,9 @@ internal class LiveSessionCoordinator(
 
         // Reset stale flags cleanly before initiating a new session.
         resetRunCountersOnly()
+        LiveScreenShareBridge.telemetry.reset()
+        currentTurnHadToolCall = false
+        currentTurnHadAppLaunchToolCall = false
         activeUserTranscriptId = null
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
@@ -1453,12 +1466,17 @@ internal class LiveSessionCoordinator(
             lastSingleStepCompletedLabel = ""
         }
         fastPathDeduplicator.clear()
+        duplexOutputGuard.reset()
+        duplexActionLedger.clear()
+        duplexIntentSupervisor.resetTurn()
+        lastLoopBreakReconnectAtMs = 0L
         backActionBudget.reset()
         actionExecutor.navigationMemory.reset()
         suppressModelAudioForTurn = false
         activeAssistantTranscriptId = null
         usedOutputTranscriptionInTurn = false
         currentTurnHadToolCall = false
+        currentTurnHadAppLaunchToolCall = false
         synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
         emptyPromiseNudgedUtteranceNorm = ""
         lastAutoRecoveryKey = ""
@@ -1774,6 +1792,13 @@ internal class LiveSessionCoordinator(
                                     )
                                 }
                                 maybeInjectAutoRecoveryDirective(effectiveCompleted)
+                                if (!currentTurnHadAppLaunchToolCall) {
+                                    maybeDispatchGroundedSupervisorLaunch(
+                                        userUtterance = effectiveCompleted,
+                                        assistantText = "",
+                                        allowLeadingUserLaunch = true,
+                                    )
+                                }
                                 val allowSpeech = LiveInteractionModePolicy.shouldSpeakForUserUtterance(
                                     _uiState.value.interactionMode,
                                     completedText,
@@ -1786,29 +1811,110 @@ internal class LiveSessionCoordinator(
                             }
                             maybeAutoInstallSkipAdsFromUserSpeech(completedText)
                         }
+                        refreshProtocolDiagnostics()
                     }
                 }
 
                 override fun onOutputTranscription(text: String, finished: Boolean) {
                     if (myGen != transportGeneration.get()) return
                     usedOutputTranscriptionInTurn = true
-                    if (text.isNotEmpty()) {
+                    val guardResult = if (text.isNotEmpty()) {
+                        duplexOutputGuard.processChunk(text)
+                    } else {
+                        LiveDuplexOutputGuard.GuardResult("", LiveDuplexOutputGuard.LoopDecision.NORMAL)
+                    }
+                    val assistantSnapshot = if (guardResult.sanitizedChunk.isNotEmpty()) {
                         synchronized(currentTurnAssistantText) {
                             if (currentTurnAssistantText.length < 600) {
-                                currentTurnAssistantText.append(text.take(600 - currentTurnAssistantText.length))
+                                currentTurnAssistantText.append(
+                                    guardResult.sanitizedChunk.take(600 - currentTurnAssistantText.length),
+                                )
                             }
+                            currentTurnAssistantText.toString()
+                        }
+                    } else {
+                        synchronized(currentTurnAssistantText) { currentTurnAssistantText.toString() }
+                    }
+
+                    val activeUserCtx = lastCompletedUserUtterance
+                        .ifBlank { lastFinalizedUserTranscript }
+                        .ifBlank {
+                            activeUserTranscriptId?.let { tid ->
+                                _uiState.value.transcripts.lastOrNull { it.id == tid }?.text
+                            }.orEmpty()
+                        }
+                        .ifBlank {
+                            val withinTtl = lastRetainedUserUtteranceAtMs > 0L &&
+                                (System.currentTimeMillis() - lastRetainedUserUtteranceAtMs) <= RETAINED_UTTERANCE_TTL_MS
+                            if (withinTtl) lastRetainedUserUtterance else ""
+                        }
+
+                    // Grounded real-time execution: if Duplex starts narrating opening an app
+                    // the user actually requested without emitting an app-launch tool call, launch immediately.
+                    if (!currentTurnHadAppLaunchToolCall && text.isNotBlank() && activeUserCtx.isNotBlank()) {
+                        maybeDispatchGroundedSupervisorLaunch(
+                            userUtterance = activeUserCtx,
+                            assistantText = "$assistantSnapshot $text",
+                            allowLeadingUserLaunch = false,
+                        )
+                    }
+
+                    if (guardResult.decision == LiveDuplexOutputGuard.LoopDecision.BREAK_LOOP) {
+                        suppressModelAudioForTurn = true
+                        activeTransport.setOutputAudioMuted(true)
+                        if (!transport.ownsAudioPipeline) {
+                            audioEngine.interruptPlayback()
+                        }
+                        val brokeNote = "Pengulangan suara terdeteksi — menghentikan loop & menyinkronkan aksi."
+                        appendSystemTranscript(brokeNote)
+                        if (activeUserCtx.isNotBlank()) {
+                            maybeDispatchGroundedSupervisorLaunch(
+                                userUtterance = activeUserCtx,
+                                assistantText = "$assistantSnapshot $text",
+                                allowLeadingUserLaunch = true,
+                            )
+                        }
+                        val isNoTextDuplex = !activeTransport.supportsTextInput ||
+                            !LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)
+                        val nowMs = System.currentTimeMillis()
+                        if (isNoTextDuplex &&
+                            !isReconnectingKeepingSession &&
+                            activeToolCount.get() == 0 &&
+                            _uiState.value.connectionState == LiveConnectionState.LIVE &&
+                            (nowMs - lastLoopBreakReconnectAtMs) >= 6_000L
+                        ) {
+                            lastLoopBreakReconnectAtMs = nowMs
+                            reconnectTransportKeepingScreenShare(
+                                reason = "Mereset loop suara Duplex sambil mempertahankan layar…",
+                                delayOverrideMs = 250L,
+                            )
                         }
                     }
-                    if (!suppressModelAudioForTurn && (text.isNotEmpty() || finished)) {
-                        appendAssistantDelta(text, finished)
+
+                    if (!suppressModelAudioForTurn && (guardResult.sanitizedChunk.isNotEmpty() || finished)) {
+                        appendAssistantDelta(guardResult.sanitizedChunk, finished)
+                    } else if (finished) {
+                        finalizeActiveAssistantTranscript()
                     }
+                    if (finished) {
+                        duplexOutputGuard.reset()
+                    }
+                    refreshProtocolDiagnostics()
                 }
 
                 override fun onToolCalls(calls: List<LiveToolCall>) {
                     if (myGen != transportGeneration.get()) return
                     if (calls.isNotEmpty()) {
                         currentTurnHadToolCall = true
+                        val hasAppLaunchTool = calls.any { call ->
+                            val canonical = LiveToolRegistry.resolve(call.name)?.name ?: call.name.trim()
+                            canonical == LiveDeviceActionExecutor.TOOL_OPEN_APP || canonical == "delegate_ui_mission"
+                        }
+                        if (hasAppLaunchTool) {
+                            currentTurnHadAppLaunchToolCall = true
+                        }
                     }
+                    refreshProtocolDiagnostics()
                     handleIncomingToolCalls(calls)
                 }
 
@@ -1882,6 +1988,8 @@ internal class LiveSessionCoordinator(
                     }
                     val turnHadTool = currentTurnHadToolCall
                     currentTurnHadToolCall = false
+                    currentTurnHadAppLaunchToolCall = false
+                    refreshProtocolDiagnostics()
                     finalizeActiveUserTranscript()
                     finalizeActiveAssistantTranscript()
                     maybeNudgeEmptyPromise(
@@ -1898,6 +2006,13 @@ internal class LiveSessionCoordinator(
                         lastFastPathTranscriptId = null
                     }
                     usedOutputTranscriptionInTurn = false
+                    val wasLoopBroken = duplexOutputGuard.isLoopBroken()
+                    duplexOutputGuard.reset()
+                    duplexIntentSupervisor.resetTurn()
+                    if (wasLoopBroken && _uiState.value.interactionMode == LiveInteractionMode.OBROLAN) {
+                        suppressModelAudioForTurn = false
+                        activeTransport.setOutputAudioMuted(false)
+                    }
                     _uiState.update { cur ->
                         if (cur.connectionState == LiveConnectionState.LIVE && !cur.isModelSpeaking) {
                             cur.copy(statusMessage = buildLiveListeningStatus(cur))
@@ -2034,6 +2149,10 @@ internal class LiveSessionCoordinator(
         if (curState != LiveConnectionState.LIVE && curState != LiveConnectionState.RECONNECTING) return
         isReconnectingKeepingSession = true
         currentSetupSucceeded = false
+        duplexOutputGuard.reset()
+        duplexIntentSupervisor.resetTurn()
+        suppressModelAudioForTurn = false
+        activeTransport.setOutputAudioMuted(false)
         timerJob?.cancel()
         timerJob = null
         transportGeneration.incrementAndGet()
@@ -2157,6 +2276,7 @@ internal class LiveSessionCoordinator(
                 delay(1000L)
                 if (_uiState.value.connectionState == LiveConnectionState.LIVE) {
                     _uiState.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+                    refreshProtocolDiagnostics()
                 }
             }
         }
@@ -2261,6 +2381,7 @@ internal class LiveSessionCoordinator(
             isInterim = !finished,
             appExistsCheck = { query -> actionExecutor.resolveLaunchableAppFromCache(query) != null },
             exactAppExistsCheck = { query -> actionExecutor.resolveExactLaunchableAppFromCache(query) != null },
+            uniqueAppExistsCheck = { query -> actionExecutor.resolveUniqueLaunchableAppFromCache(query) != null },
         ) ?: return
 
         val actionKey = "${match.toolName}:${match.targetKey}"
@@ -2304,8 +2425,10 @@ internal class LiveSessionCoordinator(
         }
         cancelActiveUiMissions("Digantikan oleh perintah cepat pengguna.")
 
+        val myGen = transportGeneration.get()
         host.scope.launch(Dispatchers.IO) {
             val startedNs = System.nanoTime()
+            var pendingDeferredVerify: Triple<String, String, String>? = null
             activeToolCount.incrementAndGet()
             try {
                 toolExecutionMutex.withLock {
@@ -2321,27 +2444,60 @@ internal class LiveSessionCoordinator(
                         return@withLock
                     }
                     val directNode = match.directStandbyNode
-                    val (ok, summaryLabel, detectedPkg) = if (directNode != null && svc != null) {
+                    val (ok, summaryLabel, detectedPkg, verifiedFlag, taskStateVal, errText) = if (directNode != null && svc != null) {
                         val tapJson = runCatching { svc.tapStandbyNodeFast(directNode) }
                             .getOrDefault(JSONObject().put("ok", false))
-                        Triple(
-                            tapJson.optBoolean("ok", false),
-                            tapJson.optString("matched").ifBlank { match.summaryLabel },
-                            activePkg.takeIf { it.isNotBlank() },
+                        val tapOk = tapJson.optBoolean("ok", false)
+                        ActionOutcomeTuple(
+                            ok = tapOk,
+                            summaryLabel = tapJson.optString("matched").ifBlank { match.summaryLabel },
+                            detectedPkg = activePkg.takeIf { it.isNotBlank() },
+                            verified = tapOk,
+                            taskState = if (tapOk) "COMPLETED" else "FAILED",
+                            error = tapJson.optString("error"),
                         )
                     } else {
                         val res = runCatching { actionExecutor.executeFast(match.toolName, match.argsJson) }
                             .getOrNull()
-                        val resOk = res?.responseJson?.optBoolean("ok", false) == true
-                        val pkg = res?.responseJson?.optString("packageName")?.takeIf { it.isNotBlank() }
-                            ?: res?.responseJson?.optString("package")?.takeIf { it.isNotBlank() }
-                        Triple(resOk, res?.summaryLabel ?: match.summaryLabel, pkg)
+                        val resJson = res?.responseJson
+                        val resOk = resJson?.optBoolean("ok", false) == true
+                        val resVerified = resJson?.optBoolean("verified", match.toolName != LiveDeviceActionExecutor.TOOL_OPEN_APP && resOk) == true
+                        val resState = resJson?.optString("taskState").orEmpty()
+                            .ifBlank { if (resOk && resVerified) "COMPLETED" else if (resOk) "LAUNCH_SENT" else "FAILED" }
+                        val pkg = resJson?.optString("packageName")?.takeIf { it.isNotBlank() }
+                            ?: resJson?.optString("package")?.takeIf { it.isNotBlank() }
+                        ActionOutcomeTuple(
+                            ok = resOk,
+                            summaryLabel = res?.summaryLabel ?: match.summaryLabel,
+                            detectedPkg = pkg,
+                            verified = resVerified,
+                            taskState = resState,
+                            error = resJson?.optString("error").orEmpty(),
+                        )
                     }
                     val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
                     if (!ok) {
                         fastPathDeduplicator.clearTool(match.toolName)
+                        duplexActionLedger.clearTool(match.toolName, match.targetKey)
                         if (isFastPathBack) backActionBudget.releaseOnFailure(fastPathBackCommandId)
                         return@withLock
+                    }
+                    duplexActionLedger.record(
+                        LiveDuplexActionLedger.ActionReceipt(
+                            canonicalTool = match.toolName,
+                            targetKey = match.targetKey,
+                            executedAtMs = System.currentTimeMillis(),
+                            ok = ok,
+                            verified = verifiedFlag,
+                            taskState = taskStateVal,
+                            packageName = detectedPkg.orEmpty(),
+                            summaryLabel = summaryLabel,
+                            error = errText,
+                        ),
+                    )
+                    if (match.toolName == LiveDeviceActionExecutor.TOOL_OPEN_APP) {
+                        duplexIntentSupervisor.markDispatchedInTurn(match.toolName, summaryLabel.removePrefix("Membuka ").trim())
+                        duplexIntentSupervisor.markDispatchedInTurn(match.toolName, match.targetKey)
                     }
                     val normUtterance = LiveFastCommandRouter.normalizeUtterance(utterance)
                     if (
@@ -2362,12 +2518,20 @@ internal class LiveSessionCoordinator(
                     _uiState.update { cur ->
                         cur.copy(
                             lastDeviceAction = labelWithLatency,
-                            foregroundPackage = detectedPkg ?: cur.foregroundPackage,
+                            foregroundPackage = if (verifiedFlag && !detectedPkg.isNullOrBlank()) detectedPkg else cur.foregroundPackage,
                             deviceActionsExecuted = cur.deviceActionsExecuted + 1,
                         )
                     }
                     appendNewTranscript(role = "action", text = labelWithLatency, isFinal = true)
                     LiveScreenShareBridge.requestImmediateFrame()
+                    if (match.toolName == LiveDeviceActionExecutor.TOOL_OPEN_APP &&
+                        ok &&
+                        !verifiedFlag &&
+                        !detectedPkg.isNullOrBlank()
+                    ) {
+                        val appLabel = summaryLabel.removePrefix("Membuka ").trim().ifBlank { match.targetKey }
+                        pendingDeferredVerify = Triple(detectedPkg, appLabel, match.targetKey)
+                    }
                 }
             } finally {
                 val remaining = activeToolCount.decrementAndGet().coerceAtLeast(0)
@@ -2378,6 +2542,14 @@ internal class LiveSessionCoordinator(
                         watcherWakeChannel.trySend(Unit)
                     }
                 }
+            }
+            pendingDeferredVerify?.let { (pkg, appLabel, targetKey) ->
+                launchDeferredOpenAppVerification(
+                    expectedGen = myGen,
+                    packageName = pkg,
+                    appLabel = appLabel,
+                    targetKey = targetKey,
+                )
             }
         }
     }
@@ -2518,6 +2690,7 @@ internal class LiveSessionCoordinator(
         }
         val batchCompletedTargetTap = java.util.concurrent.atomic.AtomicBoolean(false)
         var predecessorJob: Job? = null
+        val callGen = transportGeneration.get()
         for (call in calls) {
             val canonicalIncoming = LiveToolRegistry.resolve(call.name)?.name ?: call.name.trim()
             val jobKey = call.id.ifBlank { "${call.name}_${UUID.randomUUID()}" }
@@ -2535,13 +2708,15 @@ internal class LiveSessionCoordinator(
                         if (call.id.isNotBlank() && cancelledToolIds.remove(call.id)) {
                             val cancelReason = activeCancelReasons.remove(jobKey)
                             if (cancelReason != null) {
-                                activeTransport.sendToolResponse(
-                                    call.id,
-                                    call.name,
-                                    JSONObject()
+                                sendToolResponseWithRetry(
+                                    id = call.id,
+                                    name = call.name,
+                                    responseObj = JSONObject()
                                         .put("ok", false)
                                         .put("cancelledByUser", true)
                                         .put("error", cancelReason),
+                                    attachDirectives = false,
+                                    expectedGen = callGen,
                                 )
                             }
                             return@withLock
@@ -2550,7 +2725,13 @@ internal class LiveSessionCoordinator(
                             val disabled = JSONObject()
                                 .put("ok", false)
                                 .put("error", "Mode Kontrol Perangkat sedang dimatikan oleh pengguna.")
-                            activeTransport.sendToolResponse(call.id, call.name, disabled)
+                            sendToolResponseWithRetry(
+                                id = call.id,
+                                name = call.name,
+                                responseObj = disabled,
+                                attachDirectives = false,
+                                expectedGen = callGen,
+                            )
                             return@withLock
                         }
 
@@ -2580,8 +2761,55 @@ internal class LiveSessionCoordinator(
                         val isNonCompoundUtterance = normUtteranceEarly.isNotEmpty() &&
                             !LiveFastCommandRouter.isCompoundUtterance(normUtteranceEarly) &&
                             !isReferentialRetryEarly
-                        if (fastPathDeduplicator.shouldDeduplicate(canonicalTool, parsedArgs, activeUtterance = effectiveUtteranceEarly)) {
-                            sendToolResponseWithDirectives(
+                        val dedupTargetKey = LiveFastCommandRouter.extractDedupTargetKey(canonicalTool, parsedArgs)
+                        val recentReceipt = duplexActionLedger.findRecent(canonicalTool, dedupTargetKey)
+                        val shouldDedup = fastPathDeduplicator.shouldDeduplicate(
+                            canonicalTool,
+                            parsedArgs,
+                            activeUtterance = effectiveUtteranceEarly,
+                        ) || (canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_APP && recentReceipt != null)
+                        if (shouldDedup) {
+                            if (canonicalTool == LiveDeviceActionExecutor.TOOL_OPEN_APP &&
+                                recentReceipt != null &&
+                                !recentReceipt.verified
+                            ) {
+                                // Truthful check: fast-path/supervisor only sent LAUNCH_SENT; poll live foreground
+                                // before telling Duplex whether the app is actually open. NEVER fabricate verified=true.
+                                val verifyRes = actionExecutor.verifyRecentAppLaunch(
+                                    packageName = recentReceipt.packageName,
+                                    appLabel = recentReceipt.summaryLabel.removePrefix("Membuka ").trim().ifBlank { dedupTargetKey },
+                                )
+                                val vJson = verifyRes.responseJson
+                                val vOk = vJson.optBoolean("ok", false)
+                                val vVerified = vJson.optBoolean("verified", false)
+                                val vState = vJson.optString("taskState", if (vOk && vVerified) "COMPLETED" else "LAUNCH_SENT")
+                                duplexActionLedger.updateVerification(
+                                    canonicalTool = canonicalTool,
+                                    targetKey = recentReceipt.targetKey,
+                                    verified = vVerified,
+                                    ok = vOk,
+                                    taskState = vState,
+                                    packageName = recentReceipt.packageName,
+                                    error = vJson.optString("error"),
+                                )
+                                if (vVerified) {
+                                    vJson.put("deduplicatedByFastPath", true)
+                                    _uiState.update { cur ->
+                                        cur.copy(
+                                            lastDeviceAction = verifyRes.summaryLabel,
+                                            foregroundPackage = recentReceipt.packageName.ifBlank { cur.foregroundPackage },
+                                        )
+                                    }
+                                    LiveScreenShareBridge.requestImmediateFrame()
+                                } else if (!vOk) {
+                                    // Clear stale dedup lock so a legitimate retry from Duplex actually re-launches the app.
+                                    duplexActionLedger.clearTool(canonicalTool, recentReceipt.targetKey)
+                                    fastPathDeduplicator.clearTool(canonicalTool)
+                                }
+                                sendToolResponseWithRetry(call.id, call.name, vJson, expectedGen = callGen)
+                                return@withLock
+                            }
+                            sendToolResponseWithRetry(
                                 call.id,
                                 call.name,
                                 JSONObject()
@@ -2592,6 +2820,7 @@ internal class LiveSessionCoordinator(
                                     .put("speechPolicy", "SILENT_MODE_NO_AUDIO")
                                     .put("skipReply", true)
                                     .put("note", "Aksi sudah dieksekusi langsung secara lokal (<100 ms); tidak dijalankan ulang."),
+                                expectedGen = callGen,
                             )
                             return@withLock
                         }
@@ -2615,7 +2844,7 @@ internal class LiveSessionCoordinator(
                                 }
                             }
                             if (batchCompletedTargetTap.get() || completedPreviouslyForSameUtterance) {
-                                sendToolResponseWithDirectives(
+                                sendToolResponseWithRetry(
                                     call.id,
                                     call.name,
                                     JSONObject()
@@ -2629,6 +2858,7 @@ internal class LiveSessionCoordinator(
                                             "note",
                                             "Perintah tunggal pengguna sudah selesai dieksekusi; klik tambahan di luar perintah dihentikan.",
                                         ),
+                                    expectedGen = callGen,
                                 )
                                 return@withLock
                             }
@@ -2676,7 +2906,7 @@ internal class LiveSessionCoordinator(
                                     .put("approvalTimedOut", true)
                                     .put("error", "Konfirmasi pengguna untuk '${approval.summary}' habis waktu; aksi dibatalkan.")
                                 appendNewTranscript(role = "action", text = "Waktu konfirmasi habis: ${approval.summary}", isFinal = true)
-                                activeTransport.sendToolResponse(call.id, call.name, timedOut)
+                                sendToolResponseWithRetry(call.id, call.name, timedOut, attachDirectives = false, expectedGen = callGen)
                                 return@withLock
                             }
                             if (!approved) {
@@ -2685,7 +2915,7 @@ internal class LiveSessionCoordinator(
                                     .put("deniedByUser", true)
                                     .put("error", "Aksi '${approval.summary}' ditolak oleh pengguna.")
                                 appendNewTranscript(role = "action", text = "Ditolak: ${approval.summary}", isFinal = true)
-                                activeTransport.sendToolResponse(call.id, call.name, denied)
+                                sendToolResponseWithRetry(call.id, call.name, denied, attachDirectives = false, expectedGen = callGen)
                                 return@withLock
                             }
                         }
@@ -2713,7 +2943,7 @@ internal class LiveSessionCoordinator(
                         val isDismissKeyboardKey = canonicalTool == "press_key" &&
                             parsedArgs.optString("key").trim().lowercase() in setOf("dismiss_keyboard", "hide_keyboard")
                         if (isDismissKeyboardKey && backActionBudget.wasBackExecutedRecently()) {
-                            sendToolResponseWithDirectives(
+                            sendToolResponseWithRetry(
                                 call.id,
                                 call.name,
                                 JSONObject()
@@ -2724,6 +2954,7 @@ internal class LiveSessionCoordinator(
                                     .put("speechPolicy", "SILENT_MODE_NO_AUDIO")
                                     .put("skipReply", true)
                                     .put("note", "Perintah kembali baru saja dijalankan; dismiss_keyboard dilewati agar tidak menekan back ganda."),
+                                expectedGen = callGen,
                             )
                             return@withLock
                         }
@@ -2761,7 +2992,7 @@ internal class LiveSessionCoordinator(
                                     suppressModelAudioForTurn = false
                                     activeTransport.setOutputAudioMuted(false)
                                 }
-                                sendToolResponseWithDirectives(call.id, call.name, resp)
+                                sendToolResponseWithRetry(call.id, call.name, resp, expectedGen = callGen)
                                 return@withLock
                             }
                             cloudBackCommandId = budget.commandId
@@ -2900,12 +3131,20 @@ internal class LiveSessionCoordinator(
                             !openedFormOnly &&
                             taskState != "OPENED_FORM_ONLY" &&
                             taskState != "INCOMPLETE"
-                        val detectedPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")
+                        val screenAfterPkg = result.responseJson.optJSONObject("screenAfter")?.optString("package")
                             ?.takeIf { it.isNotBlank() }
-                            ?: result.responseJson.optString("package")
-                                .takeIf { it.isNotBlank() }
-                            ?: result.responseJson.optString("packageName")
-                                .takeIf { it.isNotBlank() }
+                        val openAppVerified = if (result.responseJson.has("verified")) {
+                            result.responseJson.optBoolean("verified", false)
+                        } else {
+                            !result.responseJson.optString("taskState").equals("LAUNCH_SENT", ignoreCase = true)
+                        }
+                        val detectedPkg = screenAfterPkg
+                            ?: if (canonicalTool != LiveDeviceActionExecutor.TOOL_OPEN_APP || (ok && openAppVerified)) {
+                                result.responseJson.optString("package").takeIf { it.isNotBlank() }
+                                    ?: result.responseJson.optString("packageName").takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
 
                         _uiState.update { cur ->
                             cur.copy(
@@ -2941,13 +3180,13 @@ internal class LiveSessionCoordinator(
                             result.responseJson.put("speechPolicy", "SILENT_MODE_NO_AUDIO")
                             result.responseJson.put("skipReply", true)
                         }
-                        sendToolResponseWithDirectives(call.id, call.name, result.responseJson)
+                        sendToolResponseWithRetry(call.id, call.name, result.responseJson, expectedGen = callGen)
                     }
                 } catch (e: CancellationException) {
                     val cancelReason = activeCancelReasons[jobKey]
                     if (cancelReason != null && call.id.isNotBlank()) {
                         withContext(NonCancellable) {
-                            runCatching {
+                            val sent = runCatching {
                                 activeTransport.sendToolResponse(
                                     call.id,
                                     call.name,
@@ -2956,7 +3195,9 @@ internal class LiveSessionCoordinator(
                                         .put("cancelledByUser", true)
                                         .put("error", cancelReason),
                                 )
-                            }
+                            }.getOrDefault(false)
+                            LiveScreenShareBridge.telemetry.recordToolResultDelivery(sent)
+                            refreshProtocolDiagnostics()
                         }
                     }
                     throw e
@@ -3058,6 +3299,8 @@ internal class LiveSessionCoordinator(
                 webRtcJitterBufferMs = 0,
                 webRtcConcealedSamples = 0L,
                 webRtcAcceleratedSamples = 0L,
+                protocolDiagnostics = "",
+                protocolHasIssue = false,
             )
         }
     }
@@ -3241,6 +3484,149 @@ internal class LiveSessionCoordinator(
         return sent
     }
 
+    private data class ActionOutcomeTuple(
+        val ok: Boolean,
+        val summaryLabel: String,
+        val detectedPkg: String?,
+        val verified: Boolean,
+        val taskState: String,
+        val error: String,
+    )
+
+    private fun maybeDispatchGroundedSupervisorLaunch(
+        userUtterance: String,
+        assistantText: String,
+        allowLeadingUserLaunch: Boolean,
+    ): Boolean {
+        val state = _uiState.value
+        if (state.connectionState != LiveConnectionState.LIVE || !state.deviceControlEnabled) return false
+        if (state.pendingActionApproval != null) return false
+        val svc = LiveDeviceControlBridge.activeService
+        val activePkg = svc?.getCurrentForegroundPackage().orEmpty().ifBlank { state.foregroundPackage }
+        if (activePkg.isNotBlank() && LivePrivacyGuard.isSensitivePackage(activePkg)) return false
+
+        val appQuery: String = (
+            if (assistantText.isNotBlank()) {
+                duplexIntentSupervisor.extractGroundedLaunchFromStalledAssistant(
+                    userUtterance = userUtterance,
+                    assistantText = assistantText,
+                    resolveInstalledApp = { q -> actionExecutor.resolveLaunchableAppFromCache(q)?.label },
+                )?.appQuery
+            } else if (allowLeadingUserLaunch) {
+                duplexIntentSupervisor.extractLeadingLaunchFromUserUtterance(userUtterance)
+            } else {
+                null
+            }
+        ) ?: return false
+
+        val matchedApp = actionExecutor.resolveLaunchableAppFromCache(appQuery) ?: return false
+        val normLabel = LiveFastCommandRouter.normalizeTargetKey(matchedApp.label)
+        val normQuery = LiveFastCommandRouter.normalizeTargetKey(appQuery)
+        if (duplexIntentSupervisor.wasDispatchedInTurn(LiveDeviceActionExecutor.TOOL_OPEN_APP, normLabel) ||
+            duplexIntentSupervisor.wasDispatchedInTurn(LiveDeviceActionExecutor.TOOL_OPEN_APP, normQuery)
+        ) {
+            return false
+        }
+        val existingReceipt = duplexActionLedger.findRecent(LiveDeviceActionExecutor.TOOL_OPEN_APP, normQuery)
+            ?: duplexActionLedger.findRecent(LiveDeviceActionExecutor.TOOL_OPEN_APP, normLabel)
+        if (existingReceipt != null && existingReceipt.ok) return false
+
+        duplexIntentSupervisor.markDispatchedInTurn(LiveDeviceActionExecutor.TOOL_OPEN_APP, normLabel)
+        duplexIntentSupervisor.markDispatchedInTurn(LiveDeviceActionExecutor.TOOL_OPEN_APP, normQuery)
+        val nowMs = System.currentTimeMillis()
+        fastPathDeduplicator.recordExecution(LiveDeviceActionExecutor.TOOL_OPEN_APP, normQuery, nowMs, utterance = userUtterance)
+        fastPathDeduplicator.recordExecution(LiveDeviceActionExecutor.TOOL_OPEN_APP, normLabel, nowMs, utterance = userUtterance)
+        duplexActionLedger.record(
+            LiveDuplexActionLedger.ActionReceipt(
+                canonicalTool = LiveDeviceActionExecutor.TOOL_OPEN_APP,
+                targetKey = normLabel,
+                executedAtMs = nowMs,
+                ok = true,
+                verified = false,
+                taskState = "LAUNCH_SENT",
+                packageName = matchedApp.packageName,
+                summaryLabel = "Membuka ${matchedApp.label}",
+            ),
+        )
+
+        val myGen = transportGeneration.get()
+        host.scope.launch(Dispatchers.IO) {
+            val startedNs = System.nanoTime()
+            var shouldDeferredVerify = false
+            activeToolCount.incrementAndGet()
+            try {
+                toolExecutionMutex.withLock {
+                    if (!_uiState.value.deviceControlEnabled) {
+                        duplexActionLedger.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP, normLabel)
+                        fastPathDeduplicator.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP)
+                        return@withLock
+                    }
+                    val fgNow = svc?.getCurrentForegroundPackage().orEmpty().ifBlank { _uiState.value.foregroundPackage }
+                    if (fgNow.isNotBlank() && LivePrivacyGuard.isSensitivePackage(fgNow)) {
+                        duplexActionLedger.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP, normLabel)
+                        fastPathDeduplicator.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP)
+                        return@withLock
+                    }
+                    val res = runCatching {
+                        actionExecutor.executeFast(
+                            LiveDeviceActionExecutor.TOOL_OPEN_APP,
+                            JSONObject().put("app_name", matchedApp.label).toString(),
+                        )
+                    }.getOrNull()
+                    val resJson = res?.responseJson
+                    val resOk = resJson?.optBoolean("ok", false) == true
+                    val resVerified = resJson?.optBoolean("verified", false) == true
+                    val resState = resJson?.optString("taskState").orEmpty()
+                        .ifBlank { if (resOk && resVerified) "COMPLETED" else if (resOk) "LAUNCH_SENT" else "FAILED" }
+                    val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+                    if (!resOk) {
+                        duplexActionLedger.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP, normLabel)
+                        fastPathDeduplicator.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP)
+                        return@withLock
+                    }
+                    duplexActionLedger.updateVerification(
+                        canonicalTool = LiveDeviceActionExecutor.TOOL_OPEN_APP,
+                        targetKey = normLabel,
+                        verified = resVerified,
+                        ok = resOk,
+                        taskState = resState,
+                        packageName = matchedApp.packageName,
+                        error = resJson.optString("error").orEmpty(),
+                    )
+                    val labelWithLatency = "${res.summaryLabel.ifBlank { "Membuka ${matchedApp.label}" }} (${elapsedMs} ms)"
+                    _uiState.update { cur ->
+                        cur.copy(
+                            lastDeviceAction = labelWithLatency,
+                            foregroundPackage = if (resVerified) matchedApp.packageName else cur.foregroundPackage,
+                            deviceActionsExecuted = cur.deviceActionsExecuted + 1,
+                        )
+                    }
+                    appendNewTranscript(role = "action", text = labelWithLatency, isFinal = true)
+                    LiveScreenShareBridge.requestImmediateFrame()
+                    shouldDeferredVerify = !resVerified
+                }
+            } finally {
+                val remaining = activeToolCount.decrementAndGet().coerceAtLeast(0)
+                if (remaining == 0) {
+                    _uiState.update { it.copy(isExecutingAction = false) }
+                    syncCursorOverlayState()
+                    if (_uiState.value.isScreenMonitoringActive) {
+                        watcherWakeChannel.trySend(Unit)
+                    }
+                }
+            }
+            if (shouldDeferredVerify) {
+                launchDeferredOpenAppVerification(
+                    expectedGen = myGen,
+                    packageName = matchedApp.packageName,
+                    appLabel = matchedApp.label,
+                    targetKey = normLabel,
+                )
+            }
+        }
+        return true
+    }
+
     internal fun clearSingleStepTapLock() {
         synchronized(fastPathLock) {
             lastSingleStepCompletedUtterance = ""
@@ -3248,6 +3634,7 @@ internal class LiveSessionCoordinator(
             lastSingleStepCompletedLabel = ""
         }
         fastPathDeduplicator.clear()
+        duplexActionLedger.clear()
     }
 
     internal fun sendOrQueueTransportDirective(directive: String): Boolean {
@@ -3276,12 +3663,111 @@ internal class LiveSessionCoordinator(
         copy
     }
 
-    private fun sendToolResponseWithDirectives(id: String, name: String, responseObj: JSONObject): Boolean {
-        val pending = consumePendingTransportDirectives()
-        if (pending.isNotEmpty() && !responseObj.has("systemDirective")) {
-            responseObj.put("systemDirective", pending.joinToString("\n"))
+    internal suspend fun sendToolResponseWithRetry(
+        id: String,
+        name: String,
+        responseObj: JSONObject,
+        attachDirectives: Boolean = true,
+        expectedGen: Long = transportGeneration.get(),
+        retryDelaysMs: List<Long> = listOf(80L, 160L, 240L),
+    ): Boolean {
+        if (attachDirectives) {
+            val pending = consumePendingTransportDirectives()
+            if (pending.isNotEmpty() && !responseObj.has("systemDirective")) {
+                responseObj.put("systemDirective", pending.joinToString("\n"))
+            }
         }
-        return activeTransport.sendToolResponse(id, name, responseObj)
+        var sent = runCatching { activeTransport.sendToolResponse(id, name, responseObj) }.getOrDefault(false)
+        var attempt = 0
+        while (!sent && attempt < retryDelaysMs.size) {
+            if (expectedGen != transportGeneration.get()) break
+            delay(retryDelaysMs[attempt])
+            attempt++
+            if (expectedGen != transportGeneration.get()) break
+            sent = runCatching { activeTransport.sendToolResponse(id, name, responseObj) }.getOrDefault(false)
+        }
+        LiveScreenShareBridge.telemetry.recordToolResultDelivery(sent)
+        refreshProtocolDiagnostics()
+        if (!sent && expectedGen == transportGeneration.get()) {
+            appendNewTranscript(
+                role = "action",
+                text = "Gagal mengirim hasil tool '$name' ke Gemini (DataChannel tidak siap).",
+                isFinal = true,
+                isError = true,
+            )
+        }
+        return sent
+    }
+
+    private fun launchDeferredOpenAppVerification(
+        expectedGen: Long,
+        packageName: String,
+        appLabel: String,
+        targetKey: String,
+    ) {
+        host.scope.launch(Dispatchers.IO) {
+            if (expectedGen != transportGeneration.get() || !_uiState.value.deviceControlEnabled) return@launch
+            val verifyRes = runCatching {
+                actionExecutor.verifyRecentAppLaunch(
+                    packageName = packageName,
+                    appLabel = appLabel,
+                )
+            }.getOrNull() ?: return@launch
+            if (expectedGen != transportGeneration.get()) return@launch
+            val vJson = verifyRes.responseJson
+            val vOk = vJson.optBoolean("ok", false)
+            val vVerified = vJson.optBoolean("verified", false)
+            val vState = vJson.optString("taskState")
+                .ifBlank { if (vOk && vVerified) "COMPLETED" else if (vOk) "LAUNCH_SENT" else "FAILED" }
+            duplexActionLedger.updateVerification(
+                canonicalTool = LiveDeviceActionExecutor.TOOL_OPEN_APP,
+                targetKey = targetKey,
+                verified = vVerified,
+                ok = vOk,
+                taskState = vState,
+                packageName = packageName,
+                error = vJson.optString("error"),
+            )
+            if (vVerified) {
+                val okLabel = "$appLabel terbuka"
+                _uiState.update { cur ->
+                    cur.copy(
+                        lastDeviceAction = okLabel,
+                        foregroundPackage = packageName,
+                    )
+                }
+                LiveScreenShareBridge.requestImmediateFrame()
+            } else if (!vOk) {
+                duplexActionLedger.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP, targetKey)
+                fastPathDeduplicator.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP)
+                val failLabel = "Gagal: $appLabel belum terbuka"
+                _uiState.update { cur -> cur.copy(lastDeviceAction = failLabel) }
+                appendNewTranscript(role = "action", text = failLabel, isFinal = true, isError = true)
+            }
+        }
+    }
+
+    internal fun refreshProtocolDiagnostics() {
+        val snap = LiveScreenShareBridge.telemetry.snapshot()
+        val hasAny = snap.inputTranscriptEvents > 0L ||
+            snap.outputTranscriptEvents > 0L ||
+            snap.toolCallsReceived > 0L ||
+            snap.toolResultsSent > 0L ||
+            snap.toolResultsFailed > 0L ||
+            snap.unknownProtocolEvents > 0L
+        val summary = if (hasAny || _uiState.value.connectionState == LiveConnectionState.LIVE) {
+            snap.toCompactProtocolSummary()
+        } else {
+            ""
+        }
+        val hasIssue = snap.toolResultsFailed > 0L || snap.unknownProtocolEvents > 0L
+        _uiState.update { cur ->
+            if (cur.protocolDiagnostics == summary && cur.protocolHasIssue == hasIssue) {
+                cur
+            } else {
+                cur.copy(protocolDiagnostics = summary, protocolHasIssue = hasIssue)
+            }
+        }
     }
 
     internal fun isCorrectionOrForceRetryUtterance(normUtterance: String): Boolean {

@@ -4,6 +4,7 @@ import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.LiveIceServerSpec
 import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveNetworkQuality
+import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import org.json.JSONArray
@@ -74,6 +75,9 @@ object GeminiLiveWebRtcProtocol {
                 "speech_config",
                 JSONArray().put(JSONObject().put("voice", voiceName)),
             )
+        if (LiveModelCatalog.protocolForModel(modelId) == LiveProtocolMode.LIVE_INTERACTIONS) {
+            generationConfig.put("thinking_level", "low")
+        }
 
         val root = JSONObject()
             .put("model", modelId)

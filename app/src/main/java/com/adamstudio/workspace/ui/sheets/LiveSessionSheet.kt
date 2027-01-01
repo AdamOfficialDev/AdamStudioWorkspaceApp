@@ -1053,7 +1053,7 @@ internal fun LiveSessionSheet(
                                 foregroundPackage = state.foregroundPackage,
                             )
 
-                            if (isLive || state.isScreenSharing || state.framesSent > 0 || state.audioChunksReceived > 0 || state.audioChunksSent > 0 || state.deviceActionsExecuted > 0) {
+                            if (isLive || state.isScreenSharing || state.framesSent > 0 || state.audioChunksReceived > 0 || state.audioChunksSent > 0 || state.deviceActionsExecuted > 0 || state.protocolDiagnostics.isNotBlank()) {
                                 Row(
                                     modifier = Modifier
                                         .horizontalScroll(rememberScrollState())
@@ -1159,6 +1159,27 @@ internal fun LiveSessionSheet(
                                             )
                                         }
                                     }
+                                }
+                            }
+                            if (state.protocolDiagnostics.isNotBlank()) {
+                                val diagAccent = if (state.protocolHasIssue) colors.amber else colors.mutedForeground
+                                val diagBorder = if (state.protocolHasIssue) colors.amber.copy(alpha = 0.58f) else colors.border.copy(alpha = 0.72f)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (state.protocolHasIssue) colors.amber.copy(alpha = 0.14f) else colors.card.copy(alpha = 0.86f),
+                                    border = BorderStroke(1.dp, diagBorder),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                ) {
+                                    Text(
+                                        text = state.protocolDiagnostics,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        color = diagAccent,
+                                        modifier = Modifier
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("live_protocol_diagnostics_pill"),
+                                    )
                                 }
                             }
 
@@ -1275,7 +1296,7 @@ internal fun LiveSessionSheet(
                                 }
                             }
 
-                if (isLive || state.isScreenSharing || state.framesSent > 0 || state.audioChunksReceived > 0 || state.audioChunksSent > 0 || state.deviceActionsExecuted > 0) {
+                if (isLive || state.isScreenSharing || state.framesSent > 0 || state.audioChunksReceived > 0 || state.audioChunksSent > 0 || state.deviceActionsExecuted > 0 || state.protocolDiagnostics.isNotBlank()) {
                     Row(
                         modifier = Modifier
                             .horizontalScroll(rememberScrollState())
@@ -1381,6 +1402,27 @@ internal fun LiveSessionSheet(
                                 )
                             }
                         }
+                    }
+                }
+                if (state.protocolDiagnostics.isNotBlank()) {
+                    val diagAccent = if (state.protocolHasIssue) colors.amber else colors.mutedForeground
+                    val diagBorder = if (state.protocolHasIssue) colors.amber.copy(alpha = 0.58f) else colors.border.copy(alpha = 0.72f)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (state.protocolHasIssue) colors.amber.copy(alpha = 0.14f) else colors.card.copy(alpha = 0.86f),
+                        border = BorderStroke(1.dp, diagBorder),
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) {
+                        Text(
+                            text = state.protocolDiagnostics,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = diagAccent,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("live_protocol_diagnostics_pill"),
+                        )
                     }
                 }
 

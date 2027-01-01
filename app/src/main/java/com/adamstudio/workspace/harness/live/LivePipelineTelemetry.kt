@@ -31,6 +31,14 @@ class LivePipelineTelemetry(
         val avgToolLatencyMs: Double,
         val lastToolName: String,
         val lastGuardBlockReason: String,
+        val inputTranscriptEvents: Long = 0L,
+        val outputTranscriptEvents: Long = 0L,
+        val toolCallsReceived: Long = 0L,
+        val toolResultsSent: Long = 0L,
+        val toolResultsFailed: Long = 0L,
+        val unknownProtocolEvents: Long = 0L,
+        val lastUnknownEventType: String = "",
+        val lastToolCallName: String = "",
     ) {
         fun toCompactSummary(): String = buildString {
             append("frameSeq=").append(frameSeq)
@@ -46,6 +54,21 @@ class LivePipelineTelemetry(
             if (avgToolLatencyMs > 0.0) append(" avgToolMs=").append(formatOneDecimal(avgToolLatencyMs))
             if (guardBlocks > 0L) append(" blocks=").append(guardBlocks)
             if (lastGuardBlockReason.isNotBlank()) append(" lastBlock=").append(lastGuardBlockReason)
+            if (inputTranscriptEvents > 0L || outputTranscriptEvents > 0L || toolCallsReceived > 0L || toolResultsFailed > 0L || unknownProtocolEvents > 0L) {
+                append(" ").append(toCompactProtocolSummary())
+            }
+        }
+
+        fun toCompactProtocolSummary(): String = buildString {
+            append("in:").append(inputTranscriptEvents)
+            append(" fn:").append(toolCallsReceived).append("→").append(toolResultsSent)
+            if (toolResultsFailed > 0L) append(" fail:").append(toolResultsFailed)
+            if (unknownProtocolEvents > 0L) {
+                append(" unk:").append(unknownProtocolEvents)
+                if (lastUnknownEventType.isNotBlank()) {
+                    append("(").append(lastUnknownEventType.take(24)).append(")")
+                }
+            }
         }
 
         private fun formatOneDecimal(value: Double): String {
@@ -70,12 +93,24 @@ class LivePipelineTelemetry(
     private val toolsExecutedCounter = AtomicLong(0L)
     private val toolsFailedCounter = AtomicLong(0L)
     private val guardBlocksCounter = AtomicLong(0L)
+    private val inputTranscriptCounter = AtomicLong(0L)
+    private val outputTranscriptCounter = AtomicLong(0L)
+    private val toolCallsReceivedCounter = AtomicLong(0L)
+    private val toolResultsSentCounter = AtomicLong(0L)
+    private val toolResultsFailedCounter = AtomicLong(0L)
+    private val unknownProtocolEventsCounter = AtomicLong(0L)
 
     @Volatile
     private var lastToolName: String = ""
 
     @Volatile
     private var lastGuardBlockReason: String = ""
+
+    @Volatile
+    private var lastUnknownEventType: String = ""
+
+    @Volatile
+    private var lastToolCallName: String = ""
 
     fun recordFrameCapture(
         captureMs: Long,
@@ -133,6 +168,39 @@ class LivePipelineTelemetry(
         }
     }
 
+    fun recordInputTranscriptEvent() {
+        inputTranscriptCounter.incrementAndGet()
+    }
+
+    fun recordOutputTranscriptEvent() {
+        outputTranscriptCounter.incrementAndGet()
+    }
+
+    fun recordToolCallReceived(toolName: String, count: Int = 1) {
+        val safeCount = count.coerceAtLeast(1).toLong()
+        toolCallsReceivedCounter.addAndGet(safeCount)
+        val clean = toolName.trim()
+        if (clean.isNotEmpty()) {
+            lastToolCallName = clean.take(48)
+        }
+    }
+
+    fun recordToolResultDelivery(sent: Boolean) {
+        if (sent) {
+            toolResultsSentCounter.incrementAndGet()
+        } else {
+            toolResultsFailedCounter.incrementAndGet()
+        }
+    }
+
+    fun recordUnknownProtocolEvent(eventType: String) {
+        unknownProtocolEventsCounter.incrementAndGet()
+        val clean = eventType.trim()
+        if (clean.isNotEmpty()) {
+            lastUnknownEventType = clean.take(48)
+        }
+    }
+
     fun currentFrameSeq(): Long = frameSeqCounter.get()
 
     fun currentFrameAgeMs(nowMs: Long = clockFn()): Long {
@@ -169,6 +237,14 @@ class LivePipelineTelemetry(
             avgToolLatencyMs = avgTool,
             lastToolName = lastToolName,
             lastGuardBlockReason = lastGuardBlockReason,
+            inputTranscriptEvents = inputTranscriptCounter.get(),
+            outputTranscriptEvents = outputTranscriptCounter.get(),
+            toolCallsReceived = toolCallsReceivedCounter.get(),
+            toolResultsSent = toolResultsSentCounter.get(),
+            toolResultsFailed = toolResultsFailedCounter.get(),
+            unknownProtocolEvents = unknownProtocolEventsCounter.get(),
+            lastUnknownEventType = lastUnknownEventType,
+            lastToolCallName = lastToolCallName,
         )
     }
 
@@ -188,8 +264,16 @@ class LivePipelineTelemetry(
         toolsExecutedCounter.set(0L)
         toolsFailedCounter.set(0L)
         guardBlocksCounter.set(0L)
+        inputTranscriptCounter.set(0L)
+        outputTranscriptCounter.set(0L)
+        toolCallsReceivedCounter.set(0L)
+        toolResultsSentCounter.set(0L)
+        toolResultsFailedCounter.set(0L)
+        unknownProtocolEventsCounter.set(0L)
         lastToolName = ""
         lastGuardBlockReason = ""
+        lastUnknownEventType = ""
+        lastToolCallName = ""
     }
 
     private data class Quad(val a: Double, val b: Double, val c: Double, val d: Double)

@@ -850,6 +850,7 @@ class LiveDualModeRecoveryAndBackE2eTest {
         val settingsFlow = MutableStateFlow(
             AppSettings(
                 apiKey = "test-dual-mode-key",
+                liveModelId = if (mode == LiveTransportMode.WEBSOCKET) "gemini-live-1" else com.adamstudio.workspace.data.model.LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
                 liveDeviceControlEnabled = true,
                 liveAutoOverlay = false,
                 liveTransportMode = mode,

@@ -689,6 +689,7 @@ class LiveJarvisSubAgentsAndSensesE2eTest {
                 repo,
                 AppSettings(
                     apiKey = "AIzaTestKey1234567890",
+                    liveModelId = "gemini-live-1",
                     liveProactiveNotifAlerts = true,
                     liveConfirmSensitiveActions = true,
                 ),

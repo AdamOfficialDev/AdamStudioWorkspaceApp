@@ -439,7 +439,7 @@ class LiveFinalSmartNav30FpsVerificationE2eTest {
     fun coordinatorE2E_singleTargetOpenStopsExtraClicksAndUnlocksForRootShortcutOrNewCommand() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveAutoOverlay = false, liveCursorEnabled = true))
+        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveModelId = "gemini-live-1", liveAutoOverlay = false, liveCursorEnabled = true))
         val client = RecordingLiveClient()
         val pkg = "com.example.settings"
         val initialNodes = listOf(

@@ -222,7 +222,7 @@ class LiveFinalZeroStaleSyncE2eTest {
     fun coordinator_updatesNavContextForOpenSettingsAndSwipeScrollAndRecordsTelemetry() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveAutoOverlay = false))
+        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveModelId = "gemini-live-1", liveAutoOverlay = false))
         val client = RecordingFinalClient()
         val pkg = "com.example.settings"
         val rootNodes = listOf(

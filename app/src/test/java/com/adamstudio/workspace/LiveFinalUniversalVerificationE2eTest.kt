@@ -423,6 +423,7 @@ class LiveFinalUniversalVerificationE2eTest {
         val settingsFlow = MutableStateFlow(
             AppSettings(
                 apiKey = "test-key",
+                liveModelId = "gemini-live-1",
                 liveDeviceControlEnabled = true,
                 liveTransportMode = LiveTransportMode.WEBSOCKET,
             ),

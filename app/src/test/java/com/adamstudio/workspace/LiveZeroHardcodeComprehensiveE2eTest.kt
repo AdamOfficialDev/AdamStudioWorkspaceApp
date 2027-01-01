@@ -162,7 +162,7 @@ class LiveZeroHardcodeComprehensiveE2eTest {
         assertEquals(defaultUser, LiveConfigRegistry.userName)
         assertEquals(defaultAssistant, LiveConfigRegistry.assistantName)
         assertEquals(defaultApp, LiveConfigRegistry.appName)
-        assertEquals("gemini-live-1", LiveModelCatalog.DEFAULT_LIVE_MODEL_ID)
+        assertEquals("gemini-live-duplex-1", LiveModelCatalog.DEFAULT_LIVE_MODEL_ID)
     }
 
     @Test

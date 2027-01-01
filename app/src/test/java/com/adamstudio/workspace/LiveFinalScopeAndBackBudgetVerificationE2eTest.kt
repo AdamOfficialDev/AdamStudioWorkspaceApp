@@ -147,7 +147,7 @@ class LiveFinalScopeAndBackBudgetVerificationE2eTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val settings = MutableStateFlow(
-            AppSettings(apiKey = "AIzaTestKey", liveAutoOverlay = false, liveCursorEnabled = true),
+            AppSettings(apiKey = "AIzaTestKey", liveModelId = "gemini-live-1", liveAutoOverlay = false, liveCursorEnabled = true),
         )
         val client = RecordingLiveClient()
         val backExecCount = AtomicInteger(0)

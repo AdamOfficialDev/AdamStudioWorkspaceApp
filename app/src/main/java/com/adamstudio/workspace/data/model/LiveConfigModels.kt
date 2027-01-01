@@ -118,7 +118,7 @@ data class LiveTuningConfig(
 
 @Serializable
 data class LiveModelsConfig(
-    val defaultModelId: String = "gemini-live-1",
+    val defaultModelId: String = "gemini-live-duplex-1",
     val duplexModelId: String = "gemini-live-duplex-1",
     val defaultVoiceName: String = "Zephyr",
     val defaultTransportMode: String = "WEBRTC",

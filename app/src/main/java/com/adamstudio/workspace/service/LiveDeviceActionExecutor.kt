@@ -180,18 +180,114 @@ internal open class LiveDeviceActionExecutor(
         launcherCacheUpdatedAtMs = 0L
     }
 
-    internal fun resolveLaunchableAppFromCache(query: String): LaunchableAppInfo? {
+    internal open fun resolveLaunchableAppFromCache(query: String): LaunchableAppInfo? {
         val clean = query.trim()
         if (clean.isEmpty()) return null
         val apps = getLaunchableAppsCached(context ?: return null)
         return findBestAppMatch(clean, apps)
     }
 
-    internal fun resolveExactLaunchableAppFromCache(query: String): LaunchableAppInfo? {
+    internal open fun resolveExactLaunchableAppFromCache(query: String): LaunchableAppInfo? {
         val clean = query.trim()
         if (clean.isEmpty()) return null
         val apps = getLaunchableAppsCached(context ?: return null)
         return findExactOrAliasAppMatch(clean, apps)
+    }
+
+    /**
+     * Resolves an unambiguous installed app match for interim voice commands such as
+     * "buka game sudoku" -> "Sudoku Classic" when exactly one app matches all query tokens.
+     */
+    internal open fun resolveUniqueLaunchableAppFromCache(query: String): LaunchableAppInfo? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        val apps = getLaunchableAppsCached(context ?: return null)
+        findExactOrAliasAppMatch(clean, apps)?.let { return it }
+        if (clean.length < 4) return null
+        val nonWord = Regex("""[^a-z0-9]+""")
+        val tokens = clean.lowercase().split(nonWord).filter { it.length >= 3 && it !in setOf("game", "app", "apk", "aplikasi") }
+        if (tokens.isEmpty()) return null
+        val matches = apps.filter { app ->
+            val labelLow = app.label.trim().lowercase()
+            val labelTokens = labelLow.split(nonWord).filter { it.isNotEmpty() }.toSet()
+            tokens.all { tok -> tok in labelTokens || labelLow.startsWith(tok) }
+        }
+        return if (matches.size == 1) matches.first() else null
+    }
+
+    /**
+     * Verifies whether a recently launched app actually reached foreground without re-sending
+     * the launch intent prematurely. Never fabricates `verified=true`.
+     */
+    internal open suspend fun verifyRecentAppLaunch(
+        packageName: String,
+        appLabel: String,
+        maxAttempts: Int = 28,
+    ): LiveActionExecutionResult {
+        val cleanPkg = packageName.trim()
+        val label = appLabel.ifBlank { cleanPkg }
+        val svc = LiveDeviceControlBridge.activeService
+        if (cleanPkg.isEmpty() || svc == null) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Membuka $label",
+                responseJson = JSONObject()
+                    .put("ok", true)
+                    .put("appName", label)
+                    .put("packageName", cleanPkg)
+                    .put("verified", false)
+                    .put("verificationUnavailable", svc == null)
+                    .put("taskState", "LAUNCH_SENT")
+                    .put("note", "Intent buka $label sudah dikirim, tetapi status layar depan belum dapat diverifikasi."),
+            )
+        }
+        var currentPkg = ""
+        val attempts = maxAttempts.coerceAtLeast(1)
+        for (i in 0 until attempts) {
+            currentPkg = svc.getCurrentForegroundPackage().orEmpty()
+            if (currentPkg.equals(cleanPkg, ignoreCase = true)) {
+                return LiveActionExecutionResult(
+                    summaryLabel = "$label terbuka",
+                    responseJson = JSONObject()
+                        .put("ok", true)
+                        .put("appName", label)
+                        .put("packageName", cleanPkg)
+                        .put("verified", true)
+                        .put("foregroundPackage", currentPkg)
+                        .put("taskState", "COMPLETED"),
+                )
+            }
+            if (i < attempts - 1) settleDelayFn(100L)
+        }
+        val ownPkg = context?.packageName.orEmpty()
+        val launcherPkgs = getLauncherPackagesCached(context)
+        val isLauncher = launcherPkgs.any { it.equals(currentPkg, ignoreCase = true) }
+        val sameFamily = sharesPackageRoot(currentPkg, cleanPkg)
+        val transitioned = currentPkg.isNotBlank() && !currentPkg.equals(ownPkg, ignoreCase = true) && !isLauncher
+        return LiveActionExecutionResult(
+            summaryLabel = if (sameFamily) "Membuka $label" else "$label belum terbuka",
+            responseJson = JSONObject()
+                .put("ok", sameFamily)
+                .put("appName", label)
+                .put("packageName", cleanPkg)
+                .put("verified", false)
+                .put("foregroundPackage", currentPkg)
+                .put("taskState", if (sameFamily) "LAUNCH_SENT" else "FAILED")
+                .apply {
+                    if (transitioned && !sameFamily) put("transitionedToForeground", true)
+                    if (!sameFamily) {
+                        put("stuckOnPreviousPkg", true)
+                        put(
+                            "error",
+                            "Intent buka $label ($cleanPkg) sudah dikirim, tetapi layar masih di ${currentPkg.ifBlank { "layar sebelumnya" }}. Belum terverifikasi terbuka.",
+                        )
+                    } else {
+                        put(
+                            "note",
+                            "Aplikasi $label masih memuat layar awal ($currentPkg). Periksa screenAfter sebelum menyatakan sudah siap.",
+                        )
+                    }
+                },
+        )
     }
 
     open suspend fun execute(name: String, argsJson: String): LiveActionExecutionResult {
@@ -363,8 +459,8 @@ internal open class LiveDeviceActionExecutor(
                 verificationUnavailable = true
             } else {
                 val launcherPkgs = getLauncherPackagesCached(ctx)
-                val maxAttempts = 18 // up to ~1.8s adaptive polling; exits immediately once app opens
-                var trampolineGraceLeft = 3
+                val maxAttempts = 35 // up to ~3.5s adaptive polling for heavier games; exits immediately once app opens
+                var trampolineGraceLeft = 4
                 for (attempt in 0 until maxAttempts) {
                     afterPkg = svc.getCurrentForegroundPackage().orEmpty()
                     val reachedTarget = afterPkg.equals(match.packageName, ignoreCase = true)
@@ -453,7 +549,7 @@ internal open class LiveDeviceActionExecutor(
                         put("stuckOnPreviousPkg", true)
                         put(
                             "error",
-                            "Intent buka ${match.label} (${match.packageName}) dikirim, tetapi layar masih tetap di $afterPkg setelah menunggu ~1.8 detik.",
+                            "Intent buka ${match.label} (${match.packageName}) dikirim, tetapi layar masih tetap di $afterPkg setelah menunggu ~3.5 detik.",
                         )
                     } else if (!launchResult.ok) {
                         put("error", launchResult.error.ifBlank { "Sistem menolak membuka ${match.label}." })

@@ -321,7 +321,7 @@ class LiveSmartNavAnd30FpsE2eTest {
     fun coordinatorE2E_backFollowUpAllowedAndRootReturnStopsAtRootWithHonestRejection() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveAutoOverlay = false, liveCursorEnabled = true))
+        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveModelId = "gemini-live-1", liveAutoOverlay = false, liveCursorEnabled = true))
         val client = RecordingLiveClient()
 
         val shopPkg = "com.example.shop"
@@ -389,7 +389,7 @@ class LiveSmartNavAnd30FpsE2eTest {
     fun coordinatorE2E_rootReturnStopsOnExitConfirmDialog() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveAutoOverlay = false, liveCursorEnabled = true))
+        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveModelId = "gemini-live-1", liveAutoOverlay = false, liveCursorEnabled = true))
         val client = RecordingLiveClient()
         val pkg = "com.example.reader"
         val backCount = AtomicInteger(0)

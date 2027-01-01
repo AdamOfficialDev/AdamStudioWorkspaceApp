@@ -5,6 +5,7 @@ import com.adamstudio.workspace.data.model.LiveModelCatalog
 import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.data.model.LiveWebRtcQualityStats
+import com.adamstudio.workspace.service.LiveScreenShareBridge
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -172,7 +173,12 @@ open class GeminiLiveClient(
     ) {
         val events = when (protocol) {
             LiveProtocolMode.LIVE_INTERACTIONS ->
-                interactionsParser.parse(rawJson)
+                interactionsParser.parse(
+                    rawJson = rawJson,
+                    onUnknownEventType = { unknownType ->
+                        LiveScreenShareBridge.telemetry.recordUnknownProtocolEvent(unknownType)
+                    },
+                )
             LiveProtocolMode.BIDI_GENERATE_CONTENT ->
                 GeminiLiveProtocol.parseServerMessage(rawJson)
         }
@@ -189,9 +195,19 @@ open class GeminiLiveClient(
                     }
                 }
                 is LiveServerEvent.TextPart -> callbacks.onTextPart(event.text)
-                is LiveServerEvent.InputTranscription -> callbacks.onInputTranscription(event.text, event.finished)
-                is LiveServerEvent.OutputTranscription -> callbacks.onOutputTranscription(event.text, event.finished)
-                is LiveServerEvent.ToolCall -> callbacks.onToolCalls(event.calls)
+                is LiveServerEvent.InputTranscription -> {
+                    LiveScreenShareBridge.telemetry.recordInputTranscriptEvent()
+                    callbacks.onInputTranscription(event.text, event.finished)
+                }
+                is LiveServerEvent.OutputTranscription -> {
+                    LiveScreenShareBridge.telemetry.recordOutputTranscriptEvent()
+                    callbacks.onOutputTranscription(event.text, event.finished)
+                }
+                is LiveServerEvent.ToolCall -> {
+                    val lastName = event.calls.lastOrNull()?.name.orEmpty()
+                    LiveScreenShareBridge.telemetry.recordToolCallReceived(lastName, event.calls.size)
+                    callbacks.onToolCalls(event.calls)
+                }
                 is LiveServerEvent.ToolCallCancelled -> callbacks.onToolCallsCancelled(event.ids)
                 LiveServerEvent.Interrupted -> callbacks.onInterrupted()
                 LiveServerEvent.TurnComplete -> callbacks.onTurnComplete()

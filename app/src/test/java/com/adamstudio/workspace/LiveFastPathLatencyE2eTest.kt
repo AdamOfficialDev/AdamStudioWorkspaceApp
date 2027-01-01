@@ -683,6 +683,8 @@ class LiveFastPathLatencyE2eTest {
                         summaryLabel = "Membuka WhatsApp",
                         responseJson = JSONObject()
                             .put("ok", true)
+                            .put("verified", true)
+                            .put("taskState", "COMPLETED")
                             .put("fastPath", true)
                             .put("packageName", "com.whatsapp"),
                     )

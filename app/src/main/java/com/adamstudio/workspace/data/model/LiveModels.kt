@@ -356,6 +356,8 @@ data class LiveSessionUiState(
     val statusMessage: String = "Siap memulai sesi Gemini Live",
     val errorMessage: String? = null,
     val errorKind: LiveFailureKind = LiveFailureKind.NONE,
+    val protocolDiagnostics: String = "",
+    val protocolHasIssue: Boolean = false,
     val transcripts: List<LiveTranscriptEntry> = emptyList(),
 ) {
     val supportsTextInput: Boolean

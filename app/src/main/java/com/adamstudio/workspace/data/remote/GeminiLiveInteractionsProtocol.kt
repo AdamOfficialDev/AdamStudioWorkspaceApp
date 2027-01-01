@@ -3,6 +3,7 @@ package com.adamstudio.workspace.data.remote
 import com.adamstudio.workspace.data.local.LiveConfigRegistry
 import com.adamstudio.workspace.data.model.LiveFailureKind
 import com.adamstudio.workspace.data.model.LiveModelCatalog
+import com.adamstudio.workspace.data.model.LiveProtocolMode
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.harness.live.LiveToolRegistry
@@ -49,6 +50,9 @@ object GeminiLiveInteractionsProtocol {
                 "audio_config",
                 JSONObject().put("input_stream", INPUT_AUDIO_MIME),
             )
+        if (LiveModelCatalog.protocolForModel(modelId) == LiveProtocolMode.LIVE_INTERACTIONS) {
+            generationConfig.put("thinking_level", "low")
+        }
 
         val root = JSONObject()
             .put("event_type", "interaction.create")
@@ -152,15 +156,20 @@ object GeminiLiveInteractionsProtocol {
         private val lock = Any()
         private val pendingCalls = LinkedHashMap<String, PendingToolStep>()
         private val cancelledStepKeys = HashSet<String>()
+        private val dispatchedStepKeys = HashSet<String>()
 
         fun reset() {
             synchronized(lock) {
                 pendingCalls.clear()
                 cancelledStepKeys.clear()
+                dispatchedStepKeys.clear()
             }
         }
 
-        fun parse(rawJson: String): List<LiveServerEvent> {
+        fun parse(
+            rawJson: String,
+            onUnknownEventType: ((String) -> Unit)? = null,
+        ): List<LiveServerEvent> {
             val trimmed = rawJson.trim()
             if (trimmed.isEmpty()) return emptyList()
             val root = runCatching { JSONObject(trimmed) }.getOrElse { err ->
@@ -172,11 +181,14 @@ object GeminiLiveInteractionsProtocol {
                 )
             }
 
-            val eventType = root.optString("event_type").trim()
+            val eventType = root.optString("event_type")
+                .ifBlank { root.optString("event") }
+                .ifBlank { root.optString("type") }
+                .trim()
             val events = mutableListOf<LiveServerEvent>()
 
             when (eventType) {
-                "interaction.created" -> events.add(LiveServerEvent.SetupComplete)
+                "interaction.created", "session.created" -> events.add(LiveServerEvent.SetupComplete)
 
                 "output.audio.append" -> {
                     val data = root.optString("data")
@@ -194,19 +206,38 @@ object GeminiLiveInteractionsProtocol {
                     }
                 }
 
-                "input.transcript.delta", "input.transcript.stop" -> {
+                "input.transcript.start",
+                "input.transcript.delta",
+                "input.transcript.stop",
+                "input.transcript",
+                "input.transcription",
+                -> {
                     val text = extractTranscriptText(root)
-                    val finished = eventType.endsWith(".stop") || root.optBoolean("finished", false)
+                    val finished = eventType.endsWith(".stop") ||
+                        root.optBoolean("finished", false) ||
+                        root.optString("transcription_type").equals("final", ignoreCase = true)
                     if (text.isNotEmpty() || finished) {
                         events.add(LiveServerEvent.InputTranscription(text, finished))
                     }
                 }
 
-                "output.transcript.delta", "output.transcript.stop" -> {
+                "output.transcript.start",
+                "output.transcript.delta",
+                "output.transcript.stop",
+                "output.transcript",
+                "output.transcription",
+                -> {
                     val text = extractTranscriptText(root)
-                    val finished = eventType.endsWith(".stop") || root.optBoolean("finished", false)
+                    val finished = eventType.endsWith(".stop") ||
+                        root.optBoolean("finished", false) ||
+                        root.optString("transcription_type").equals("final", ignoreCase = true)
+                    val source = root.optString("source").trim().lowercase(Locale.ROOT)
                     if (text.isNotEmpty() || finished) {
-                        events.add(LiveServerEvent.OutputTranscription(text, finished))
+                        if (source == "user") {
+                            events.add(LiveServerEvent.InputTranscription(text, finished))
+                        } else {
+                            events.add(LiveServerEvent.OutputTranscription(text, finished))
+                        }
                     }
                 }
 
@@ -217,10 +248,20 @@ object GeminiLiveInteractionsProtocol {
                     events.add(LiveServerEvent.TurnComplete)
                 }
 
-                "function_call", "output.function_call", "tool_call" -> {
+                "function_call", "output.function_call", "tool_call", "response.function_call" -> {
                     val directCalls = extractFunctionCallsFromContainer(root)
-                    if (directCalls.isNotEmpty()) {
-                        events.add(LiveServerEvent.ToolCall(directCalls))
+                    val freshCalls = synchronized(lock) {
+                        directCalls.filter { call ->
+                            if (call.id.isNotBlank() && dispatchedStepKeys.contains(call.id)) {
+                                false
+                            } else {
+                                if (call.id.isNotBlank()) dispatchedStepKeys.add(call.id)
+                                true
+                            }
+                        }
+                    }
+                    if (freshCalls.isNotEmpty()) {
+                        events.add(LiveServerEvent.ToolCall(freshCalls))
                     }
                 }
 
@@ -262,8 +303,21 @@ object GeminiLiveInteractionsProtocol {
                         events.add(LiveServerEvent.Error(msg))
                     }
                     val directCalls = extractFunctionCallsFromContainer(root)
-                    if (directCalls.isNotEmpty()) {
-                        events.add(LiveServerEvent.ToolCall(directCalls))
+                    val freshCalls = synchronized(lock) {
+                        directCalls.filter { call ->
+                            if (call.id.isNotBlank() && dispatchedStepKeys.contains(call.id)) {
+                                false
+                            } else {
+                                if (call.id.isNotBlank()) dispatchedStepKeys.add(call.id)
+                                true
+                            }
+                        }
+                    }
+                    if (freshCalls.isNotEmpty()) {
+                        events.add(LiveServerEvent.ToolCall(freshCalls))
+                    }
+                    if (events.isEmpty() && eventType.isNotBlank()) {
+                        onUnknownEventType?.invoke(eventType)
                     }
                 }
             }
@@ -279,11 +333,24 @@ object GeminiLiveInteractionsProtocol {
                 val name = fnObj.optString("name").trim()
                 val id = extractCallId(fnObj).ifBlank { extractCallId(candidate) }.ifBlank { extractCallId(root) }
                 val key = resolveStepKey(root, candidate, id)
-                synchronized(lock) {
+                val eagerCall: LiveToolCall? = synchronized(lock) {
                     cancelledStepKeys.remove(key)
+                    dispatchedStepKeys.remove(key)
+                    if (id.isNotBlank()) dispatchedStepKeys.remove(id)
                     val pending = PendingToolStep(key = key, id = id, name = name)
                     seedInitialArguments(fnObj, pending)
-                    pendingCalls[key] = pending
+                    val eager = if (hasCompleteEagerArguments(pending)) buildFinalizedToolCall(pending) else null
+                    if (eager != null) {
+                        dispatchedStepKeys.add(key)
+                        if (id.isNotBlank()) dispatchedStepKeys.add(id)
+                        eager
+                    } else {
+                        pendingCalls[key] = pending
+                        null
+                    }
+                }
+                if (eagerCall != null) {
+                    out.add(LiveServerEvent.ToolCall(listOf(eagerCall)))
                 }
                 return
             }
@@ -299,11 +366,27 @@ object GeminiLiveInteractionsProtocol {
             if (isArgumentsDeltaType(deltaType) ||
                 (deltaType.isEmpty() && hasArgumentsDeltaField(candidate) && hasPendingStep(key, id))
             ) {
-                synchronized(lock) {
+                val eagerCall: LiveToolCall? = synchronized(lock) {
+                    if (dispatchedStepKeys.contains(key) || (id.isNotBlank() && dispatchedStepKeys.contains(id))) {
+                        return@synchronized null
+                    }
                     val pending = findPendingStepLocked(key, id)
                     if (pending != null) {
                         appendDeltaArguments(candidate, pending)
+                        if (hasCompleteEagerArguments(pending)) {
+                            removePendingStepLocked(key, id)
+                            dispatchedStepKeys.add(pending.key)
+                            if (pending.id.isNotBlank()) dispatchedStepKeys.add(pending.id)
+                            buildFinalizedToolCall(pending)
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
                     }
+                }
+                if (eagerCall != null) {
+                    out.add(LiveServerEvent.ToolCall(listOf(eagerCall)))
                 }
                 return
             }
@@ -313,18 +396,46 @@ object GeminiLiveInteractionsProtocol {
                 val callId = extractCallId(fnObj).ifBlank { id }
                 val callName = fnObj.optString("name").trim()
                 val hasArgs = hasAnyArgumentsField(fnObj)
-                synchronized(lock) {
+                val alreadyDispatched = synchronized(lock) {
+                    dispatchedStepKeys.contains(key) || (callId.isNotBlank() && dispatchedStepKeys.contains(callId))
+                }
+                if (alreadyDispatched) return
+                val eagerFromPending: LiveToolCall? = synchronized(lock) {
                     val existing = findPendingStepLocked(key, callId)
                     if (existing != null) {
                         if (callId.isNotBlank() && existing.id.isBlank()) existing.id = callId
                         if (callName.isNotBlank() && existing.name.isBlank()) existing.name = callName
                         appendDeltaArguments(fnObj, existing)
+                        if (hasCompleteEagerArguments(existing)) {
+                            removePendingStepLocked(key, callId)
+                            dispatchedStepKeys.add(existing.key)
+                            if (existing.id.isNotBlank()) dispatchedStepKeys.add(existing.id)
+                            return@synchronized buildFinalizedToolCall(existing)
+                        }
                         return
                     }
+                    null
+                }
+                if (eagerFromPending != null) {
+                    out.add(LiveServerEvent.ToolCall(listOf(eagerFromPending)))
+                    return
                 }
                 if (hasArgs) {
-                    parseFunctionCallObject(fnObj, fallbackId = callId)?.let {
-                        out.add(LiveServerEvent.ToolCall(listOf(it)))
+                    parseFunctionCallObject(fnObj, fallbackId = callId)?.let { parsed ->
+                        val parsedArgsTrim = parsed.argsJson.trim()
+                        if (isCompleteJsonObjectString(parsedArgsTrim)) {
+                            synchronized(lock) {
+                                dispatchedStepKeys.add(key)
+                                if (callId.isNotBlank()) dispatchedStepKeys.add(callId)
+                            }
+                            out.add(LiveServerEvent.ToolCall(listOf(parsed)))
+                        } else {
+                            synchronized(lock) {
+                                val p = PendingToolStep(key = key, id = callId, name = callName)
+                                seedInitialArguments(fnObj, p)
+                                pendingCalls[key] = p
+                            }
+                        }
                     }
                 } else if (callName.isNotBlank()) {
                     synchronized(lock) {
@@ -345,6 +456,12 @@ object GeminiLiveInteractionsProtocol {
             val finalizedCall: LiveToolCall? = synchronized(lock) {
                 if (cancelledStepKeys.remove(key) || (id.isNotBlank() && cancelledStepKeys.remove(id))) {
                     pendingCalls.remove(key)
+                    dispatchedStepKeys.remove(key)
+                    if (id.isNotBlank()) dispatchedStepKeys.remove(id)
+                    return@synchronized null
+                }
+                if (dispatchedStepKeys.remove(key) || (id.isNotBlank() && dispatchedStepKeys.remove(id))) {
+                    removePendingStepLocked(key, id)
                     return@synchronized null
                 }
                 val pending = removePendingStepLocked(key, id)
@@ -404,10 +521,19 @@ object GeminiLiveInteractionsProtocol {
 
         private fun flushAllPendingCalls(out: MutableList<LiveServerEvent>) {
             val ready = synchronized(lock) {
-                if (pendingCalls.isEmpty()) return@synchronized emptyList()
-                val items = pendingCalls.values.mapNotNull { buildFinalizedToolCall(it) }
+                if (pendingCalls.isEmpty()) {
+                    dispatchedStepKeys.clear()
+                    cancelledStepKeys.clear()
+                    return@synchronized emptyList()
+                }
+                val items = pendingCalls.values
+                    .filterNot { step ->
+                        dispatchedStepKeys.contains(step.key) || (step.id.isNotBlank() && dispatchedStepKeys.contains(step.id))
+                    }
+                    .mapNotNull { buildFinalizedToolCall(it) }
                 pendingCalls.clear()
                 cancelledStepKeys.clear()
+                dispatchedStepKeys.clear()
                 items
             }
             if (ready.isNotEmpty()) {
@@ -492,6 +618,20 @@ object GeminiLiveInteractionsProtocol {
                 }
                 is String -> pending.argsChunks.append(raw)
             }
+        }
+
+        private fun hasCompleteEagerArguments(pending: PendingToolStep): Boolean {
+            if (pending.name.isBlank()) return false
+            val obj = pending.completeArgsObj
+            if (obj != null && obj.length() > 0) return true
+            val streamed = pending.argsChunks.toString().trim()
+            if (streamed.isEmpty() || streamed == "{}") return false
+            return isCompleteJsonObjectString(streamed)
+        }
+
+        private fun isCompleteJsonObjectString(trimmed: String): Boolean {
+            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false
+            return runCatching { JSONObject(trimmed).length() > 0 }.getOrDefault(false)
         }
 
         private fun buildFinalizedToolCall(pending: PendingToolStep): LiveToolCall? {

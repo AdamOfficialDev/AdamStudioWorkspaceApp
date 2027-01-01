@@ -134,6 +134,7 @@ object LiveFastCommandRouter {
         isInterim: Boolean = false,
         appExistsCheck: ((String) -> Boolean)? = null,
         exactAppExistsCheck: ((String) -> Boolean)? = null,
+        uniqueAppExistsCheck: ((String) -> Boolean)? = null,
     ): FastPathMatch? {
         val rawTrimmed = rawTranscript.trim()
         if (rawTrimmed.length < 2) return null
@@ -191,6 +192,7 @@ object LiveFastCommandRouter {
             isInterim = isInterim,
             appExistsCheck = appExistsCheck,
             exactAppExistsCheck = exactAppExistsCheck,
+            uniqueAppExistsCheck = uniqueAppExistsCheck,
         )?.let { return it }
 
         return null
@@ -599,6 +601,7 @@ object LiveFastCommandRouter {
         isInterim: Boolean,
         appExistsCheck: ((String) -> Boolean)?,
         exactAppExistsCheck: ((String) -> Boolean)?,
+        uniqueAppExistsCheck: ((String) -> Boolean)? = null,
     ): FastPathMatch? {
         val prefix = OPEN_APP_PREFIXES.firstOrNull { n.startsWith(it) } ?: return null
         val rawTarget = n.removePrefix(prefix).trim()
@@ -611,11 +614,11 @@ object LiveFastCommandRouter {
         if (rawTarget in setOf("setelan", "pengaturan", "setting", "settingan", "settings", "komentar", "comment", "profil", "profile", "menu")) {
             return null
         }
-        val explicitAppPhrase = prefix.contains("aplikasi") || prefix.contains("app")
-        // If not explicitly saying "buka aplikasi X", prefer an exact visible in-app node when one matches (e.g. "buka chat", "buka keranjang").
+        val explicitAppPhrase = prefix.contains("aplikasi") || prefix.contains("app") || prefix.contains("game")
+        // If not explicitly saying "buka aplikasi/game X", prefer an exact visible in-app node when one matches (e.g. "buka chat", "buka keranjang").
         if (!explicitAppPhrase && nodes.isNotEmpty()) {
             val inAppNode = findExactActionableNode(nodes, rawTarget)
-            val appMatches = (exactAppExistsCheck ?: appExistsCheck)?.invoke(rawTarget) ?: false
+            val appMatches = (exactAppExistsCheck ?: uniqueAppExistsCheck ?: appExistsCheck)?.invoke(rawTarget) ?: false
             if (inAppNode != null && !appMatches) {
                 val label = inAppNode.bestLabel.ifBlank { rawTarget }
                 return FastPathMatch(
@@ -628,7 +631,8 @@ object LiveFastCommandRouter {
             }
         }
         val canOpenApp = if (isInterim && exactAppExistsCheck != null) {
-            exactAppExistsCheck(rawTarget)
+            exactAppExistsCheck(rawTarget) ||
+                ((explicitAppPhrase || rawTarget.length >= 4) && (uniqueAppExistsCheck?.invoke(rawTarget) == true))
         } else {
             appExistsCheck?.invoke(rawTarget) ?: !isInterim
         }

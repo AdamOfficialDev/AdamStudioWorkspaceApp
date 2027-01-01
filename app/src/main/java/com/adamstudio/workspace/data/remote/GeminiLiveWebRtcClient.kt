@@ -15,6 +15,7 @@ import com.adamstudio.workspace.data.model.LiveNetworkQuality
 import com.adamstudio.workspace.data.model.LiveSessionConfig
 import com.adamstudio.workspace.data.model.LiveWebRtcAudioMode
 import com.adamstudio.workspace.data.model.LiveWebRtcQualityStats
+import com.adamstudio.workspace.service.LiveScreenShareBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -104,6 +105,8 @@ open class GeminiLiveWebRtcClient(
     private var localVideoTrack: VideoTrack? = null
     private var videoRtpSender: RtpSender? = null
     private var eventsChannel: DataChannel? = null
+    private var localEventsChannel: DataChannel? = null
+    private var remoteEventsChannel: DataChannel? = null
     private val outputAudioMuted = AtomicBoolean(false)
 
     private var previousAudioMode: Int? = null
@@ -443,7 +446,7 @@ open class GeminiLiveWebRtcClient(
                 override fun onDataChannel(dc: DataChannel?) {
                     if (!isCurrent(myGen) || dc == null) return
                     if (dc.label().equals(GeminiLiveWebRtcProtocol.EVENTS_DATA_CHANNEL_LABEL, ignoreCase = true)) {
-                        attachEventsChannel(dc, myGen, callbacks)
+                        attachEventsChannel(dc, isRemote = true, myGen = myGen, callbacks = callbacks)
                     }
                 }
             },
@@ -467,7 +470,7 @@ open class GeminiLiveWebRtcClient(
         val dcInit = DataChannel.Init().apply { ordered = true }
         val localDc = pc.createDataChannel(GeminiLiveWebRtcProtocol.EVENTS_DATA_CHANNEL_LABEL, dcInit)
         if (localDc != null) {
-            attachEventsChannel(localDc, myGen, callbacks)
+            attachEventsChannel(localDc, isRemote = false, myGen = myGen, callbacks = callbacks)
         }
 
         peerConnection = pc
@@ -476,11 +479,28 @@ open class GeminiLiveWebRtcClient(
 
     private fun attachEventsChannel(
         dc: DataChannel,
+        isRemote: Boolean,
         myGen: Long,
         callbacks: GeminiLiveCallbacks,
     ) {
+        val replacedChannel: DataChannel?
         synchronized(resourceLock) {
-            eventsChannel = dc
+            replacedChannel = if (isRemote) {
+                remoteEventsChannel.takeIf { it !== dc }.also { remoteEventsChannel = dc }
+            } else {
+                localEventsChannel.takeIf { it !== dc }.also { localEventsChannel = dc }
+            }
+            val currentActive = eventsChannel
+            val currentActiveOpen = currentActive != null &&
+                runCatching { currentActive.state() == DataChannel.State.OPEN }.getOrDefault(false)
+            val newOpen = runCatching { dc.state() == DataChannel.State.OPEN }.getOrDefault(false)
+            if (currentActive == null || !currentActiveOpen) {
+                eventsChannel = dc
+                eventsChannelOpen.set(newOpen)
+            }
+        }
+        replacedChannel?.let { old ->
+            runCatching { old.unregisterObserver() }
         }
         dc.registerObserver(
             object : DataChannel.Observer {
@@ -490,12 +510,41 @@ open class GeminiLiveWebRtcClient(
                     if (!isCurrent(myGen)) return
                     when (dc.state()) {
                         DataChannel.State.OPEN -> {
-                            eventsChannelOpen.set(true)
+                            synchronized(resourceLock) {
+                                val currentActive = eventsChannel
+                                val currentActiveOpen = currentActive != null &&
+                                    currentActive !== dc &&
+                                    runCatching { currentActive.state() == DataChannel.State.OPEN }.getOrDefault(false)
+                                if (!currentActiveOpen) {
+                                    eventsChannel = dc
+                                }
+                                eventsChannelOpen.set(true)
+                            }
                             maybeEmitSetupComplete(myGen, callbacks)
                         }
                         DataChannel.State.CLOSED -> {
-                            eventsChannelOpen.set(false)
-                            if (setupCompleteDispatched.get()) {
+                            val shouldNotifyClosed = synchronized(resourceLock) {
+                                val fallback = if (isRemote) localEventsChannel else remoteEventsChannel
+                                val fallbackOpen = fallback != null &&
+                                    fallback !== dc &&
+                                    runCatching { fallback.state() == DataChannel.State.OPEN }.getOrDefault(false)
+                                if (eventsChannel === dc) {
+                                    if (fallbackOpen) {
+                                        eventsChannel = fallback
+                                        eventsChannelOpen.set(true)
+                                        false
+                                    } else {
+                                        eventsChannelOpen.set(false)
+                                        true
+                                    }
+                                } else {
+                                    val anyOpen = eventsChannel != null &&
+                                        runCatching { eventsChannel?.state() == DataChannel.State.OPEN }.getOrDefault(false)
+                                    eventsChannelOpen.set(anyOpen || fallbackOpen)
+                                    false
+                                }
+                            }
+                            if (shouldNotifyClosed && setupCompleteDispatched.get()) {
                                 callbacks.onClosed(1000, "events_channel_closed")
                             }
                         }
@@ -513,7 +562,16 @@ open class GeminiLiveWebRtcClient(
             },
         )
         if (dc.state() == DataChannel.State.OPEN) {
-            eventsChannelOpen.set(true)
+            synchronized(resourceLock) {
+                val currentActive = eventsChannel
+                val currentActiveOpen = currentActive != null &&
+                    currentActive !== dc &&
+                    runCatching { currentActive.state() == DataChannel.State.OPEN }.getOrDefault(false)
+                if (!currentActiveOpen) {
+                    eventsChannel = dc
+                }
+                eventsChannelOpen.set(true)
+            }
             maybeEmitSetupComplete(myGen, callbacks)
         }
     }
@@ -696,7 +754,12 @@ open class GeminiLiveWebRtcClient(
     }
 
     internal fun handleServerEventJson(rawJson: String, callbacks: GeminiLiveCallbacks) {
-        val events = interactionsParser.parse(rawJson)
+        val events = interactionsParser.parse(
+            rawJson = rawJson,
+            onUnknownEventType = { unknownType ->
+                LiveScreenShareBridge.telemetry.recordUnknownProtocolEvent(unknownType)
+            },
+        )
         for (event in events) {
             when (event) {
                 LiveServerEvent.SetupComplete -> eventsChannelOpen.set(true)
@@ -711,14 +774,22 @@ open class GeminiLiveWebRtcClient(
                     }
                     callbacks.onTextPart(event.text)
                 }
-                is LiveServerEvent.InputTranscription -> callbacks.onInputTranscription(event.text, event.finished)
+                is LiveServerEvent.InputTranscription -> {
+                    LiveScreenShareBridge.telemetry.recordInputTranscriptEvent()
+                    callbacks.onInputTranscription(event.text, event.finished)
+                }
                 is LiveServerEvent.OutputTranscription -> {
+                    LiveScreenShareBridge.telemetry.recordOutputTranscriptEvent()
                     if (!lastModelSpeaking) {
                         lastSpeechOnsetMs = System.currentTimeMillis()
                     }
                     callbacks.onOutputTranscription(event.text, event.finished)
                 }
-                is LiveServerEvent.ToolCall -> callbacks.onToolCalls(event.calls)
+                is LiveServerEvent.ToolCall -> {
+                    val lastName = event.calls.lastOrNull()?.name.orEmpty()
+                    LiveScreenShareBridge.telemetry.recordToolCallReceived(lastName, event.calls.size)
+                    callbacks.onToolCalls(event.calls)
+                }
                 is LiveServerEvent.ToolCallCancelled -> callbacks.onToolCallsCancelled(event.ids)
                 LiveServerEvent.Interrupted -> {
                     lastSpeechOnsetMs = 0L
@@ -998,12 +1069,21 @@ open class GeminiLiveWebRtcClient(
         interactionsParser.reset()
 
         synchronized(resourceLock) {
-            val dc = eventsChannel
+            val activeDc = eventsChannel
+            val localDc = localEventsChannel
+            val remoteDc = remoteEventsChannel
             eventsChannel = null
-            if (dc != null) {
-                if (wasConnected && dc.state() == DataChannel.State.OPEN) {
-                    runCatching { sendEventJson(dc, GeminiLiveInteractionsProtocol.buildInteractionCompleteJson()) }
-                }
+            localEventsChannel = null
+            remoteEventsChannel = null
+            val allChannels = LinkedHashSet<DataChannel>().apply {
+                if (activeDc != null) add(activeDc)
+                if (localDc != null) add(localDc)
+                if (remoteDc != null) add(remoteDc)
+            }
+            if (wasConnected && activeDc != null && runCatching { activeDc.state() == DataChannel.State.OPEN }.getOrDefault(false)) {
+                runCatching { sendEventJson(activeDc, GeminiLiveInteractionsProtocol.buildInteractionCompleteJson()) }
+            }
+            for (dc in allChannels) {
                 runCatching { dc.unregisterObserver() }
                 runCatching { dc.close() }
                 runCatching { dc.dispose() }

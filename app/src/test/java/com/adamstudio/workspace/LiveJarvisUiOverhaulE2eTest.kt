@@ -114,7 +114,7 @@ class LiveJarvisUiOverhaulE2eTest {
                     state = LiveSessionUiState(
                         connectionState = LiveConnectionState.LIVE,
                         statusMessage = "Mendengarkan perintah",
-                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeModelId = "gemini-live-1",
                         activeTransportMode = LiveTransportMode.WEBSOCKET,
                         isScreenSharing = true,
                         isPrivacyPaused = true,

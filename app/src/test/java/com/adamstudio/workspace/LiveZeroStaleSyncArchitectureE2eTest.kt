@@ -325,7 +325,7 @@ class LiveZeroStaleSyncArchitectureE2eTest {
 
         val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveAutoOverlay = false))
+        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveModelId = "gemini-live-1", liveAutoOverlay = false))
         val client = RecordingSyncClient()
         val pkg = "com.example.shop"
         val rootNodes = listOf(

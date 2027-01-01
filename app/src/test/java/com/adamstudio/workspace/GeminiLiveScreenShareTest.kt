@@ -1032,7 +1032,7 @@ class GeminiLiveScreenShareTest {
         val scope = CoroutineScope(SupervisorJob() + testDispatcher)
         val fakeClient = FakeLiveClient()
         val fakeAudio = FakeLiveAudioEngine()
-        val host = FakeCoordinatorHost(app, scope, AppSettings(apiKey = ""))
+        val host = FakeCoordinatorHost(app, scope, AppSettings(apiKey = "", liveModelId = "gemini-live-1"))
         val keyPool = KeyPoolCooldownManager(host.settingsStore)
         var voiceServiceStarted = 0
         var stopAllCalled = 0
@@ -1056,7 +1056,7 @@ class GeminiLiveScreenShareTest {
         assertEquals(0, fakeClient.connectCalls.size)
 
         // 2. Add two keys: first fails with 403, second succeeds!
-        host.settingsFlow.value = AppSettings(apiKey = "bad_key_1\ngood_key_2")
+        host.settingsFlow.value = AppSettings(apiKey = "bad_key_1\ngood_key_2", liveModelId = "gemini-live-1")
         coordinator.startLiveSession()
         awaitCondition {
             testDispatcher.scheduler.runCurrent()
@@ -1884,7 +1884,7 @@ class GeminiLiveScreenShareTest {
         client.connect(
             geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
             apiKey = secretKey,
-            config = LiveSessionConfig(modelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID, voiceName = "Kore"),
+            config = LiveSessionConfig(modelId = "gemini-live-1", voiceName = "Kore"),
             callbacks = callbacks,
         )
         val bidiWs = sockets.last()
@@ -2612,7 +2612,7 @@ class GeminiLiveScreenShareTest {
         // Full (transport x model) supportsTextInput matrix.
         assertFalse(
             com.adamstudio.workspace.data.model.LiveSessionUiState(
-                activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                activeModelId = "gemini-live-1",
                 activeTransportMode = LiveTransportMode.WEBRTC,
             ).supportsTextInput,
         )
@@ -2624,13 +2624,19 @@ class GeminiLiveScreenShareTest {
         )
         assertTrue(
             com.adamstudio.workspace.data.model.LiveSessionUiState(
-                activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                activeModelId = "gemini-live-1",
                 activeTransportMode = LiveTransportMode.WEBSOCKET,
             ).supportsTextInput,
         )
         assertFalse(
             com.adamstudio.workspace.data.model.LiveSessionUiState(
                 activeModelId = LiveModelCatalog.DUPLEX_LIVE_MODEL_ID,
+                activeTransportMode = LiveTransportMode.WEBSOCKET,
+            ).supportsTextInput,
+        )
+        assertFalse(
+            com.adamstudio.workspace.data.model.LiveSessionUiState(
+                activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
                 activeTransportMode = LiveTransportMode.WEBSOCKET,
             ).supportsTextInput,
         )
@@ -2906,7 +2912,8 @@ class GeminiLiveScreenShareTest {
     fun `interactions stateful parser assembles chunked step start delta stop parallel calls cancellations and turn flushes`() {
         val parser = GeminiLiveInteractionsProtocol.InteractionsEventParser()
 
-        // 1. Streaming single call across step.start -> 2x step.delta -> step.stop (never emits empty {} early).
+        // 1. Streaming single call across step.start -> 2x step.delta -> step.stop:
+        //    never emits empty {} early, eagerly dispatches the instant JSON args complete, and does not double-dispatch on step.stop.
         assertTrue(
             parser.parse(
                 """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_tt","name":"open_app","arguments":{}}}""",
@@ -2917,17 +2924,15 @@ class GeminiLiveScreenShareTest {
                 """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"{\"app_"}}""",
             ).isEmpty(),
         )
-        assertTrue(
-            parser.parse(
-                """{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments_delta":"name\":\"TikTok\"}"}}""",
-            ).isEmpty(),
+        val eagerEvents = parser.parse(
+            """{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments_delta":"name\":\"TikTok\"}"}}""",
         )
-        val stopEvents = parser.parse("""{"event_type":"step.stop","index":0}""")
-        assertEquals(1, stopEvents.size)
-        val ttCall = (stopEvents.single() as LiveServerEvent.ToolCall).calls.single()
+        assertEquals(1, eagerEvents.size)
+        val ttCall = (eagerEvents.single() as LiveServerEvent.ToolCall).calls.single()
         assertEquals("call_tt", ttCall.id)
         assertEquals("open_app", ttCall.name)
         assertEquals("""{"app_name":"TikTok"}""", ttCall.argsJson)
+        assertTrue(parser.parse("""{"event_type":"step.stop","index":0}""").isEmpty())
 
         // 2. Concurrent interleaved calls resolved by index & id fallback (even when delta omits type/index), plus zero-arg tool & cancellation.
         assertTrue(
@@ -2939,10 +2944,14 @@ class GeminiLiveScreenShareTest {
         assertTrue(
             parser.parse("""{"event_type":"step.start","index":3,"step":{"type":"function_call","id":"c_cancel","name":"tap_node"}}""").isEmpty(),
         )
-        // Untyped delta matched by call_id while multiple steps are pending.
-        assertTrue(
-            parser.parse("""{"event_type":"step.delta","delta":{"id":"c_yt","partial_arguments":"{\"app_name\":\"YouTube\"}"}}""").isEmpty(),
+        // Untyped delta matched by call_id while multiple steps are pending -> eagerly dispatches once JSON completes.
+        val eagerYtEvents = parser.parse(
+            """{"event_type":"step.delta","delta":{"id":"c_yt","partial_arguments":"{\"app_name\":\"YouTube\"}"}}""",
         )
+        assertEquals(1, eagerYtEvents.size)
+        val eagerYtCall = (eagerYtEvents.single() as LiveServerEvent.ToolCall).calls.single()
+        assertEquals("c_yt", eagerYtCall.id)
+        assertEquals("""{"app_name":"YouTube"}""", eagerYtCall.argsJson)
         val cancelled = parser.parse("""{"event_type":"step.cancelled","index":3,"id":"c_cancel"}""")
         assertEquals(listOf(LiveServerEvent.ToolCallCancelled(listOf("c_cancel"))), cancelled)
         assertTrue(parser.parse("""{"event_type":"step.stop","index":3}""").isEmpty())
@@ -2953,13 +2962,9 @@ class GeminiLiveScreenShareTest {
         assertEquals("observe_screen", obsCall.name)
         assertEquals("{}", obsCall.argsJson)
 
-        // Turn completion flushes un-stopped call before TurnComplete.
+        // Turn completion emits TurnComplete without re-dispatching the already eagerly dispatched c_yt call.
         val turnEvents = parser.parse("""{"event_type":"output.stop"}""")
-        assertEquals(2, turnEvents.size)
-        val flushedCall = (turnEvents[0] as LiveServerEvent.ToolCall).calls.single()
-        assertEquals("c_yt", flushedCall.id)
-        assertEquals("""{"app_name":"YouTube"}""", flushedCall.argsJson)
-        assertEquals(LiveServerEvent.TurnComplete, turnEvents[1])
+        assertEquals(listOf(LiveServerEvent.TurnComplete), turnEvents)
 
         // 3. Alternative direct envelopes (output.function_call / tool_call / outputs array) + step.stop carrying full step payload.
         val outputsDirect = parser.parse(
@@ -3048,7 +3053,7 @@ class GeminiLiveScreenShareTest {
 
         ws2.listener.onMessage(ws2.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"live_tt","name":"open_app"}}""")
         ws2.listener.onMessage(ws2.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"{\"app_name\":\"TikTok\"}"}}""")
-        assertTrue(receivedCalls.isEmpty())
+        assertEquals(1, receivedCalls.size)
         ws2.listener.onMessage(ws2.socket, """{"event_type":"step.stop","index":0}""")
         assertEquals(1, receivedCalls.size)
         assertEquals("live_tt", receivedCalls.single().id)
@@ -3057,13 +3062,13 @@ class GeminiLiveScreenShareTest {
         assertEquals("function_result", JSONObject(ws2.sent.last()).getString("event_type"))
         wsClient.disconnect()
 
-        // 2. WebRTC DataChannel parser path also assembles chunked step.start -> step.delta -> step.stop & resets on disconnect.
+        // 2. WebRTC DataChannel parser path eagerly dispatches on complete delta, ignores duplicate step.stop & resets on disconnect.
         val app = ApplicationProvider.getApplicationContext<Application>()
         val rtcClient = GeminiLiveWebRtcClient(app, GeminiLiveWebRtcSignalingClient(OkHttpClient()))
         receivedCalls.clear()
         rtcClient.handleServerEventJson("""{"event_type":"step.start","index":4,"step":{"type":"function_call","id":"rtc_yt","name":"open_app"}}""", callbacks)
         rtcClient.handleServerEventJson("""{"event_type":"step.delta","index":4,"delta":{"type":"arguments","partial_arguments":"{\"app_name\":\"YouTube\"}"}}""", callbacks)
-        assertTrue(receivedCalls.isEmpty())
+        assertEquals(1, receivedCalls.size)
         rtcClient.handleServerEventJson("""{"event_type":"step.stop","index":4}""", callbacks)
         assertEquals(1, receivedCalls.size)
         assertEquals("rtc_yt", receivedCalls.single().id)
@@ -3185,16 +3190,15 @@ class GeminiLiveScreenShareTest {
             assertTrue(setupPayload.getString("system_instruction").contains("NEVER claim an action succeeded"))
             assertEquals(53, setupPayload.getJSONArray("tools").length())
 
-            // Stream open_app("TikTok") across step.start -> 2x step.delta -> step.stop.
+            // Stream open_app("TikTok") across step.start -> 2x step.delta -> step.stop (eager dispatch on completed delta, no duplicate on step.stop).
             ws.listener.onMessage(ws.socket, """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_tt_e2e","name":"open_app"}}""")
             ws.listener.onMessage(ws.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"{\"app_"}}""")
+            assertTrue("Action must wait while JSON args are still partial", actionExec.calls.isEmpty())
             ws.listener.onMessage(ws.socket, """{"event_type":"step.delta","index":0,"delta":{"type":"arguments","partial_arguments":"name\":\"TikTok\"}"}}""")
-            assertTrue("Action must wait until step.stop completes args", actionExec.calls.isEmpty())
-
             ws.listener.onMessage(ws.socket, """{"event_type":"step.stop","index":0}""")
             awaitCondition(timeoutMs = 10_000L) {
                 testDispatcher.scheduler.runCurrent()
-                ws.sent.any { it.contains("function_result") }
+                ws.sent.any { it.contains(""""event_type":"function_result"""") }
             }
 
             assertEquals(1, actionExec.calls.size)

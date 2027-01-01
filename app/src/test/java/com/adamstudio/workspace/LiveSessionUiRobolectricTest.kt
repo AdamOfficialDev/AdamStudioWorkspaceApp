@@ -114,6 +114,7 @@ class LiveSessionUiRobolectricTest {
                 LiveSessionSheet(
                     state = LiveSessionUiState(
                         connectionState = LiveConnectionState.LIVE,
+                        activeModelId = "gemini-live-1",
                         activeTransportMode = LiveTransportMode.WEBSOCKET,
                         isScreenSharing = true,
                         screenResolutionLabel = "540×1024",
@@ -414,7 +415,7 @@ class LiveSessionUiRobolectricTest {
                 LiveSessionSheet(
                     state = LiveSessionUiState(
                         connectionState = LiveConnectionState.IDLE,
-                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeModelId = "gemini-live-1",
                         activeTransportMode = LiveTransportMode.WEBRTC,
                         voiceName = "Zephyr",
                     ),
@@ -451,7 +452,7 @@ class LiveSessionUiRobolectricTest {
                 LiveSessionSheet(
                     state = LiveSessionUiState(
                         connectionState = LiveConnectionState.LIVE,
-                        activeModelId = LiveModelCatalog.DEFAULT_LIVE_MODEL_ID,
+                        activeModelId = "gemini-live-1",
                         activeTransportMode = LiveTransportMode.WEBRTC,
                         voiceName = "Zephyr",
                     ),

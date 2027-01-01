@@ -1,5 +1,5 @@
 {
-  "defaultModelId": "gemini-live-1",
+  "defaultModelId": "gemini-live-duplex-1",
   "duplexModelId": "gemini-live-duplex-1",
   "defaultVoiceName": "Zephyr",
   "defaultTransportMode": "WEBRTC",
@@ -26,24 +26,24 @@
   "interactionsProtocolPatterns": ["duplex"],
   "models": [
     {
-      "id": "gemini-live-1",
-      "name": "Gemini Live 1",
-      "description": "Model Live stabil untuk suara dua arah, layar real-time, & teks cepat (WebRTC / WebSocket).",
+      "id": "gemini-live-duplex-1",
+      "name": "Gemini Live Duplex 1",
+      "description": "Default full-duplex audio-visual (Live Interactions API): mendengar, melihat layar terus-menerus, & eksekusi real-time.",
       "badge": "DEFAULT",
-      "wsProtocol": "BIDI_GENERATE_CONTENT",
+      "wsProtocol": "LIVE_INTERACTIONS",
       "supportsInteractionsWebRtc": true,
-      "supportsTextInput": true,
+      "supportsTextInput": false,
       "defaultVoice": "Zephyr",
       "maxFrameEdgePx": 1024
     },
     {
-      "id": "gemini-live-duplex-1",
-      "name": "Gemini Live Duplex 1",
-      "description": "Full-duplex audio-visual (Live Interactions API): mendengar & melihat layar terus-menerus tanpa input teks terpisah.",
-      "badge": "BETA",
-      "wsProtocol": "LIVE_INTERACTIONS",
+      "id": "gemini-live-1",
+      "name": "Gemini Live 1",
+      "description": "Model Live stabil untuk suara dua arah, layar real-time, & teks cepat (WebRTC / WebSocket).",
+      "badge": "STABLE",
+      "wsProtocol": "BIDI_GENERATE_CONTENT",
       "supportsInteractionsWebRtc": true,
-      "supportsTextInput": false,
+      "supportsTextInput": true,
       "defaultVoice": "Zephyr",
       "maxFrameEdgePx": 1024
     },

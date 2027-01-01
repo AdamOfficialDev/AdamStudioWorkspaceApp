@@ -281,7 +281,7 @@ class LiveFullFlowVerificationE2eTest {
     fun fullVerticalSlice_coordinatorVoiceTranscriptAndText_blockUnrequestedBulkThenResetOnStop() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveAutoOverlay = false, liveCursorEnabled = true))
+        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveModelId = "gemini-live-1", liveAutoOverlay = false, liveCursorEnabled = true))
         val client = RecordingLiveClient()
         val svc = FakeA11yService(
             currentNodes = listOf(

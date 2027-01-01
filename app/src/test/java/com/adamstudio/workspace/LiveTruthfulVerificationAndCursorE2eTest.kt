@@ -538,7 +538,7 @@ class LiveTruthfulVerificationAndCursorE2eTest {
     fun `LiveSessionCoordinator excludes OPENED_FORM_ONLY from deviceActionsExecuted, guards echo interrupts, and syncs liveCursorEnabled`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveAutoOverlay = false, liveCursorEnabled = true))
+        val settings = MutableStateFlow(AppSettings(apiKey = "AIzaTestKey", liveModelId = "gemini-live-1", liveAutoOverlay = false, liveCursorEnabled = true))
         val client = RecordingLiveClient()
         val missionStarted = CountDownLatch(1)
         val missionCancelled = CountDownLatch(1)
