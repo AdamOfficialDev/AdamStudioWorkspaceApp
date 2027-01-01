@@ -319,7 +319,6 @@ data class LiveSessionConfig(
     val workspaceBridgeEnabled: Boolean = true,
     val cameraLookEnabled: Boolean = true,
     val personalSensesEnabled: Boolean = true,
-    val duplexThinkingLevel: LiveDuplexThinkingLevel = LiveDuplexThinkingLevel.HIGH,
 )
 
 data class LiveSessionUiState(
@@ -367,6 +366,7 @@ data class LiveSessionUiState(
     val uiSubAgentModel: String = "",
     val uiSubAgentDefaultModel: String = ModelCatalog.DEFAULT_FAST_MODEL_ID,
     val uiSubAgentThinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
+    val duplexThinkingLevel: LiveDuplexThinkingLevel = LiveDuplexThinkingLevel.HIGH,
     val webRtcAudioMode: LiveWebRtcAudioMode = LiveWebRtcAudioMode.COMMUNICATION,
     val webRtcAntiClipEnabled: Boolean = true,
     val webRtcQuality: LiveNetworkQuality = LiveNetworkQuality.UNKNOWN,

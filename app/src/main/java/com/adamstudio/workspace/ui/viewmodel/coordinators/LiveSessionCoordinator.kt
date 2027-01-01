@@ -353,7 +353,6 @@ internal class LiveSessionCoordinator(
                                 ),
                                 uiSubAgentThinkingLevel = cfg.liveUiSubAgentThinkingLevel,
                                 duplexThinkingLevel = cfg.liveDuplexThinkingLevel,
-                                duplexThinkingLevel = cfg.liveDuplexThinkingLevel,
                                 webRtcAudioMode = cfg.liveWebRtcAudioMode,
                                 webRtcAntiClipEnabled = cfg.liveWebRtcAntiClipEnabled,
                                 jarvisMemoryEnabled = cfg.liveMemoryEnabled,
@@ -1083,10 +1082,6 @@ internal class LiveSessionCoordinator(
         activeAssistantTranscriptId = null
         assistantTurnNeedsNewBubble = true
         lastAssistantChunkWasFinal = false
-        assistantTurnNeedsNewBubble = true
-        lastAssistantChunkWasFinal = false
-        assistantTurnNeedsNewBubble = true
-        lastAssistantChunkWasFinal = false
         lastFinalizedUserTranscript = ""
         lastCompletedUserUtterance = ""
         lastRetainedUserUtterance = ""
@@ -1200,6 +1195,8 @@ internal class LiveSessionCoordinator(
         currentTurnHadAppLaunchToolCall = false
         activeUserTranscriptId = null
         activeAssistantTranscriptId = null
+        assistantTurnNeedsNewBubble = true
+        lastAssistantChunkWasFinal = false
         usedOutputTranscriptionInTurn = false
         currentSetupSucceeded = false
         isReconnectingKeepingSession = false
@@ -1535,6 +1532,8 @@ internal class LiveSessionCoordinator(
         actionExecutor.navigationMemory.reset()
         suppressModelAudioForTurn = false
         activeAssistantTranscriptId = null
+        assistantTurnNeedsNewBubble = true
+        lastAssistantChunkWasFinal = false
         usedOutputTranscriptionInTurn = false
         currentTurnHadToolCall = false
         currentTurnHadAppLaunchToolCall = false
@@ -1970,9 +1969,8 @@ internal class LiveSessionCoordinator(
                         appendAssistantDelta(guardResult.sanitizedChunk, finished)
                     } else if (finished) {
                         finalizeActiveAssistantTranscript()
-                    assistantTurnNeedsNewBubble = true
-                    lastAssistantChunkWasFinal = false
-                    duplexOutputGuard.reset()
+                        assistantTurnNeedsNewBubble = true
+                        lastAssistantChunkWasFinal = false
                     }
                     // Do NOT reset duplexOutputGuard here: Live Interactions can emit finished=true
                     // on short word/clause chunks while looping; only reset on true turn boundaries.
@@ -2043,6 +2041,9 @@ internal class LiveSessionCoordinator(
                         audioEngine.interruptPlayback()
                     }
                     finalizeActiveAssistantTranscript()
+                    assistantTurnNeedsNewBubble = true
+                    lastAssistantChunkWasFinal = false
+                    duplexOutputGuard.reset()
                     _uiState.update { cur ->
                         cur.copy(
                             isModelSpeaking = false,
