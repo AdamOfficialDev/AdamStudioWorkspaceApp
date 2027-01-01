@@ -105,6 +105,12 @@ internal class DaytonaHostingCoordinator(
                             )
                         }
                     }
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.HOSTING,
+                        event = "host_start_fail",
+                        message = status.message ?: "Gagal menjalankan Production Host",
+                        details = mapOf("sandboxId" to status.sandboxId.orEmpty()),
+                    )
                     host.showToast(status.message ?: "Gagal menjalankan Production Host")
                 }
             } finally {

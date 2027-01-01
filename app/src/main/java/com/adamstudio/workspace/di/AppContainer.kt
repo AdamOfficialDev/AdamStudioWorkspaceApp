@@ -35,7 +35,11 @@ class AppContainer(val application: Application) {
 
     init {
         com.adamstudio.workspace.data.local.LiveConfigRegistry.loadOverrideFromAppFilesDir(application)
+        com.adamstudio.workspace.data.local.UniversalTracker.install(application)
     }
+
+    val universalTracker: com.adamstudio.workspace.data.local.UniversalTracker
+        get() = com.adamstudio.workspace.data.local.UniversalTracker.shared
 
     val database: StudioDatabase by lazy {
         StudioDatabase.getInstance(application)
@@ -58,23 +62,67 @@ class AppContainer(val application: Application) {
     }
 
     val keyPoolManager: KeyPoolCooldownManager by lazy {
-        KeyPoolCooldownManager(settingsStore)
+        KeyPoolCooldownManager(
+            settingsStore = settingsStore,
+            httpClient = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .addInterceptor(universalTracker.createHttpInterceptor(com.adamstudio.workspace.data.model.TrackerFeature.KEYPOOL))
+                .build(),
+        )
     }
 
     val gitHubClient: GitHubClient by lazy {
-        GitHubClient()
+        GitHubClient(
+            httpClient = OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .addInterceptor(universalTracker.createHttpInterceptor(com.adamstudio.workspace.data.model.TrackerFeature.GIT))
+                .build(),
+        )
     }
 
     val daytonaClient: DaytonaClient by lazy {
-        DaytonaClient()
+        DaytonaClient(
+            httpClient = OkHttpClient.Builder()
+                .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
+                .connectTimeout(25, TimeUnit.SECONDS)
+                .readTimeout(260, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .addInterceptor(universalTracker.createHttpInterceptor(com.adamstudio.workspace.data.model.TrackerFeature.DAYTONA))
+                .build(),
+        )
     }
 
     val mcpClient: McpStreamableHttpClient by lazy {
-        McpStreamableHttpClient()
+        McpStreamableHttpClient(
+            httpClient = OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .addInterceptor(universalTracker.createHttpInterceptor(com.adamstudio.workspace.data.model.TrackerFeature.MCP))
+                .build(),
+        )
     }
 
     val geminiEngine: GeminiEngine by lazy {
-        GeminiEngine(keyPoolManager, gitHubClient, daytonaClient, mcpClient = mcpClient)
+        GeminiEngine(
+            keyPoolManager = keyPoolManager,
+            gitHubClient = gitHubClient,
+            daytonaClient = daytonaClient,
+            streamClient = OkHttpClient.Builder()
+                .connectTimeout(25, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .addInterceptor(universalTracker.createHttpInterceptor(com.adamstudio.workspace.data.model.TrackerFeature.CHAT))
+                .build(),
+            quickClient = OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .addInterceptor(universalTracker.createHttpInterceptor(com.adamstudio.workspace.data.model.TrackerFeature.CHAT))
+                .build(),
+            mcpClient = mcpClient,
+        )
     }
 
     val liveOkHttpClient: OkHttpClient by lazy {
@@ -83,6 +131,7 @@ class AppContainer(val application: Application) {
             .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket stays open indefinitely
             .writeTimeout(25, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
+            .addInterceptor(universalTracker.createHttpInterceptor(com.adamstudio.workspace.data.model.TrackerFeature.LIVE))
             .build()
     }
 

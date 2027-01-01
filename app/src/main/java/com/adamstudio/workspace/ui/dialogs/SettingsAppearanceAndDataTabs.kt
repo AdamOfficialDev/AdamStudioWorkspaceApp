@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Palette
@@ -215,6 +216,7 @@ internal fun SettingsDataTab(
     onExportBackup: (includeSecrets: Boolean) -> Unit,
     onImportBackup: () -> Unit,
     onRequestClearAll: () -> Unit,
+    onOpenUniversalTracker: () -> Unit = {},
     onShowToast: (String) -> Unit,
 ) {
     val colors = LocalStudioColors.current
@@ -327,6 +329,59 @@ internal fun SettingsDataTab(
                     }
                     Text("Pulihkan Data", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.foreground)
                     Text("Impor .json (key lama dipertahankan)", style = MaterialTheme.typography.bodySmall, fontSize = 11.sp, color = colors.mutedForeground)
+                }
+            }
+        }
+    }
+
+    StudioSectionSurface(accent = colors.violet) {
+        SectionTitleWithIcon(
+            icon = Icons.Filled.BugReport,
+            title = "Diagnostik & Universal Tracker",
+            accent = colors.violet,
+        )
+        Text(
+            text = "Rekam otomatis error, event Live/Duplex, HTTP, KeyPool, Daytona, MCP, dan crash lokal. API Key & token disensor otomatis sebelum disimpan.",
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 12.sp,
+            color = colors.mutedForeground,
+        )
+        StudioInteractiveSurface(
+            onClick = onOpenUniversalTracker,
+            shape = RoundedCornerShape(13.dp),
+            color = colors.violet.copy(alpha = 0.12f),
+            borderColor = colors.violet.copy(alpha = 0.40f),
+            pressedBorderColor = colors.violet,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_open_universal_tracker_button"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(colors.violet.copy(alpha = 0.18f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.BugReport, null, tint = colors.violet, modifier = Modifier.size(18.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Buka Universal Tracker",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.foreground,
+                    )
+                    Text(
+                        text = "Lihat, filter, download (.json), atau bagikan log error",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.sp,
+                        color = colors.mutedForeground,
+                    )
                 }
             }
         }

@@ -132,6 +132,12 @@ internal class MediaAttachmentCoordinator(
             res.onSuccess {
                 host.showToast("Prompt disempurnakan oleh AI")
             }.onFailure { err ->
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.MEDIA,
+                    event = "prompt_enhance_fail",
+                    message = err.message ?: "Gagal menyempurnakan prompt",
+                    throwable = err,
+                )
                 host.showToast(err.message ?: "Gagal menyempurnakan prompt")
             }
         }
@@ -150,6 +156,11 @@ internal class MediaAttachmentCoordinator(
         if (useAi) {
             val ok = wavRecorder.start()
             if (!ok) {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.MEDIA,
+                    event = "mic_start_fail",
+                    message = "Gagal mengakses mikrofon perangkat untuk rekaman STT.",
+                )
                 host.showToast("Gagal mengakses mikrofon perangkat")
                 return
             }
@@ -247,6 +258,12 @@ internal class MediaAttachmentCoordinator(
                         cur.copy(draft = next)
                     }
                 }.onFailure { err ->
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.MEDIA,
+                        event = "stt_transcribe_fail",
+                        message = err.message ?: "Transkripsi AI Audio gagal",
+                        throwable = err,
+                    )
                     host.showToast(err.message ?: "Transkripsi AI Audio gagal")
                 }
             } finally {

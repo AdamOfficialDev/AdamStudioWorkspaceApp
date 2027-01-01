@@ -397,21 +397,41 @@ open class GeminiLiveWebRtcClient(
                             iceDisconnectJob = null
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> {
+                            com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                event = "webrtc_ice_disconnected",
+                                message = "ICE WebRTC terputus sementara, menunggu pemulihan.",
+                            )
                             iceDisconnectJob?.cancel()
                             callbacks.onConnectionReconnecting("Jaringan WebRTC tidak stabil, mencoba memulihkan…")
                             iceDisconnectJob = ioScope.launch {
                                 delay(ICE_DISCONNECT_GRACE_MS)
                                 if (isCurrent(myGen)) {
+                                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                        event = "webrtc_ice_timeout",
+                                        message = "ICE WebRTC melewati grace period dan gagal pulih.",
+                                    )
                                     callbacks.onFailure("Koneksi media WebRTC terputus. Coba mulai ulang atau beralih ke WebSocket.")
                                 }
                             }
                         }
                         PeerConnection.IceConnectionState.FAILED -> {
+                            com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                event = "webrtc_ice_failed",
+                                message = "Koneksi media WebRTC (UDP/ICE) gagal.",
+                            )
                             iceDisconnectJob?.cancel()
                             iceDisconnectJob = null
                             callbacks.onFailure("Koneksi media WebRTC (UDP/ICE) gagal. Coba beralih ke WebSocket di pengaturan Live.")
                         }
                         PeerConnection.IceConnectionState.CLOSED -> {
+                            com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                event = "webrtc_ice_closed",
+                                message = "Koneksi ICE WebRTC ditutup.",
+                            )
                             iceDisconnectJob?.cancel()
                             iceDisconnectJob = null
                             callbacks.onClosed(1000, "webrtc_closed")
@@ -502,6 +522,12 @@ open class GeminiLiveWebRtcClient(
         replacedChannel?.let { old ->
             runCatching { old.unregisterObserver() }
         }
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+            event = if (isRemote) "webrtc_dc_remote_attach" else "webrtc_dc_local_attach",
+            message = "DataChannel ${if (isRemote) "remote" else "local"} terpasang (replaced=${replacedChannel != null}).",
+            details = mapOf("state" to runCatching { dc.state().name }.getOrDefault("UNKNOWN")),
+        )
         dc.registerObserver(
             object : DataChannel.Observer {
                 override fun onBufferedAmountChange(previousAmount: Long) {}
@@ -545,6 +571,11 @@ open class GeminiLiveWebRtcClient(
                                 }
                             }
                             if (shouldNotifyClosed && setupCompleteDispatched.get()) {
+                                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                    event = "webrtc_dc_closed",
+                                    message = "DataChannel ${if (isRemote) "remote" else "local"} tertutup tanpa fallback aktif.",
+                                )
                                 callbacks.onClosed(1000, "events_channel_closed")
                             }
                         }
@@ -758,6 +789,13 @@ open class GeminiLiveWebRtcClient(
             rawJson = rawJson,
             onUnknownEventType = { unknownType ->
                 LiveScreenShareBridge.telemetry.recordUnknownProtocolEvent(unknownType)
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                    event = "unk_webrtc_event",
+                    message = "Event WebRTC tidak dikenal: $unknownType",
+                    details = mapOf("eventType" to unknownType),
+                    rawPreview = GeminiLiveWebRtcProtocol.redactSecrets(rawJson.take(500), activeApiKey, activeAuthToken),
+                )
             },
         )
         for (event in events) {
@@ -788,6 +826,12 @@ open class GeminiLiveWebRtcClient(
                 is LiveServerEvent.ToolCall -> {
                     val lastName = event.calls.lastOrNull()?.name.orEmpty()
                     LiveScreenShareBridge.telemetry.recordToolCallReceived(lastName, event.calls.size)
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "webrtc_tool_call_rx",
+                        message = "Tool call diterima: ${event.calls.joinToString(",") { it.name }}",
+                        details = mapOf("count" to event.calls.size.toString(), "lastTool" to lastName),
+                    )
                     callbacks.onToolCalls(event.calls)
                 }
                 is LiveServerEvent.ToolCallCancelled -> callbacks.onToolCallsCancelled(event.ids)
@@ -797,10 +841,23 @@ open class GeminiLiveWebRtcClient(
                     callbacks.onInterrupted()
                 }
                 LiveServerEvent.TurnComplete -> callbacks.onTurnComplete()
-                is LiveServerEvent.GoAway -> callbacks.onGoAway(event.timeLeft)
-                is LiveServerEvent.Error -> callbacks.onFailure(
-                    GeminiLiveWebRtcProtocol.redactSecrets(event.message, activeApiKey, activeAuthToken),
-                )
+                is LiveServerEvent.GoAway -> {
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "webrtc_go_away",
+                        message = "Server mengirim GoAway (sisa=${event.timeLeft}).",
+                    )
+                    callbacks.onGoAway(event.timeLeft)
+                }
+                is LiveServerEvent.Error -> {
+                    val safeMsg = GeminiLiveWebRtcProtocol.redactSecrets(event.message, activeApiKey, activeAuthToken)
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "webrtc_server_error",
+                        message = safeMsg,
+                    )
+                    callbacks.onFailure(safeMsg)
+                }
             }
         }
     }

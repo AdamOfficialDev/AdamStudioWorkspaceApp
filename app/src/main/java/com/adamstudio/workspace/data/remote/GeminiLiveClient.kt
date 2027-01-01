@@ -147,6 +147,13 @@ open class GeminiLiveClient(
                     setupReady.set(false)
                     activeWebSocket = null
                     val safeReason = GeminiLiveProtocol.redactApiKey(reason, activeApiKey)
+                    if (code != 1000) {
+                        com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                            event = "ws_closed_$code",
+                            message = "WebSocket Live tertutup (code=$code): $safeReason",
+                        )
+                    }
                     callbacks.onClosed(code, safeReason)
                 }
 
@@ -159,6 +166,13 @@ open class GeminiLiveClient(
                         ?: response?.message?.takeIf { it.isNotBlank() }
                         ?: "Koneksi WebSocket terputus"
                     val safeMsg = GeminiLiveProtocol.redactApiKey(rawMsg, activeApiKey)
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "ws_failure",
+                        message = safeMsg,
+                        httpStatus = httpCode,
+                        throwable = t,
+                    )
                     callbacks.onFailure(safeMsg, httpCode)
                 }
             },
@@ -177,6 +191,13 @@ open class GeminiLiveClient(
                     rawJson = rawJson,
                     onUnknownEventType = { unknownType ->
                         LiveScreenShareBridge.telemetry.recordUnknownProtocolEvent(unknownType)
+                        com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                            event = "unk_ws_event",
+                            message = "Event WS tidak dikenal: $unknownType",
+                            details = mapOf("eventType" to unknownType),
+                            rawPreview = GeminiLiveProtocol.redactApiKey(rawJson.take(500), activeApiKey),
+                        )
                     },
                 )
             LiveProtocolMode.BIDI_GENERATE_CONTENT ->
@@ -206,15 +227,34 @@ open class GeminiLiveClient(
                 is LiveServerEvent.ToolCall -> {
                     val lastName = event.calls.lastOrNull()?.name.orEmpty()
                     LiveScreenShareBridge.telemetry.recordToolCallReceived(lastName, event.calls.size)
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "ws_tool_call_rx",
+                        message = "Tool call WS diterima: ${event.calls.joinToString(",") { it.name }}",
+                        details = mapOf("count" to event.calls.size.toString(), "lastTool" to lastName),
+                    )
                     callbacks.onToolCalls(event.calls)
                 }
                 is LiveServerEvent.ToolCallCancelled -> callbacks.onToolCallsCancelled(event.ids)
                 LiveServerEvent.Interrupted -> callbacks.onInterrupted()
                 LiveServerEvent.TurnComplete -> callbacks.onTurnComplete()
-                is LiveServerEvent.GoAway -> callbacks.onGoAway(event.timeLeft)
-                is LiveServerEvent.Error -> callbacks.onFailure(
-                    GeminiLiveProtocol.redactApiKey(event.message, activeApiKey),
-                )
+                is LiveServerEvent.GoAway -> {
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "ws_go_away",
+                        message = "Server WS mengirim GoAway (sisa=${event.timeLeft}).",
+                    )
+                    callbacks.onGoAway(event.timeLeft)
+                }
+                is LiveServerEvent.Error -> {
+                    val safeMsg = GeminiLiveProtocol.redactApiKey(event.message, activeApiKey)
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "ws_server_error",
+                        message = safeMsg,
+                    )
+                    callbacks.onFailure(safeMsg)
+                }
             }
         }
     }

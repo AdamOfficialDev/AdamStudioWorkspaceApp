@@ -267,6 +267,20 @@ class KeyPoolCooldownManager(
             }
             persistLocked()
         }
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.KEYPOOL,
+            event = "key_cooldown",
+            message = "Key ${fp.take(6)} cooldown ${durationMs / 1000}s (${reason}${statusCode?.let { " HTTP $it" }.orEmpty()})",
+            httpStatus = statusCode,
+            details = mapOf(
+                "fingerprint" to fp.take(6),
+                "reason" to reason,
+                "scope" to scope,
+                "model" to model.orEmpty(),
+                "durationSec" to (durationMs / 1000L).toString(),
+                "detail" to message.orEmpty().take(200),
+            ),
+        )
     }
 
     suspend fun markKeyHealthy(apiKey: String) {

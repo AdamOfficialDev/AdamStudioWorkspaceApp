@@ -634,7 +634,22 @@ internal class StreamingRunSession(
         override fun onError(message: String, retryable: Boolean) {
             finishedWithError = message
             val willRetry = retryable && attempt < maxAttemptRetries
-            if (willRetry) onRetryRequested()
+            if (willRetry) {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.CHAT,
+                    event = "stream_error_retrying",
+                    message = "Streaming error (retry #$attempt): $message",
+                    details = mapOf("attempt" to attempt.toString(), "retryable" to "true"),
+                )
+                onRetryRequested()
+            } else {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.CHAT,
+                    event = "stream_error",
+                    message = message,
+                    details = mapOf("attempt" to attempt.toString(), "retryable" to retryable.toString()),
+                )
+            }
             if (isBackgroundRunMode) {
                 synchronized(streamLock) {
                     lastRoundError = message

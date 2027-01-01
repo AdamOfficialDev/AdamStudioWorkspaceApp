@@ -1158,6 +1158,21 @@ internal class LiveSessionCoordinator(
         // Reset stale flags cleanly before initiating a new session.
         resetRunCountersOnly()
         LiveScreenShareBridge.telemetry.reset()
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+            event = "session_start",
+            message = "Memulai sesi Live model=$modelId transport=${transportMode.name}",
+            details = mapOf(
+                "model" to modelId,
+                "voice" to voiceName,
+                "transport" to transportMode.name,
+                "deviceControl" to settings.liveDeviceControlEnabled.toString(),
+                "accessibilityEnabled" to com.adamstudio.workspace.service.LiveDeviceControlBridge.isAccessibilityEnabled(host.application).toString(),
+                "toolCount" to com.adamstudio.workspace.harness.live.LiveToolRegistry.ALL_CANONICAL_NAMES.size.toString(),
+                "micAvailable" to micAvailable.toString(),
+                "hasProjection" to (pendingProjection != null).toString(),
+            ),
+        )
         currentTurnHadToolCall = false
         currentTurnHadAppLaunchToolCall = false
         activeUserTranscriptId = null
@@ -1425,6 +1440,25 @@ internal class LiveSessionCoordinator(
     }
 
     fun stopLiveSession(preserveErrorMessage: String? = null) {
+        val stopSnap = LiveScreenShareBridge.telemetry.snapshot()
+        if (_uiState.value.connectionState != LiveConnectionState.IDLE || preserveErrorMessage != null) {
+            val summaryText = stopSnap.toCompactProtocolSummary()
+            if (preserveErrorMessage != null) {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                    event = "session_stop_error",
+                    message = "Sesi Live dihentikan dengan error: $preserveErrorMessage",
+                    details = mapOf("protocolSummary" to summaryText),
+                )
+            } else {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                    event = "session_stop",
+                    message = "Sesi Live selesai ($summaryText).",
+                    details = mapOf("protocolSummary" to summaryText),
+                )
+            }
+        }
         transportGeneration.incrementAndGet()
         connectJob?.cancel()
         connectJob = null
@@ -1623,6 +1657,15 @@ internal class LiveSessionCoordinator(
                     host.scope.launch {
                         runCatching { keyPoolManager.markKeyHealthy(candidate.key) }
                     }
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "setup_complete",
+                        message = "Sesi Live siap (${config.modelId}).",
+                        details = mapOf(
+                            "model" to config.modelId,
+                            "enableDeviceControl" to config.enableDeviceControl.toString(),
+                        ),
+                    )
                     onLiveReady(config)
                 }
 
@@ -1866,6 +1909,11 @@ internal class LiveSessionCoordinator(
                             audioEngine.interruptPlayback()
                         }
                         val brokeNote = "Pengulangan suara terdeteksi — menghentikan loop & menyinkronkan aksi."
+                        com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                            event = "duplex_break_loop",
+                            message = brokeNote,
+                        )
                         appendSystemTranscript(brokeNote)
                         if (activeUserCtx.isNotBlank()) {
                             maybeDispatchGroundedSupervisorLaunch(
@@ -3024,6 +3072,34 @@ internal class LiveSessionCoordinator(
                             ok = ok,
                             blockedReason = blockReason,
                         )
+                        val verifiedFlag = result.responseJson.optBoolean("verified", false)
+                        val taskStateStr = result.responseJson.optString("taskState")
+                        val errStr = result.responseJson.optString("error")
+                        if (ok) {
+                            com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                event = "tool_exec_ok",
+                                message = "Tool $canonicalTool selesai (${toolLatencyMs}ms, verified=$verifiedFlag, state=$taskStateStr).",
+                                durationMs = toolLatencyMs,
+                                details = mapOf(
+                                    "tool" to canonicalTool,
+                                    "verified" to verifiedFlag.toString(),
+                                    "taskState" to taskStateStr,
+                                ),
+                            )
+                        } else {
+                            com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                event = "tool_exec_fail",
+                                message = "Tool $canonicalTool gagal (${toolLatencyMs}ms): ${errStr.ifBlank { blockReason.ifBlank { "unknown" } }}",
+                                durationMs = toolLatencyMs,
+                                details = mapOf(
+                                    "tool" to canonicalTool,
+                                    "blockedReason" to blockReason,
+                                    "taskState" to taskStateStr,
+                                ),
+                            )
+                        }
                         if (isBackGlobalAction && !ok) {
                             backActionBudget.releaseOnFailure(cloudBackCommandId)
                         }
@@ -3306,6 +3382,11 @@ internal class LiveSessionCoordinator(
     }
 
     private fun failSession(message: String) {
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+            event = "session_failed",
+            message = message,
+        )
         stopLiveSession(preserveErrorMessage = message)
         val errorEntry = "Error: $message"
         val last = _uiState.value.transcripts.lastOrNull()
@@ -3689,6 +3770,12 @@ internal class LiveSessionCoordinator(
         LiveScreenShareBridge.telemetry.recordToolResultDelivery(sent)
         refreshProtocolDiagnostics()
         if (!sent && expectedGen == transportGeneration.get()) {
+            com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                event = "tool_result_send_fail",
+                message = "Gagal mengirim hasil tool '$name' setelah ${attempt}x retry.",
+                details = mapOf("tool" to name, "retries" to attempt.toString()),
+            )
             appendNewTranscript(
                 role = "action",
                 text = "Gagal mengirim hasil tool '$name' ke Gemini (DataChannel tidak siap).",
@@ -3729,6 +3816,12 @@ internal class LiveSessionCoordinator(
                 error = vJson.optString("error"),
             )
             if (vVerified) {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                    event = "open_app_verified",
+                    message = "Verifikasi open_app berhasil: $appLabel ($packageName).",
+                    details = mapOf("package" to packageName, "taskState" to vState),
+                )
                 val okLabel = "$appLabel terbuka"
                 _uiState.update { cur ->
                     cur.copy(
@@ -3738,6 +3831,12 @@ internal class LiveSessionCoordinator(
                 }
                 LiveScreenShareBridge.requestImmediateFrame()
             } else if (!vOk) {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                    event = "open_app_verify_fail",
+                    message = "Verifikasi open_app gagal: $appLabel ($packageName) belum terbuka.",
+                    details = mapOf("package" to packageName, "taskState" to vState, "error" to vJson.optString("error")),
+                )
                 duplexActionLedger.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP, targetKey)
                 fastPathDeduplicator.clearTool(LiveDeviceActionExecutor.TOOL_OPEN_APP)
                 val failLabel = "Gagal: $appLabel belum terbuka"

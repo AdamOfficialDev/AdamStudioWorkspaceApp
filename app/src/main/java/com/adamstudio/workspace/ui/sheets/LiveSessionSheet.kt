@@ -51,6 +51,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -187,6 +188,8 @@ internal fun LiveSessionSheet(
     onRequestLocationPermission: () -> Unit = {},
     onUpdateUiSubAgentModel: (String) -> Unit = {},
     onSelectUiSubAgentThinkingLevel: (ThinkingLevel) -> Unit = {},
+    trackerUnreadIssueCount: Int = 0,
+    onOpenUniversalTracker: () -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
@@ -393,6 +396,29 @@ internal fun LiveSessionSheet(
                             tint = colors.mutedForeground,
                             modifier = Modifier.size(20.dp),
                         )
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenUniversalTracker,
+                    modifier = Modifier.testTag("live_open_tracker_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.BugReport,
+                            contentDescription = "Buka Universal Tracker",
+                            tint = if (trackerUnreadIssueCount > 0) colors.destructive else colors.mutedForeground,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        if (trackerUnreadIssueCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(8.dp)
+                                    .background(colors.destructive, CircleShape)
+                                    .testTag("live_tracker_unread_badge"),
+                            )
+                        }
                     }
                 }
 

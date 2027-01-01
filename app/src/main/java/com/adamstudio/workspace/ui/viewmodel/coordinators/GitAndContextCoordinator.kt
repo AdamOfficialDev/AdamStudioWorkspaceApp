@@ -401,6 +401,12 @@ internal class GitAndContextCoordinator(
             }
         }.onFailure { err ->
             if (err is CancellationException) throw err
+            com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                feature = com.adamstudio.workspace.data.model.TrackerFeature.GIT,
+                event = "github_clone_fail",
+                message = err.message ?: "Gagal klon repo GitHub",
+                throwable = err,
+            )
             host.showToast(err.message ?: "Gagal klon repo")
         }
     }

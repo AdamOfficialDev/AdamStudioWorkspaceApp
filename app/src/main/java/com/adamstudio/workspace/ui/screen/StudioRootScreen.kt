@@ -133,6 +133,7 @@ internal fun AdamStudioRootScreen(
     val activeArtifact by viewModel.activeArtifact.collectAsStateWithLifecycle()
     val workspaceSheetOpen by viewModel.workspaceSheetOpen.collectAsStateWithLifecycle()
     val activeRunInspectorMessageId by viewModel.activeRunInspectorMessageId.collectAsStateWithLifecycle()
+    val universalTrackerSnapshot by viewModel.universalTrackerSnapshot.collectAsStateWithLifecycle()
     val isRecordingAudio by viewModel.isRecordingAudio.collectAsStateWithLifecycle()
     val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
     val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
@@ -837,6 +838,10 @@ internal fun AdamStudioRootScreen(
                         viewModel.closeLiveSessionSheet()
                         viewModel.openDialog(StudioDialog.Settings(0))
                     },
+                    trackerUnreadIssueCount = universalTrackerSnapshot.summary.unreadIssueCount,
+                    onOpenUniversalTracker = {
+                        viewModel.openDialog(StudioDialog.UniversalTracker)
+                    },
                     autoOverlayEnabled = settings.liveAutoOverlay,
                     hasOverlayPermission = overlayPermissionGranted,
                     onToggleAutoOverlay = viewModel::setLiveAutoOverlay,
@@ -1193,6 +1198,7 @@ private fun StreamScopedDialogHost(
 ) {
     if (activeDialog == null) return
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val trackerSnapshot by viewModel.universalTrackerSnapshot.collectAsStateWithLifecycle()
     StudioDialogHost(
         activeDialog = activeDialog,
         viewModel = viewModel,
@@ -1213,5 +1219,6 @@ private fun StreamScopedDialogHost(
         onExportBytes = onExportBytes,
         onPickTextFileForImport = onPickTextFileForImport,
         onPickBackupJsonForRestore = onPickBackupJsonForRestore,
+        universalTrackerSnapshot = trackerSnapshot,
     )
 }

@@ -42,6 +42,7 @@ sealed interface StudioDialog {
     data object Bookmarks : StudioDialog
     data object CommandPalette : StudioDialog
     data object Shortcuts : StudioDialog
+    data object UniversalTracker : StudioDialog
     data class ImagePreview(
         val dataBase64: String,
         val mimeType: String,

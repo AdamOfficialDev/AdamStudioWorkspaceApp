@@ -37,6 +37,7 @@ internal fun StudioDialogHost(
     onExportBytes: (String, ByteArray) -> Unit,
     onPickTextFileForImport: ((String) -> Unit) -> Unit,
     onPickBackupJsonForRestore: () -> Unit,
+    universalTrackerSnapshot: com.adamstudio.workspace.data.model.TrackerSnapshot = com.adamstudio.workspace.data.model.TrackerSnapshot(),
 ) {
     when (activeDialog) {
         StudioDialog.ModelSelector -> ModelSelectorDialog(
@@ -72,6 +73,7 @@ internal fun StudioDialogHost(
             },
             onImportBackup = onPickBackupJsonForRestore,
             onClearAllConversations = viewModel::clearAllConversations,
+            onOpenUniversalTracker = { viewModel.openDialog(StudioDialog.UniversalTracker) },
             onShowToast = viewModel::showToast,
             onDismiss = { viewModel.openDialog(null) },
         )
@@ -160,6 +162,22 @@ internal fun StudioDialogHost(
 
         StudioDialog.Shortcuts -> ShortcutsDialog(
             onInsertSlashTemplate = viewModel::setComposerDraftFromTemplate,
+            onDismiss = { viewModel.openDialog(null) },
+        )
+
+        StudioDialog.UniversalTracker -> UniversalTrackerDialog(
+            snapshot = universalTrackerSnapshot,
+            onMarkViewed = viewModel::markUniversalTrackerViewed,
+            onExportJson = {
+                scope.launch {
+                    val reportJson = withContext(Dispatchers.IO) { viewModel.exportUniversalTrackerJson() }
+                    onExportBytes("adam-studio-tracker.json", reportJson.toByteArray(StandardCharsets.UTF_8))
+                }
+            },
+            onBuildSummaryText = viewModel::exportUniversalTrackerSummary,
+            onWriteShareFile = viewModel::writeUniversalTrackerShareFile,
+            onClearLogs = viewModel::clearUniversalTrackerLogs,
+            onShowToast = viewModel::showToast,
             onDismiss = { viewModel.openDialog(null) },
         )
 

@@ -616,6 +616,9 @@ class StudioViewModel(
         viewModelScope.launch {
             activeSessionKey.collect { syncActiveSessionUiState() }
         }
+        container.universalTracker.onErrorNotified = { ev ->
+            showToast("Tracker: ${ev.feature.label}/${ev.event} — lihat log")
+        }
     }
 
     val isRecordingAudio: StateFlow<Boolean> get() = mediaCoordinator.isRecordingAudio
@@ -1255,6 +1258,16 @@ class StudioViewModel(
 
     suspend fun exportFullBackupJson(includeSecrets: Boolean = false): String = repository.exportBackupJson(settingsFlow.value, includeSecrets = includeSecrets)
     suspend fun importFullBackupJson(rawJson: String): Result<Int> = gitAndContextCoordinator.importFullBackupJson(rawJson)
+
+    val universalTrackerSnapshot: StateFlow<com.adamstudio.workspace.data.model.TrackerSnapshot>
+        get() = container.universalTracker.snapshot
+    fun markUniversalTrackerViewed() = container.universalTracker.markIssuesViewed()
+    fun clearUniversalTrackerLogs() = container.universalTracker.clear()
+    fun exportUniversalTrackerJson(): String = container.universalTracker.exportReportJson(getApplication())
+    fun exportUniversalTrackerSummary(): String = container.universalTracker.exportSummaryText(getApplication())
+    fun writeUniversalTrackerShareFile(): java.io.File? = runCatching {
+        container.universalTracker.writeShareFile(getApplication())
+    }.getOrNull()
 
     companion object {
         fun provideFactory(container: AppContainer): ViewModelProvider.Factory = object : ViewModelProvider.Factory {

@@ -269,6 +269,11 @@ ${artifact.content.take(12_000)}
             val rawB64 = attachment.data?.takeIf { it.isNotBlank() }
                 ?: StudioRepository.readAttachmentBase64(attachment)
             if (rawB64.isNullOrBlank()) {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.ARTIFACT,
+                    event = "artifact_media_missing",
+                    message = "Data media '${attachment.name}' tidak ditemukan saat disimpan ke workspace.",
+                )
                 host.showToast("Data media tidak ditemukan")
                 return@launch
             }

@@ -69,6 +69,7 @@ fun SettingsDialog(
     onExportBackup: (includeSecrets: Boolean) -> Unit,
     onImportBackup: () -> Unit,
     onClearAllConversations: () -> Unit,
+    onOpenUniversalTracker: () -> Unit = {},
     onShowToast: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -172,6 +173,7 @@ fun SettingsDialog(
                         onExportBackup = onExportBackup,
                         onImportBackup = onImportBackup,
                         onRequestClearAll = { confirmClearAll = true },
+                        onOpenUniversalTracker = onOpenUniversalTracker,
                         onShowToast = onShowToast,
                     )
                 }

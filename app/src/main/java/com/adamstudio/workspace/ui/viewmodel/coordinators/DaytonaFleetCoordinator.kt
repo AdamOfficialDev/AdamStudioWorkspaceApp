@@ -134,6 +134,12 @@ internal class DaytonaFleetCoordinator(
                     }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.FLEET,
+                        event = "vm_connect_fail",
+                        message = err.message ?: "Gagal menghubungkan Daytona VM",
+                        throwable = err,
+                    )
                     host.showToast(err.message ?: "Gagal menghubungkan VM")
                 }
             } finally {

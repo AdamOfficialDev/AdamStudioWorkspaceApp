@@ -169,12 +169,20 @@ internal class McpConnectorCoordinator(
                 }
             }
             if (result.ok) {
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.MCP,
+                    event = "mcp_discover_ok",
+                    message = "Konektor '${draft.name}' terhubung (${result.tools.size} tool).",
+                )
                 host.showToast("Terhubung! ${result.tools.size} tool MCP ditemukan.")
             } else {
-                host.showToast(
-                    sanitizeSecretInMcpText(result.errorMessage ?: "Tes koneksi MCP gagal.", draft.apiKey)
-                        .take(110),
+                val safeErr = sanitizeSecretInMcpText(result.errorMessage ?: "Tes koneksi MCP gagal.", draft.apiKey)
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.MCP,
+                    event = "mcp_discover_fail",
+                    message = "Konektor '${draft.name}' gagal: $safeErr",
                 )
+                host.showToast(safeErr.take(110))
             }
             result
         } finally {

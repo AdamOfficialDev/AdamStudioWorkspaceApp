@@ -424,6 +424,13 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                         ),
                         convId = targetConvId,
                     )
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.DAYTONA,
+                        event = "sync_files_fail",
+                        message = err.message ?: "Gagal sinkronisasi file ke Daytona VM",
+                        durationMs = duration,
+                        throwable = err,
+                    )
                     host.showToast(err.message ?: "Gagal sinkronisasi ke Daytona")
                 }
             } finally {
@@ -502,6 +509,13 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                     exitCode = 1,
                 ),
                 convId = targetConvId,
+            )
+            com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                feature = com.adamstudio.workspace.data.model.TrackerFeature.DAYTONA,
+                event = "pull_files_fail",
+                message = err.message ?: "Gagal menarik file dari Daytona VM",
+                durationMs = duration,
+                throwable = err,
             )
             host.showToast(err.message ?: "Gagal pull dari VM")
         }

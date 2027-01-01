@@ -32,13 +32,29 @@ open class GeminiLiveWebRtcSignalingClient(
         val url = runCatching { GeminiLiveWebRtcProtocol.buildCreateInteractionUrl(geminiBaseUrl) }
             .getOrElse { return@withContext Result.failure(WebRtcSignalingError("URL API Gemini tidak valid.")) }
         val payload = GeminiLiveWebRtcProtocol.buildCreateInteractionPayloadJson(config)
+        val payloadObj = runCatching { org.json.JSONObject(payload) }.getOrNull()
+        val toolCount = payloadObj?.optJSONArray("tools")?.length() ?: 0
+        val thinkingLevel = payloadObj?.optJSONObject("generation_config")?.optString("thinking_level").orEmpty()
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+            event = "webrtc_create_config",
+            message = "Membuat interaction WebRTC model=${config.modelId} tools=$toolCount deviceControl=${config.enableDeviceControl}",
+            details = mapOf(
+                "model" to config.modelId,
+                "voice" to config.voiceName,
+                "toolCount" to toolCount.toString(),
+                "thinkingLevel" to thinkingLevel,
+                "enableDeviceControl" to config.enableDeviceControl.toString(),
+                "instructionChars" to config.systemInstruction.length.toString(),
+            ),
+        )
         val request = Request.Builder()
             .url(url)
             .addHeader("x-goog-api-key", apiKey.trim())
             .post(payload.toRequestBody(jsonMediaType))
             .build()
 
-        executePost(request, apiKey, authToken = "") { body ->
+        executePost("create_interaction", request, apiKey, authToken = "") { body ->
             GeminiLiveWebRtcProtocol.parseInteractionId(body)
         }
     }
@@ -56,7 +72,7 @@ open class GeminiLiveWebRtcSignalingClient(
             .post("{}".toRequestBody(jsonMediaType))
             .build()
 
-        executePost(request, apiKey, authToken = "") { body ->
+        executePost("mint_auth_token", request, apiKey, authToken = "") { body ->
             GeminiLiveWebRtcProtocol.parseAuthToken(body)
         }
     }
@@ -81,35 +97,61 @@ open class GeminiLiveWebRtcSignalingClient(
             .post(payload.toRequestBody(jsonMediaType))
             .build()
 
-        executePost(request, apiKey, authToken) { body ->
+        executePost("exchange_sdp_offer", request, apiKey, authToken) { body ->
             GeminiLiveWebRtcProtocol.parseAnswerSdp(body)
         }
     }
 
     private fun executePost(
+        stepName: String,
         request: Request,
         apiKey: String,
         authToken: String,
         parser: (String) -> Result<String>,
     ): Result<String> {
+        val startMs = System.currentTimeMillis()
         return try {
             okHttpClient.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
                 if (!response.isSuccessful) {
                     val rawMsg = GeminiLiveWebRtcProtocol.extractServerErrorMessage(
                         rawBody,
                         "HTTP ${response.code} ${response.message}".trim(),
                     )
                     val safeMsg = GeminiLiveWebRtcProtocol.redactSecrets(rawMsg, apiKey, authToken)
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                        event = "webrtc_${stepName}_fail",
+                        message = "Signaling $stepName gagal (HTTP ${response.code}): $safeMsg",
+                        durationMs = elapsed,
+                        httpStatus = response.code,
+                    )
                     return Result.failure(WebRtcSignalingError(safeMsg, response.code))
                 }
                 parser(rawBody).fold(
-                    onSuccess = { Result.success(it) },
+                    onSuccess = {
+                        com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+                            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                            event = "webrtc_${stepName}_ok",
+                            message = "Signaling $stepName berhasil (${elapsed}ms).",
+                            durationMs = elapsed,
+                            httpStatus = response.code,
+                        )
+                        Result.success(it)
+                    },
                     onFailure = { err ->
                         val safe = GeminiLiveWebRtcProtocol.redactSecrets(
                             err.message ?: "Respons signaling WebRTC tidak valid.",
                             apiKey,
                             authToken,
+                        )
+                        com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                            event = "webrtc_${stepName}_parse_fail",
+                            message = "Parsing $stepName gagal: $safe",
+                            durationMs = elapsed,
+                            httpStatus = response.code,
                         )
                         Result.failure(WebRtcSignalingError(safe, response.code))
                     },
@@ -120,6 +162,13 @@ open class GeminiLiveWebRtcSignalingClient(
                 err.message ?: "Gagal menghubungi endpoint WebRTC Gemini Live.",
                 apiKey,
                 authToken,
+            )
+            com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                event = "webrtc_${stepName}_exception",
+                message = "Exception $stepName: $safe",
+                durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                throwable = err,
             )
             Result.failure(WebRtcSignalingError(safe, statusCode = null))
         }
