@@ -166,7 +166,7 @@ open class GeminiLiveClient(
         activeWebSocket = ws
     }
 
-    private fun handleRawPayload(
+    internal fun handleRawPayload(
         rawJson: String,
         protocol: LiveProtocolMode,
         callbacks: GeminiLiveCallbacks,

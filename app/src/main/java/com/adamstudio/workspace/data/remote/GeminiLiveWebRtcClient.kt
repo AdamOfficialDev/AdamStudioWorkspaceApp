@@ -477,7 +477,7 @@ open class GeminiLiveWebRtcClient(
         return pc
     }
 
-    private fun attachEventsChannel(
+    internal fun attachEventsChannel(
         dc: DataChannel,
         isRemote: Boolean,
         myGen: Long,

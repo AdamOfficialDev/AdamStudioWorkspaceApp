@@ -618,22 +618,26 @@ class LiveDuplexSkydiveEngineE2eTest {
         val (coordinator, cleanup) = createCoordinator(scope, fakeWs, fakeRtc, executor)
         try {
             coordinator.startLiveSession(micAvailable = true)
-            runCurrent()
+            awaitCondition(onTick = { runCurrent() }) { fakeRtc.callbacks != null }
             fakeRtc.callbacks?.onSetupComplete()
             runCurrent()
 
             // 1) User says interim "buka game sudoku" -> unique fuzzy match triggers fast-path LAUNCH_SENT.
             fakeRtc.callbacks?.onInputTranscription("buka game sudoku", false)
-            awaitCondition { executeCalls.get() == 1 }
+            awaitCondition(onTick = { runCurrent() }) { executeCalls.get() == 1 }
             assertEquals(1, executeCalls.get())
             assertFalse(
                 "foregroundPackage must not be faked on LAUNCH_SENT",
                 coordinator.uiState.value.foregroundPackage == "easy.sudoku.puzzle.solver.free",
             )
 
+            // Wait until the background deferred check actually enters verifyRecentAppLaunch (call #1)
+            // so t1 deterministically runs as call #2 on the in-flight dedup path without racing the gate.
+            awaitCondition(onTick = { runCurrent() }) { verifyCallCount.get() >= 1 }
+
             // 2) Phone is STILL on launcher -> Duplex calls open_app("Sudoku") -> MUST reply verified=false, ok=false!
             fakeRtc.callbacks?.onToolCalls(listOf(LiveToolCall("t1", "open_app", """{"app_name":"Sudoku"}""")))
-            awaitCondition { fakeRtc.toolResponses.any { it.first == "t1" } }
+            awaitCondition(onTick = { runCurrent() }) { fakeRtc.toolResponses.any { it.first == "t1" } }
             val firstReply = fakeRtc.toolResponses.first { it.first == "t1" }.third
             assertFalse("Must NOT lie verified=true when still on launcher!", firstReply.optBoolean("verified"))
             assertFalse(firstReply.optBoolean("ok"))
@@ -641,7 +645,7 @@ class LiveDuplexSkydiveEngineE2eTest {
 
             // 3) Because dedup cleared on failure, Duplex retrying open_app("Sudoku") genuinely re-executes and succeeds!
             fakeRtc.callbacks?.onToolCalls(listOf(LiveToolCall("t2", "open_app", """{"app_name":"Sudoku"}""")))
-            awaitCondition { fakeRtc.toolResponses.any { it.first == "t2" } }
+            awaitCondition(onTick = { runCurrent() }) { fakeRtc.toolResponses.any { it.first == "t2" } }
             assertEquals(2, executeCalls.get())
             val retryReply = fakeRtc.toolResponses.first { it.first == "t2" }.third
             assertTrue(retryReply.optBoolean("ok"))
@@ -653,6 +657,9 @@ class LiveDuplexSkydiveEngineE2eTest {
             coordinator.stopLiveSession()
             runCurrent()
         } finally {
+            backgroundVerifyGate.complete(Unit)
+            coordinator.stopLiveSession()
+            runCurrent()
             scope.cancel()
             cleanup()
         }
@@ -674,12 +681,18 @@ class LiveDuplexSkydiveEngineE2eTest {
     // Helpers
     // -------------------------------------------------------------------------
 
-    private fun awaitCondition(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+    private fun awaitCondition(
+        timeoutMs: Long = 5_000L,
+        onTick: (() -> Unit)? = null,
+        condition: () -> Boolean,
+    ) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
+            onTick?.invoke()
             if (condition()) return
             Thread.sleep(15L)
         }
+        onTick?.invoke()
         assertTrue("Condition not met within ${timeoutMs}ms", condition())
     }
 
