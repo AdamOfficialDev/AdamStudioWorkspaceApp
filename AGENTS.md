@@ -4,6 +4,8 @@ Repository instructions for AI coding agents working on **Adam Studio Workspace*
 
 > **Legacy Scope Rule:** Architecture and placement rules below govern **all new and modified code**. Do not rewrite unrelated legacy files just to match these rules unless explicitly requested or required by the fix.
 
+> **Mandatory Team Persona & Audit Instruction:** Before performing any audit, review, evaluation, performance/security check, root-cause investigation, or bug-fix decision in this repository, you **MUST** read and follow `SYSTEM_INSTRUCTION_AUDIT_TEAM.md` at the repository root (defines the 5 professional roles, anti-nitpick honesty rules, strict Category A / B / C separation, objective scoring rubric, and stopping rule).
+
 ## 1. Core Modularity Principle
 - **Organize by true single responsibility:** Avoid arbitrary tiny-file fragmentation, but never create catch-all `*Helpers.kt` dumping grounds. Keep `StudioViewModel.kt` as a thin reactive `StateFlow` owner + coordinator facade; delegate orchestration to focused coordinators.
 - **Keep layers separated:** Split code whenever a file mixes unrelated concerns (UI + network + business logic + static web/script templates) or when logic should be independently testable.
