@@ -135,35 +135,6 @@ fun StudioPremiumLaunchSplash(
         }
     }
 
-    val infinite = rememberInfiniteTransition(label = "splash_ambient_motion")
-    val orbitAngle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 10_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "splash_orbit_angle",
-    )
-    val counterOrbitAngle by infinite.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 15_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "splash_counter_orbit",
-    )
-    val sheenPulse by infinite.animateFloat(
-        initialValue = 0.76f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "splash_sheen_pulse",
-    )
-
     val phaseIndex by remember {
         derivedStateOf {
             when {
@@ -187,6 +158,35 @@ fun StudioPremiumLaunchSplash(
             .testTag("studio_launch_splash")
             .semantics { contentDescription = "Adam Studio launch screen" },
     ) {
+        val infinite = rememberInfiniteTransition(label = "splash_ambient_motion")
+        val orbitAngle by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 10_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "splash_orbit_angle",
+        )
+        val counterOrbitAngle by infinite.animateFloat(
+            initialValue = 360f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 15_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "splash_counter_orbit",
+        )
+        val sheenPulse by infinite.animateFloat(
+            initialValue = 0.76f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "splash_sheen_pulse",
+        )
+
         val obsidianCanvas = Color(0xFF06080E)
         val crestSurface = Color(0xFF0B101B)
         val primaryAccent = colors.primary

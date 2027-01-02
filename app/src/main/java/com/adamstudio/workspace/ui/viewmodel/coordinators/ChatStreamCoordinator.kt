@@ -12,6 +12,7 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.service.AgentForegroundService
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -27,9 +28,10 @@ internal class ChatStreamCoordinator(
     private val gitHubClient: GitHubClient,
     ttsController: StudioTtsController,
     onAutoSyncNeeded: suspend (targetConvId: String, triggerReason: String) -> Unit,
+    private val streamHandles: ConcurrentHashMap<String, StreamSessionHandle> = ConcurrentHashMap(),
+    private val streamGeneration: AtomicLong = AtomicLong(0L),
+    offlineTtsFallbackProvider: (suspend (File, String) -> ByteArray?)? = null,
 ) {
-    private val streamHandles = ConcurrentHashMap<String, StreamSessionHandle>()
-    private val streamGeneration = AtomicLong(0L)
     @Volatile
     private var lastGlobalNotifUpdateAt = 0L
 
@@ -40,6 +42,7 @@ internal class ChatStreamCoordinator(
         streamHandles = streamHandles,
         refreshNotification = { detail, force -> refreshForegroundServiceNotification(detailHint = detail, force = force) },
         onAutoSyncNeeded = onAutoSyncNeeded,
+        offlineTtsFallbackProvider = offlineTtsFallbackProvider,
     )
 
     fun isConversationStreaming(convId: String): Boolean =
@@ -169,7 +172,7 @@ internal class ChatStreamCoordinator(
             }
         }
 
-        host.scope.launch {
+        host.streamScope.launch {
             val activeHandle = streamHandles[targetId]
             if (activeHandle != null && activeHandle.activeMessageId == messageId) {
                 if (streamHandles.remove(targetId, activeHandle)) {
@@ -334,7 +337,7 @@ internal class ChatStreamCoordinator(
         }
         val initialConv = baseConv.copy(messages = savedMessages, updatedAt = System.currentTimeMillis())
 
-        handle.job = host.scope.launch {
+        handle.job = host.streamScope.launch {
             runExecutor.execute(
                 handle = handle,
                 baseConv = baseConv,

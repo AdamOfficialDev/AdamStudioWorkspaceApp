@@ -133,7 +133,6 @@ internal fun AdamStudioRootScreen(
     val activeArtifact by viewModel.activeArtifact.collectAsStateWithLifecycle()
     val workspaceSheetOpen by viewModel.workspaceSheetOpen.collectAsStateWithLifecycle()
     val activeRunInspectorMessageId by viewModel.activeRunInspectorMessageId.collectAsStateWithLifecycle()
-    val universalTrackerSnapshot by viewModel.universalTrackerSnapshot.collectAsStateWithLifecycle()
     val isRecordingAudio by viewModel.isRecordingAudio.collectAsStateWithLifecycle()
     val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
     val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
@@ -817,6 +816,7 @@ internal fun AdamStudioRootScreen(
             }
 
             if (liveSessionSheetOpen) {
+                val liveTrackerSnapshot by viewModel.universalTrackerSnapshot.collectAsStateWithLifecycle()
                 LiveSessionSheet(
                     state = liveSessionState,
                     hasApiKey = activeKeyCount > 0,
@@ -838,7 +838,7 @@ internal fun AdamStudioRootScreen(
                         viewModel.closeLiveSessionSheet()
                         viewModel.openDialog(StudioDialog.Settings(0))
                     },
-                    trackerUnreadIssueCount = universalTrackerSnapshot.summary.unreadIssueCount,
+                    trackerUnreadIssueCount = liveTrackerSnapshot.summary.unreadIssueCount,
                     onOpenUniversalTracker = {
                         viewModel.openDialog(StudioDialog.UniversalTracker)
                     },

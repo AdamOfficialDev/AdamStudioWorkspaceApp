@@ -37,6 +37,7 @@ internal class StreamSessionHandle(
 internal interface StudioCoordinatorHost {
     val application: Application
     val scope: CoroutineScope
+    val streamScope: CoroutineScope get() = scope
     val persistenceFallbackScope: CoroutineScope
     val repository: StudioRepository
     val settingsStore: SettingsStore

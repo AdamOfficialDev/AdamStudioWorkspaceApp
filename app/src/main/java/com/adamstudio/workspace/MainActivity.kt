@@ -158,6 +158,15 @@ class MainActivity : FragmentActivity() {
         }
 
         val isColdLaunch = savedInstanceState == null
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+            event = "activity_create",
+            message = "MainActivity.onCreate (cold=$isColdLaunch, activeConv=${viewModel.activeConversationId.value ?: "none"})",
+            details = mapOf(
+                "savedInstanceStateNull" to isColdLaunch.toString(),
+                "isTaskRoot" to isTaskRoot.toString(),
+            ),
+        )
         if (isColdLaunch) {
             viewModel.handleIncomingShareIntent(intent)
         }
@@ -212,6 +221,40 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+            event = "activity_stop",
+            message = "MainActivity.onStop (finishing=$isFinishing, configChange=$isChangingConfigurations)",
+            details = mapOf(
+                "isFinishing" to isFinishing.toString(),
+                "isChangingConfigurations" to isChangingConfigurations.toString(),
+            ),
+        )
         viewModel.flushActiveStreamCheckpoint()
+    }
+
+    override fun onDestroy() {
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+            event = "activity_destroy",
+            message = "MainActivity.onDestroy (finishing=$isFinishing, configChange=$isChangingConfigurations)",
+            details = mapOf(
+                "isFinishing" to isFinishing.toString(),
+                "isChangingConfigurations" to isChangingConfigurations.toString(),
+            ),
+        )
+        super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_CRITICAL || level == TRIM_MEMORY_RUNNING_LOW) {
+            com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+                event = "trim_memory",
+                message = "MainActivity.onTrimMemory level=$level",
+                details = mapOf("level" to level.toString()),
+            )
+        }
     }
 }

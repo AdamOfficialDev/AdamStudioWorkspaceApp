@@ -213,9 +213,6 @@ class UniversalTracker(
                     if (flushWaiter != null) {
                         flushWaiter.complete(Unit)
                     }
-                    publishSnapshot()
-                } else {
-                    publishSnapshot()
                 }
             }
         }
@@ -492,20 +489,39 @@ class UniversalTracker(
         } catch (e: IOException) {
             if (!skipHttpErrorLog) {
                 val durationMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
-                error(
-                    feature = feature,
-                    event = "http_io_error",
-                    message = "${req.method} $path gagal jaringan: ${e.javaClass.simpleName} (${e.message.orEmpty()})",
-                    durationMs = durationMs,
-                    details = mapOf(
-                        "method" to req.method,
-                        "host" to req.url.host,
-                        "url" to redactedUrl,
-                        "requestId" to reqId,
-                    ),
-                    throwable = e,
-                    requestId = reqId,
-                )
+                val isCanceled = runCatching { chain.call().isCanceled() }.getOrDefault(false) ||
+                    e.message?.trim().equals("Canceled", ignoreCase = true) ||
+                    e.message?.trim().equals("Cancelled", ignoreCase = true)
+                if (isCanceled) {
+                    info(
+                        feature = feature,
+                        event = "http_canceled",
+                        message = "${req.method} $path dibatalkan",
+                        durationMs = durationMs,
+                        details = mapOf(
+                            "method" to req.method,
+                            "host" to req.url.host,
+                            "url" to redactedUrl,
+                            "requestId" to reqId,
+                        ),
+                        requestId = reqId,
+                    )
+                } else {
+                    error(
+                        feature = feature,
+                        event = "http_io_error",
+                        message = "${req.method} $path gagal jaringan: ${e.javaClass.simpleName} (${e.message.orEmpty()})",
+                        durationMs = durationMs,
+                        details = mapOf(
+                            "method" to req.method,
+                            "host" to req.url.host,
+                            "url" to redactedUrl,
+                            "requestId" to reqId,
+                        ),
+                        throwable = e,
+                        requestId = reqId,
+                    )
+                }
             }
             throw e
         }

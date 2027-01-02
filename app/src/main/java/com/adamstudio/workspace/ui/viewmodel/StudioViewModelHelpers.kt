@@ -36,9 +36,29 @@ internal fun effectiveBufferedCharsForEmit(
 }
 
 internal fun adaptiveCheckpointIntervalMs(totalPayloadChars: Int): Long = when {
+    totalPayloadChars >= 160_000 -> 4_000L
     totalPayloadChars >= 64_000 -> 2_500L
     totalPayloadChars >= 32_000 -> 1_500L
     else -> 750L
+}
+
+internal fun adaptiveUrgentCheckpointDelayMs(totalPayloadChars: Int): Long = when {
+    totalPayloadChars >= 160_000 -> 700L
+    totalPayloadChars >= 64_000 -> 380L
+    else -> 160L
+}
+
+internal fun estimateCheckpointPayloadChars(
+    narrativeChars: Int,
+    workspaceFilesChars: Int,
+    toolEventsCount: Int,
+    attachmentsCount: Int,
+): Int {
+    val total = narrativeChars.toLong().coerceAtLeast(0L) +
+        workspaceFilesChars.toLong().coerceAtLeast(0L) +
+        (toolEventsCount.toLong().coerceAtLeast(0L) * 400L) +
+        (attachmentsCount.toLong().coerceAtLeast(0L) * 500L)
+    return total.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 }
 
 internal fun computeVmConfirmedFilesForCache(

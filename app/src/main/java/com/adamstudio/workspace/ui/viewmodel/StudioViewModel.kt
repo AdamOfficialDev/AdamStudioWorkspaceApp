@@ -125,19 +125,16 @@ class StudioViewModel(
         },
     )
 
-    internal val sessionRegistry = StudioSessionRegistry()
-    internal val convMutationLocks = ConcurrentHashMap<String, Mutex>()
-    internal val persistenceFallbackScope = CoroutineScope(Dispatchers.IO + NonCancellable)
+    internal val sessionRegistry = container.sharedSessionRegistry
+    internal val convMutationLocks = container.sharedConvMutationLocks
+    internal val persistenceFallbackScope = container.persistenceFallbackScope
     @Volatile
     private var userChangedSessionSinceInit = false
 
-    val settingsFlow: StateFlow<AppSettings> = settingsStore.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+    val settingsFlow: StateFlow<AppSettings> = container.settingsStateFlow
     val settings: StateFlow<AppSettings> get() = settingsFlow
 
-    val conversations: StateFlow<List<Conversation>> = repository.conversationsFlow
-        .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val conversations: StateFlow<List<Conversation>> = container.conversationsStateFlow
 
     val activeConversationId: StateFlow<String?> = sessionRegistry.activeConversationId.asStateFlow()
 
@@ -147,14 +144,9 @@ class StudioViewModel(
     ) { id, newKey -> id ?: newKey }
         .stateIn(viewModelScope, SharingStarted.Eagerly, sessionRegistry.currentSessionKey())
 
-    val activeModelId: StateFlow<String> = settingsStore.activeModelIdFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, ModelCatalog.DEFAULT_MODEL_ID)
+    val activeModelId: StateFlow<String> = container.activeModelIdStateFlow
 
-    val activeConversation: StateFlow<Conversation?> = combine(
-        conversations,
-        activeConversationId,
-    ) { list, activeId -> if (activeId == null) null else list.find { it.id == activeId } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val activeConversation: StateFlow<Conversation?> = container.activeConversationStateFlow
 
     val streamStatesByConv: StateFlow<Map<String, ActiveStreamState>> =
         sessionRegistry.streamStatesByConv.asStateFlow()
@@ -553,14 +545,62 @@ class StudioViewModel(
         showToast("Tracker: ${ev.feature.label}/${ev.event} — lihat log")
     }
 
+    private val streamUiBridge = object : com.adamstudio.workspace.di.StreamUiBridge {
+        override fun markUserChangedSession() {
+            userChangedSessionSinceInit = true
+        }
+
+        override fun syncActiveSessionUiState() = this@StudioViewModel.syncActiveSessionUiState()
+
+        override fun mutateComposerStateFor(
+            sessionKey: String,
+            transform: (SessionComposerState) -> SessionComposerState,
+        ): SessionComposerState = this@StudioViewModel.mutateComposerStateFor(sessionKey, transform)
+
+        override fun showToast(msg: String) = this@StudioViewModel.showToast(msg)
+
+        override fun openDialog(dialog: StudioDialog?) = this@StudioViewModel.openDialog(dialog)
+
+        override fun setActiveArtifactFor(sessionKey: String, artifact: ArtifactItem?) =
+            this@StudioViewModel.setActiveArtifactFor(sessionKey, artifact)
+
+        override fun setWorkspaceSheetOpenFor(sessionKey: String, open: Boolean) =
+            this@StudioViewModel.setWorkspaceSheetOpenFor(sessionKey, open)
+
+        override fun refreshKeyPoolStatus(probe: Boolean) = this@StudioViewModel.refreshKeyPoolStatus(probe)
+
+        override fun updateSettings(next: AppSettings) = this@StudioViewModel.updateSettings(next)
+
+        override fun cancelRecording() = this@StudioViewModel.cancelRecording()
+
+        override fun activeMcpConnectors(): List<McpConnectorConfig> = mcpConnectorCoordinator.connectors.value
+
+        override suspend fun requestMcpToolApproval(request: McpPendingApproval): Boolean =
+            mcpConnectorCoordinator.requestApproval(request)
+
+        override suspend fun onAutoSyncNeeded(targetConvId: String, triggerReason: String) {
+            daytonaWorkspaceCoordinator.autoSyncWorkspaceToDaytonaIfNeeded(targetConvId, triggerReason)
+        }
+
+        override suspend fun synthesizeOfflineTts(cacheDir: java.io.File, script: String): ByteArray? =
+            ttsController.synthesizeToWavBytes(cacheDir, script)
+    }
+
     init {
         chatStreamCoordinator = ChatStreamCoordinator(
-            host = coordinatorHost,
+            host = container.streamCoordinatorHost,
             geminiEngine = geminiEngine,
             daytonaClient = daytonaClient,
             gitHubClient = gitHubClient,
             ttsController = ttsController,
-            onAutoSyncNeeded = { convId, reason -> daytonaWorkspaceCoordinator.autoSyncWorkspaceToDaytonaIfNeeded(convId, reason) },
+            onAutoSyncNeeded = { convId, reason ->
+                container.activeStreamUiBridge?.onAutoSyncNeeded(convId, reason)
+            },
+            streamHandles = container.sharedStreamHandles,
+            streamGeneration = container.sharedStreamGeneration,
+            offlineTtsFallbackProvider = { dir, script ->
+                container.activeStreamUiBridge?.synthesizeOfflineTts(dir, script)
+            },
         )
         daytonaWorkspaceCoordinator = DaytonaWorkspaceCoordinator(
             host = coordinatorHost,
@@ -598,11 +638,12 @@ class StudioViewModel(
             scheduleDebouncedVmSync = { convId, delayMs -> daytonaWorkspaceCoordinator.scheduleDebouncedVmSync(convId, delayMs) },
         )
 
-        AgentForegroundService.stopStreamHandler = { stopAllStreaming() }
+        container.activeStreamUiBridge = streamUiBridge
+        AgentForegroundService.stopStreamHandler = container.stopAllStreamsNotificationHandler
         runCatching { WorkspaceSyncWorker.schedulePeriodicSync(getApplication()) }
         viewModelScope.launch {
             val savedId = runCatching { settingsStore.activeConversationIdFlow.first() }.getOrNull()
-            if (!userChangedSessionSinceInit && savedId != null) {
+            if (!userChangedSessionSinceInit && savedId != null && sessionRegistry.activeConversationId.value == null) {
                 sessionRegistry.selectConversation(savedId)
                 syncActiveSessionUiState()
             }
@@ -713,9 +754,20 @@ class StudioViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        val activeStreams = container.activeStreamCount()
+        container.universalTracker.info(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+            event = "vm_cleared",
+            message = "StudioViewModel.onCleared (activeStreams=$activeStreams — stream tetap berjalan di background).",
+            details = mapOf("activeStreams" to activeStreams.toString()),
+        )
         flushActiveStreamCheckpoint()
-        AgentForegroundService.stopStreamHandler = null
-        stopAllStreaming()
+        if (container.activeStreamUiBridge === streamUiBridge) {
+            container.activeStreamUiBridge = null
+        }
+        if (activeStreams == 0 && AgentForegroundService.stopStreamHandler === container.stopAllStreamsNotificationHandler) {
+            AgentForegroundService.stopStreamHandler = null
+        }
         mcpConnectorCoordinator.cancelPendingApprovals()
         container.universalTracker.clearErrorListenerIfSame(trackerErrorListener)
         liveSessionCoordinator.release()

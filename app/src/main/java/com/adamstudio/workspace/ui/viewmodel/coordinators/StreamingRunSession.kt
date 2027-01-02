@@ -28,7 +28,9 @@ import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import com.adamstudio.workspace.harness.transport.FilesUploadRunTracker
 import com.adamstudio.workspace.ui.viewmodel.adaptiveCheckpointIntervalMs
 import com.adamstudio.workspace.ui.viewmodel.adaptiveStreamEmitIntervalMs
+import com.adamstudio.workspace.ui.viewmodel.adaptiveUrgentCheckpointDelayMs
 import com.adamstudio.workspace.ui.viewmodel.effectiveBufferedCharsForEmit
+import com.adamstudio.workspace.ui.viewmodel.estimateCheckpointPayloadChars
 import com.adamstudio.workspace.ui.viewmodel.mergeStreamingWorkspaceSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +65,7 @@ internal class StreamingRunSession(
     private val assistantMsgId: String,
     private val placeholderAssistant: ChatMessage,
     private val initialConv: Conversation,
+    private val offlineTtsFallbackProvider: (suspend (File, String) -> ByteArray?)? = null,
 ) {
     private val targetConvId = baseConv.id
     private val currentCfg = host.settings.value
@@ -333,7 +336,8 @@ internal class StreamingRunSession(
             remotionRenderCacheDir = File(host.application.cacheDir, "remotion_renders"),
             offlineTtsFallback = { script ->
                 val ttsCacheDir = File(host.application.cacheDir, "remotion_tts").apply { mkdirs() }
-                ttsController.synthesizeToWavBytes(ttsCacheDir, script)
+                offlineTtsFallbackProvider?.invoke(ttsCacheDir, script)
+                    ?: ttsController.synthesizeToWavBytes(ttsCacheDir, script)
             },
             callbacks = createStreamCallbacks(attempt, maxAttemptRetries) { retryRequested = true },
             steeringMessageDrain = {
@@ -704,7 +708,7 @@ internal class StreamingRunSession(
 
         val finalSnapshotContent = synchronized(streamLock) { contentBuf.toString() }
         if (!isInterruptedIncomplete && host.settings.value.soundChime) {
-            host.scope.launch { SoundChimePlayer.playCompletionChime() }
+            host.streamScope.launch { SoundChimePlayer.playCompletionChime() }
         }
         if (finishedWithError == null && host.settings.value.autoOpenArtifacts && host.activeConversationId.value == targetConvId) {
             val arts = withContext(Dispatchers.Default) {
@@ -766,7 +770,7 @@ internal class StreamingRunSession(
         }
         refreshNotification(null, true)
         if (shouldAutoSyncToVmAfterStream) {
-            host.scope.launch {
+            host.streamScope.launch {
                 onAutoSyncNeeded(targetConvId, "emergent-turn")
             }
         }
@@ -874,13 +878,27 @@ internal class StreamingRunSession(
         )
     }
 
+    private fun totalCheckpointPayloadWeightLocked(): Int {
+        val narrativeChars = totalBufferedNarrativeCharsLocked()
+        var wsChars = 0
+        latestWs?.files?.values?.forEach { f ->
+            wsChars += f.path.length + f.content.length
+        }
+        return estimateCheckpointPayloadChars(
+            narrativeChars = narrativeChars,
+            workspaceFilesChars = wsChars,
+            toolEventsCount = toolEvents.size,
+            attachmentsCount = generatedAttachments.size,
+        )
+    }
+
     private fun scheduleCheckpointSave(urgent: Boolean) {
         synchronized(streamLock) {
-            val totalChars = totalBufferedNarrativeCharsLocked()
-            val minCheckpointIntervalMs = adaptiveCheckpointIntervalMs(totalChars)
+            val payloadWeightChars = totalCheckpointPayloadWeightLocked()
+            val minCheckpointIntervalMs = adaptiveCheckpointIntervalMs(payloadWeightChars)
             if (urgent) {
                 pendingCheckpointJob?.cancel()
-                val urgentDelayMs = if (totalChars >= 64_000) 320L else 160L
+                val urgentDelayMs = adaptiveUrgentCheckpointDelayMs(payloadWeightChars)
                 pendingCheckpointJob = host.persistenceFallbackScope.launch {
                     delay(urgentDelayMs)
                     synchronized(streamLock) { pendingCheckpointJob = null }
@@ -889,7 +907,7 @@ internal class StreamingRunSession(
             } else if (pendingCheckpointJob == null) {
                 val nowMs = System.currentTimeMillis()
                 val waitMs = (minCheckpointIntervalMs - (nowMs - lastCheckpointAtMs)).coerceIn(80L, minCheckpointIntervalMs)
-                pendingCheckpointJob = host.scope.launch(Dispatchers.IO) {
+                pendingCheckpointJob = host.streamScope.launch(Dispatchers.IO) {
                     delay(waitMs)
                     synchronized(streamLock) { pendingCheckpointJob = null }
                     runCatching { persistCheckpointNow(isStreamingFlag = true) }
@@ -975,7 +993,7 @@ internal class StreamingRunSession(
                 runCatching { pushSnapshotLocked() }
             } else if (pendingEmitJob == null) {
                 val waitMs = (minIntervalMs - (nowMs - lastEmitAtMs)).coerceAtLeast(16L)
-                pendingEmitJob = host.scope.launch(Dispatchers.Default) {
+                pendingEmitJob = host.streamScope.launch(Dispatchers.Default) {
                     delay(waitMs)
                     synchronized(streamLock) {
                         pendingEmitJob = null

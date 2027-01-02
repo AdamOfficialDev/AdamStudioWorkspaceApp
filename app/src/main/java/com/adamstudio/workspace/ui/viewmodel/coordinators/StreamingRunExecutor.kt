@@ -4,6 +4,7 @@ import com.adamstudio.workspace.audio.StudioTtsController
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.remote.GeminiEngine
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -17,6 +18,7 @@ internal class StreamingRunExecutor(
     private val streamHandles: ConcurrentHashMap<String, StreamSessionHandle>,
     private val refreshNotification: (detailHint: String?, force: Boolean) -> Unit,
     private val onAutoSyncNeeded: suspend (targetConvId: String, triggerReason: String) -> Unit,
+    private val offlineTtsFallbackProvider: (suspend (File, String) -> ByteArray?)? = null,
 ) {
 
     suspend fun execute(
@@ -42,6 +44,7 @@ internal class StreamingRunExecutor(
             assistantMsgId = assistantMsgId,
             placeholderAssistant = placeholderAssistant,
             initialConv = initialConv,
+            offlineTtsFallbackProvider = offlineTtsFallbackProvider,
         ).run()
     }
 }
