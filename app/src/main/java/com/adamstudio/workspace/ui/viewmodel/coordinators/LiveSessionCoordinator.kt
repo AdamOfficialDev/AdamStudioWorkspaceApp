@@ -309,6 +309,7 @@ internal class LiveSessionCoordinator(
     private val duplexOutputGuard = LiveDuplexOutputGuard()
     private val duplexActionLedger = LiveDuplexActionLedger()
     private val duplexIntentSupervisor = LiveDuplexIntentSupervisor()
+    internal val proactiveGoalEngine = com.adamstudio.workspace.harness.live.LiveProactiveGoalEngine()
     @Volatile
     private var lastLoopBreakReconnectAtMs: Long = 0L
     private val backActionBudget = com.adamstudio.workspace.harness.live.LiveBackActionBudget()
@@ -553,6 +554,7 @@ internal class LiveSessionCoordinator(
     }
 
     private fun handleUserManualTakeover(eventPackage: String) {
+        proactiveGoalEngine.cancelActiveGoal()
         val hadMission = activeToolNames.values.any { it == "delegate_ui_mission" }
         if (!hadMission) return
         val pkgNote = eventPackage.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
@@ -1159,6 +1161,7 @@ internal class LiveSessionCoordinator(
         duplexOutputGuard.reset()
         duplexActionLedger.clear()
         duplexIntentSupervisor.resetTurn()
+        proactiveGoalEngine.reset()
         backActionBudget.reset()
         actionExecutor.navigationMemory.reset()
         actionExecutor.watchRuleEngine.clearAll()
@@ -1684,6 +1687,7 @@ internal class LiveSessionCoordinator(
         duplexOutputGuard.reset()
         duplexActionLedger.clear()
         duplexIntentSupervisor.resetTurn()
+        proactiveGoalEngine.reset()
         lastLoopBreakReconnectAtMs = 0L
         backActionBudget.reset()
         actionExecutor.navigationMemory.reset()
@@ -2021,6 +2025,13 @@ internal class LiveSessionCoordinator(
                                             ?: _uiState.value.foregroundPackage,
                                     )
                                 }
+                                val curFgForGoal = LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: _uiState.value.foregroundPackage
+                                proactiveGoalEngine.registerUserUtterance(
+                                    utterance = effectiveCompleted,
+                                    currentPackage = curFgForGoal,
+                                )
                                 maybeInjectAutoRecoveryDirective(effectiveCompleted)
                                 if (!currentTurnHadAppLaunchToolCall) {
                                     maybeDispatchGroundedSupervisorLaunch(
@@ -2231,11 +2242,17 @@ internal class LiveSessionCoordinator(
                     refreshProtocolDiagnostics()
                     finalizeActiveUserTranscript()
                     finalizeActiveAssistantTranscript()
-                    maybeNudgeEmptyPromise(
+                    val nudgedEmptyPromise = maybeNudgeEmptyPromise(
                         userUtterance = turnUserUtterance,
                         assistantText = turnAssistantText,
                         hadToolCall = turnHadTool,
                     )
+                    if (!nudgedEmptyPromise) {
+                        maybeEvaluateProactiveTurnComplete(
+                            turnHadTool = turnHadTool,
+                            turnAssistantText = turnAssistantText,
+                        )
+                    }
                     lastFinalizedUserTranscript = ""
                     lastCompletedUserUtterance = ""
                     actionExecutor.activeUserUtterance = ""
@@ -2815,6 +2832,14 @@ internal class LiveSessionCoordinator(
                         duplexIntentSupervisor.markDispatchedInTurn(match.toolName, summaryLabel.removePrefix("Membuka ").trim())
                         duplexIntentSupervisor.markDispatchedInTurn(match.toolName, match.targetKey)
                     }
+                    proactiveGoalEngine.onToolExecuted(
+                        canonicalTool = match.toolName,
+                        ok = ok,
+                        verified = verifiedFlag,
+                        taskState = taskStateVal,
+                        postPackage = detectedPkg.orEmpty(),
+                        isSensitive = detectedPkg?.let { LivePrivacyGuard.isSensitivePackage(it) } == true,
+                    )
                     val normUtterance = LiveFastCommandRouter.normalizeUtterance(utterance)
                     if (
                         normUtterance.isNotEmpty() &&
@@ -2887,6 +2912,7 @@ internal class LiveSessionCoordinator(
             }.getOrDefault("" to emptyList())
 
             if (LivePrivacyGuard.isSensitivePackage(fgPkg)) {
+                proactiveGoalEngine.cancelActiveGoal()
                 svc.clearStandbySnapshot()
                 actionExecutor.navigationMemory.clearPackage(fgPkg)
                 lastMonitoredPackage = ""
@@ -2916,6 +2942,20 @@ internal class LiveSessionCoordinator(
                 // Keep signature unset so turning screen sharing on mid-session pushes an immediate fresh frame.
                 lastMonitoredPackage = ""
                 lastMonitorSignature = 0L
+            }
+
+            if (screenChanged && !LiveScreenShareBridge.isPrivacyPaused.value) {
+                val proactiveAction = proactiveGoalEngine.evaluateScreenChangePulse(
+                    currentPackage = fgPkg,
+                    screenSignature = sig,
+                    hasPendingApproval = _uiState.value.pendingActionApproval != null,
+                    isExecutingTool = activeToolCount.get() > 0,
+                    isSensitive = LivePrivacyGuard.isSensitivePackage(fgPkg),
+                    isModelSpeaking = _uiState.value.isModelSpeaking,
+                )
+                if (proactiveAction is com.adamstudio.workspace.harness.live.LiveProactiveGoalEngine.ProactiveAction.SendContinuationDirective) {
+                    sendOrQueueTransportDirective(proactiveAction.directive)
+                }
             }
 
             if (actionExecutor.watchRuleEngine.activeRules().isEmpty()) return
@@ -3128,6 +3168,14 @@ internal class LiveSessionCoordinator(
                                     duplexActionLedger.clearTool(canonicalTool, recentReceipt.targetKey)
                                     fastPathDeduplicator.clearTool(canonicalTool)
                                 }
+                                proactiveGoalEngine.onToolExecuted(
+                                    canonicalTool = canonicalTool,
+                                    ok = vOk,
+                                    verified = vVerified,
+                                    taskState = vState,
+                                    postPackage = recentReceipt.packageName,
+                                    isSensitive = LivePrivacyGuard.isSensitivePackage(recentReceipt.packageName),
+                                )
                                 sendToolResponseWithRetry(call.id, call.name, vJson, expectedGen = callGen)
                                 return@withLock
                             }
@@ -3534,6 +3582,14 @@ internal class LiveSessionCoordinator(
                                 deviceActionsExecuted = cur.deviceActionsExecuted + if (countsAsCompletedExecution) 1 else 0,
                             )
                         }
+                        proactiveGoalEngine.onToolExecuted(
+                            canonicalTool = canonicalTool,
+                            ok = ok,
+                            verified = openAppVerified && ok,
+                            taskState = taskState,
+                            postPackage = detectedPkg.orEmpty(),
+                            isSensitive = detectedPkg?.let { LivePrivacyGuard.isSensitivePackage(it) } == true,
+                        )
                         val isFailedAction = !ok && !openedFormOnly && taskState != "OPENED_FORM_ONLY"
                         appendNewTranscript(
                             role = "action",
@@ -4022,6 +4078,14 @@ internal class LiveSessionCoordinator(
                         taskState = resState,
                         packageName = matchedApp.packageName,
                         error = resJson.optString("error").orEmpty(),
+                    )
+                    proactiveGoalEngine.onToolExecuted(
+                        canonicalTool = LiveDeviceActionExecutor.TOOL_OPEN_APP,
+                        ok = resOk,
+                        verified = resVerified,
+                        taskState = resState,
+                        postPackage = matchedApp.packageName,
+                        isSensitive = LivePrivacyGuard.isSensitivePackage(matchedApp.packageName),
                     )
                     val labelWithLatency = "${res.summaryLabel.ifBlank { "Membuka ${matchedApp.label}" }} (${elapsedMs} ms)"
                     _uiState.update { cur ->
@@ -4656,6 +4720,37 @@ internal class LiveSessionCoordinator(
             }
         }
         return sent
+    }
+
+    internal fun maybeEvaluateProactiveTurnComplete(
+        turnHadTool: Boolean,
+        turnAssistantText: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val cur = _uiState.value
+        if (cur.connectionState != LiveConnectionState.LIVE ||
+            !cur.deviceControlEnabled ||
+            LiveScreenShareBridge.isPrivacyPaused.value
+        ) {
+            return false
+        }
+        val fgPkg = LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage()
+            ?.takeIf { it.isNotBlank() }
+            ?: cur.foregroundPackage
+        val action = proactiveGoalEngine.evaluateTurnComplete(
+            hadToolCallInTurn = turnHadTool,
+            assistantText = turnAssistantText,
+            currentPackage = fgPkg,
+            hasPendingApproval = cur.pendingActionApproval != null,
+            isExecutingTool = activeToolCount.get() > 0,
+            isSensitive = LivePrivacyGuard.isSensitivePackage(fgPkg),
+            nowMs = nowMs,
+        )
+        return if (action is com.adamstudio.workspace.harness.live.LiveProactiveGoalEngine.ProactiveAction.SendContinuationDirective) {
+            sendOrQueueTransportDirective(action.directive)
+        } else {
+            false
+        }
     }
 
     private fun recordRetainedUserUtterance(

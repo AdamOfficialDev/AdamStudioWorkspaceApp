@@ -8,6 +8,7 @@
         <exclude domain="database" path="adam_studio_db-shm" />
         <exclude domain="file" path="datastore/adam_studio_prefs.preferences_pb" />
         <exclude domain="file" path="datastore/adam_studio_mcp_prefs.preferences_pb" />
+        <exclude domain="file" path="datastore/jarvis_memory_prefs.preferences_pb" />
         <exclude domain="file" path="universal_tracker/" />
         <exclude domain="file" path="conversations_data/" />
         <exclude domain="file" path="attachments/" />
@@ -21,6 +22,7 @@
         <exclude domain="database" path="adam_studio_db-shm" />
         <exclude domain="file" path="datastore/adam_studio_prefs.preferences_pb" />
         <exclude domain="file" path="datastore/adam_studio_mcp_prefs.preferences_pb" />
+        <exclude domain="file" path="datastore/jarvis_memory_prefs.preferences_pb" />
         <exclude domain="file" path="universal_tracker/" />
         <exclude domain="file" path="conversations_data/" />
         <exclude domain="file" path="attachments/" />

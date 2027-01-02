@@ -148,6 +148,7 @@ open class GeminiLiveWebRtcClient(
     private var lastAcceleratedSamples: Long = 0L
     private var lastQuality: LiveNetworkQuality = LiveNetworkQuality.UNKNOWN
     private var lastAudioEnergy: Double = 0.0
+    @Volatile
     private var lastModelSpeaking: Boolean = false
     @Volatile
     private var lastSpeechOnsetMs: Long = 0L
@@ -520,7 +521,12 @@ open class GeminiLiveWebRtcClient(
             }
         }
         replacedChannel?.let { old ->
+            val shouldClose = synchronized(resourceLock) { old !== eventsChannel && old !== dc }
             runCatching { old.unregisterObserver() }
+            if (shouldClose) {
+                runCatching { old.close() }
+                runCatching { old.dispose() }
+            }
         }
         com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
             feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,

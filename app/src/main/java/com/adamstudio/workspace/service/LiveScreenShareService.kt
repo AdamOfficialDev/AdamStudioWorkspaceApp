@@ -835,11 +835,25 @@ class LiveScreenShareService : Service() {
         captureHandler = null
     }
 
+    private fun readSafeArgbSnapshot(): LiveScreenFrameEncoder.ArgbFrame? {
+        frameScratch.copyCachedArgbFrame()?.let { return it }
+        val fallback = lastArgbFrame ?: return null
+        val needed = fallback.width * fallback.height
+        if (fallback.width <= 0 || fallback.height <= 0 || needed <= 0 || fallback.pixels.size < needed) {
+            return null
+        }
+        return LiveScreenFrameEncoder.ArgbFrame(
+            pixels = fallback.pixels.copyOf(needed),
+            width = fallback.width,
+            height = fallback.height,
+        )
+    }
+
     private fun snapshotLatestFrameJpeg(): ByteArray? {
         if (LiveScreenShareBridge.isPrivacyPaused.value) return null
         val cachedJpeg = lastEncodedJpeg
         if (cachedJpeg != null && cachedJpeg.isNotEmpty()) return cachedJpeg
-        val cachedArgb = lastArgbFrame ?: return null
+        val cachedArgb = readSafeArgbSnapshot() ?: return null
         val streamMaxEdge = maxOf(cachedArgb.width, cachedArgb.height)
         return LiveScreenFrameEncoder.encodeArgbFrameToJpeg(
             frame = cachedArgb,
@@ -851,7 +865,7 @@ class LiveScreenShareService : Service() {
     private fun snapshotSharpFrameJpeg(maxEdgePx: Int, jpegQuality: Int): ByteArray? {
         if (LiveScreenShareBridge.isPrivacyPaused.value) return null
         val targetQuality = jpegQuality.coerceIn(60, 92)
-        val cachedArgb = lastArgbFrame
+        val cachedArgb = readSafeArgbSnapshot()
         if (cachedArgb != null) {
             val maxEdge = maxEdgePx.coerceIn(480, 1440).coerceAtMost(maxOf(cachedArgb.width, cachedArgb.height))
             val sharp = LiveScreenFrameEncoder.encodeArgbFrameToJpeg(

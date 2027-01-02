@@ -663,8 +663,14 @@ internal object LivePersonalSenseTools {
 
                 val stateCb = object : CameraDevice.StateCallback() {
                     override fun onOpened(cam: CameraDevice) {
-                        device = cam
-                        val surface = reader?.surface
+                        val surface = synchronized(cameraLock) {
+                            if (closed) {
+                                runCatching { cam.close() }
+                                return
+                            }
+                            device = cam
+                            reader?.surface
+                        }
                         if (surface == null) {
                             if (cont.isActive) cont.resume(null)
                             return
@@ -706,11 +712,17 @@ internal object LivePersonalSenseTools {
                     }
 
                     override fun onDisconnected(cam: CameraDevice) {
+                        synchronized(cameraLock) {
+                            if (device === cam) device = null
+                        }
                         runCatching { cam.close() }
                         if (cont.isActive) cont.resume(null)
                     }
 
                     override fun onError(cam: CameraDevice, error: Int) {
+                        synchronized(cameraLock) {
+                            if (device === cam) device = null
+                        }
                         runCatching { cam.close() }
                         if (cont.isActive) cont.resume(null)
                     }

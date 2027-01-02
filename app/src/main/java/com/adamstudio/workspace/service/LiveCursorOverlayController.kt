@@ -730,11 +730,15 @@ open class LiveCursorOverlayController(
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
+                        if (holdAnimator !== animation) return
+                        holdAnimator = null
                         view.holdProgress = -1f
                         view.invalidate()
                     }
 
                     override fun onAnimationCancel(animation: Animator) {
+                        if (holdAnimator !== animation) return
+                        holdAnimator = null
                         view.holdProgress = -1f
                         view.invalidate()
                     }

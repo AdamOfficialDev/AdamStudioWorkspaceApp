@@ -557,10 +557,13 @@ object GeminiLiveInteractionsProtocol {
             }
         }
 
+        private fun canUseSinglePendingFallbackLocked(key: String, id: String): Boolean =
+            key == "default" && id.isBlank() && pendingCalls.size == 1
+
         private fun hasPendingStep(key: String, id: String): Boolean = synchronized(lock) {
             pendingCalls.containsKey(key) ||
                 (id.isNotBlank() && pendingCalls.values.any { it.id == id }) ||
-                pendingCalls.size == 1
+                canUseSinglePendingFallbackLocked(key, id)
         }
 
         private fun findPendingStepLocked(key: String, id: String): PendingToolStep? {
@@ -568,7 +571,7 @@ object GeminiLiveInteractionsProtocol {
             if (id.isNotBlank()) {
                 pendingCalls.values.firstOrNull { it.id == id }?.let { return it }
             }
-            return if (pendingCalls.size == 1) pendingCalls.values.first() else null
+            return if (canUseSinglePendingFallbackLocked(key, id)) pendingCalls.values.first() else null
         }
 
         private fun removePendingStepLocked(key: String, id: String): PendingToolStep? {
@@ -577,7 +580,7 @@ object GeminiLiveInteractionsProtocol {
                 val matchKey = pendingCalls.entries.firstOrNull { it.value.id == id }?.key
                 if (matchKey != null) return pendingCalls.remove(matchKey)
             }
-            if (pendingCalls.size == 1) {
+            if (canUseSinglePendingFallbackLocked(key, id)) {
                 val onlyKey = pendingCalls.keys.first()
                 return pendingCalls.remove(onlyKey)
             }

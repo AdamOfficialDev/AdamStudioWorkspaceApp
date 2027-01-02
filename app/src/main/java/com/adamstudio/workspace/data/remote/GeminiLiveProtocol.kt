@@ -155,11 +155,20 @@ object GeminiLiveProtocol {
         )
     }
 
-    fun buildToolResponseJson(id: String, name: String, responseObj: JSONObject): String {
+    fun buildToolResponseJson(
+        id: String,
+        name: String,
+        responseObj: JSONObject,
+        scheduling: String? = null,
+    ): String {
         val fnResp = JSONObject()
             .put("id", id)
             .put("name", name)
             .put("response", responseObj)
+        val cleanScheduling = scheduling?.trim()?.uppercase()
+        if (cleanScheduling == "SILENT" || cleanScheduling == "WHEN_IDLE" || cleanScheduling == "INTERRUPT") {
+            fnResp.put("scheduling", cleanScheduling)
+        }
         return JSONObject().put(
             "toolResponse",
             JSONObject().put("functionResponses", JSONArray().put(fnResp)),

@@ -20,6 +20,7 @@ object LiveScreenFrameEncoder {
      * Reusable per-capture-thread buffers to avoid allocating large ARGB_8888 bitmaps on every frame.
      */
     class FrameScratch {
+        private val cacheLock = Any()
         var paddedBitmap: Bitmap? = null
         var croppedBitmap: Bitmap? = null
         var cropPixels: IntArray? = null
@@ -63,16 +64,31 @@ object LiveScreenFrameEncoder {
         fun swapCaptureToCache(width: Int, height: Int): ArgbFrame? {
             val active = cropPixels ?: return null
             if (width <= 0 || height <= 0 || active.size < width * height) return null
-            val previousCache = cachedCropPixels
-            cachedCropPixels = active
-            cachedWidth = width
-            cachedHeight = height
-            cropPixels = if (previousCache != null && previousCache.size == active.size) {
-                previousCache
-            } else {
-                null
+            synchronized(cacheLock) {
+                val previousCache = cachedCropPixels
+                cachedCropPixels = active
+                cachedWidth = width
+                cachedHeight = height
+                cropPixels = if (previousCache != null && previousCache.size == active.size) {
+                    previousCache
+                } else {
+                    null
+                }
             }
             return ArgbFrame(pixels = active, width = width, height = height)
+        }
+
+        /**
+         * Returns an isolated defensive copy of the most recently swapped cached ARGB frame
+         * so caller-thread JPEG encoding never races against capture-thread buffer reuse.
+         */
+        fun copyCachedArgbFrame(): ArgbFrame? = synchronized(cacheLock) {
+            val buf = cachedCropPixels ?: return@synchronized null
+            val w = cachedWidth
+            val h = cachedHeight
+            val needed = w * h
+            if (w <= 0 || h <= 0 || needed <= 0 || buf.size < needed) return@synchronized null
+            ArgbFrame(pixels = buf.copyOf(needed), width = w, height = h)
         }
 
         fun release() {
@@ -81,9 +97,11 @@ object LiveScreenFrameEncoder {
             paddedBitmap?.let { runCatching { it.recycle() } }
             paddedBitmap = null
             cropPixels = null
-            cachedCropPixels = null
-            cachedWidth = 0
-            cachedHeight = 0
+            synchronized(cacheLock) {
+                cachedCropPixels = null
+                cachedWidth = 0
+                cachedHeight = 0
+            }
             jpegOut.reset()
         }
     }

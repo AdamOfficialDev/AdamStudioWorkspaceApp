@@ -519,10 +519,19 @@ open class LiveDeviceControlService : AccessibilityService() {
 
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (eventPkg.isNotBlank()) {
+                val primaryPkg = if (isSensitive) eventPkg else currentPrimaryAppPackage()
+                val shouldPause = resolveEffectivePrivacyPause(
+                    eventPackage = eventPkg,
+                    eventIsSensitive = isSensitive,
+                    primaryAppPackage = primaryPkg,
+                    primaryAppIsSensitive = com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(primaryPkg),
+                    ownPackage = ownPkg,
+                    currentlyPaused = LiveScreenShareBridge.isPrivacyPaused.value,
+                )
                 if (sharingActive) {
-                    LiveScreenShareBridge.setPrivacyPaused(isSensitive)
+                    LiveScreenShareBridge.setPrivacyPaused(shouldPause)
                 }
-                if (isSensitive) return
+                if (shouldPause) return
             }
         }
         if (LiveScreenShareBridge.isPrivacyPaused.value) return
@@ -5815,6 +5824,25 @@ open class LiveDeviceControlService : AccessibilityService() {
             currentScreenW: Int,
             currentScreenH: Int,
         ): Boolean = LiveGeometryGuard.isSnapshotStale(snapshot, currentPrimaryPackage, currentScreenW, currentScreenH)
+
+        internal fun resolveEffectivePrivacyPause(
+            eventPackage: String,
+            eventIsSensitive: Boolean,
+            primaryAppPackage: String,
+            primaryAppIsSensitive: Boolean,
+            ownPackage: String,
+            currentlyPaused: Boolean,
+        ): Boolean {
+            if (eventIsSensitive) return true
+            if (primaryAppPackage.isNotBlank() && primaryAppIsSensitive) return true
+            val isTransientOverlay = eventPackage.equals("com.android.systemui", ignoreCase = true) ||
+                eventPackage.contains("inputmethod", ignoreCase = true) ||
+                eventPackage.contains("keyboard", ignoreCase = true) ||
+                eventPackage.contains("gboard", ignoreCase = true) ||
+                (ownPackage.isNotBlank() && eventPackage.equals(ownPackage, ignoreCase = true))
+            if (currentlyPaused && primaryAppPackage.isBlank() && isTransientOverlay) return true
+            return false
+        }
 
         fun shouldSkipOverlayWindow(
             windowPackage: String,
