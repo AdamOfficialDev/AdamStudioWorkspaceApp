@@ -61,6 +61,7 @@ internal open class LiveDeviceActionExecutor(
     private val retryHighResFrameProvider: (suspend (maxEdgePx: Int) -> ByteArray?)? = null,
     private val freshFrameProvider: (suspend (afterSeq: Long, timeoutMs: Long, maxEdgePx: Int, jpegQuality: Int) -> ByteArray?)? = null,
     private val frameSeqProvider: (() -> Long)? = null,
+    private val frameChangeTokenProvider: (() -> Long)? = null,
     private val webResearchExecutor: (suspend (action: String, queryOrUrl: String, maxChars: Int, offsetChars: Int) -> AgentToolResult)? = null,
     private val httpClient: OkHttpClient? = null,
 ) {
@@ -132,7 +133,7 @@ internal open class LiveDeviceActionExecutor(
                         maxEdgePx = maxEdgePx,
                         jpegQuality = jpegQuality,
                         requireFreshAfterSeq = afterSeq >= 0L,
-                    ) ?: kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                    ) ?: kotlinx.coroutines.withTimeoutOrNull(750L) {
                         LiveDeviceControlBridge.activeService?.captureScreenshotJpeg(
                             maxEdgePx = maxEdgePx,
                             jpegQuality = jpegQuality.coerceIn(60, 92),
@@ -144,6 +145,7 @@ internal open class LiveDeviceActionExecutor(
                 }
             },
             frameSeqProvider = frameSeqProvider ?: { LiveScreenShareBridge.telemetry.currentFrameSeq() },
+            frameChangeTokenProvider = frameChangeTokenProvider ?: { LiveScreenShareBridge.currentFrameChangeToken() },
             onUiMissionProgress = { label -> onUiMissionProgressListener?.invoke(label) },
             webResearchExecutor = webResearchExecutor,
             activeUserUtteranceProvider = { activeUserUtterance },

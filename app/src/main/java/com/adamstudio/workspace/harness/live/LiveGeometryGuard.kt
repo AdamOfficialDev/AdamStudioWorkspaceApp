@@ -157,6 +157,27 @@ object LiveGeometryGuard {
     }
 
     /**
+     * Detects ambiguous coordinates that fall inside `0..1000` when the active frame dimension
+     * is close to 1024 px (so `frame_pixel` and `normalized` values overlap nearly 1:1) without
+     * an explicit `coord_space` parameter.
+     */
+    fun isAmbiguousFramePixelRange(
+        x: Double,
+        y: Double,
+        frameW: Int,
+        frameH: Int,
+        screenW: Int,
+        screenH: Int,
+    ): Boolean {
+        if (x !in 0.0..1000.0 || y !in 0.0..1000.0) return false
+        if (frameW == screenW && frameH == screenH) return false
+        val frameLooksNearThousand = (frameW in 900..1080 && frameW != screenW) ||
+            (frameH in 900..1080 && frameH != screenH)
+        val screenIsLarger = screenW > 1080 || screenH > 1080
+        return frameLooksNearThousand && screenIsLarger
+    }
+
+    /**
      * Computes deterministic descending Z-order sort score for accessibility windows, combining
      * active/focused flags, window type, and real Android [windowLayer] (`AccessibilityWindowInfo.layer`).
      * Passive system bars stay below interactive app windows even when their OS overlay layer is higher.

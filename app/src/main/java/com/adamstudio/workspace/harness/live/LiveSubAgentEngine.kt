@@ -37,8 +37,8 @@ internal object LiveSubAgentEngine {
     const val HIGH_RES_RETRY_EDGE_PX = 1_024
     const val VISUAL_DISAMBIGUATION_MAX_TOKENS = 768
     const val BATCH_OR_CANVAS_MAX_TOKENS = 2_048
-    internal const val FRESH_FRAME_WAIT_TIMEOUT_MS = 450L
-    internal const val APP_TRANSITION_FRAME_WAIT_TIMEOUT_MS = 900L
+    internal const val FRESH_FRAME_WAIT_TIMEOUT_MS = 220L
+    internal const val APP_TRANSITION_FRAME_WAIT_TIMEOUT_MS = 500L
     private const val MAX_PLANNER_ATTEMPTS_PER_STEP = 3
 
     private val UI_NAVIGATOR_ALLOWED_TOOLS = setOf(
@@ -157,24 +157,27 @@ internal object LiveSubAgentEngine {
                     )
                 }
                 runtime.onUiMissionProgress?.invoke("UI · Membuka $cleanStartApp…")
-                // Adaptive launch polling: exit as soon as target app is actually in foreground,
-                // while allowing cold-starting games/apps up to ~1.8s to settle before step 1 reads the screen.
-                var waitedLaunchMs = 0L
-                val maxLaunchWaitMs = 1_800L
-                val launchPollMs = 120L
-                while (waitedLaunchMs < maxLaunchWaitMs) {
-                    currentCoroutineContext().ensureActive()
-                    val nowPkg = runCatching { runtime.foregroundPackageProvider?.invoke().orEmpty() }.getOrDefault("")
-                    val reachedTarget = targetPkg.isNotBlank() && nowPkg.equals(targetPkg, ignoreCase = true)
-                    val leftOldPkg = targetPkg.isBlank() &&
-                        prevPkgBeforeLaunch.isNotBlank() &&
-                        nowPkg.isNotBlank() &&
-                        !nowPkg.equals(prevPkgBeforeLaunch, ignoreCase = true)
-                    if (reachedTarget || leftOldPkg) {
-                        break
+                val openAlreadyVerified = openRes.responseJson.optBoolean("verified", false)
+                if (!openAlreadyVerified) {
+                    // Adaptive launch polling only when open_app hasn't already verified the target package
+                    // in foreground (avoids duplicating open_app's own up-to-3.5s launch poll).
+                    var waitedLaunchMs = 0L
+                    val maxLaunchWaitMs = 1_800L
+                    val launchPollMs = 120L
+                    while (waitedLaunchMs < maxLaunchWaitMs) {
+                        currentCoroutineContext().ensureActive()
+                        val nowPkg = runCatching { runtime.foregroundPackageProvider?.invoke().orEmpty() }.getOrDefault("")
+                        val reachedTarget = targetPkg.isNotBlank() && nowPkg.equals(targetPkg, ignoreCase = true)
+                        val leftOldPkg = targetPkg.isBlank() &&
+                            prevPkgBeforeLaunch.isNotBlank() &&
+                            nowPkg.isNotBlank() &&
+                            !nowPkg.equals(prevPkgBeforeLaunch, ignoreCase = true)
+                        if (reachedTarget || leftOldPkg) {
+                            break
+                        }
+                        runtime.settleDelayFn(launchPollMs)
+                        waitedLaunchMs += launchPollMs
                     }
-                    runtime.settleDelayFn(launchPollMs)
-                    waitedLaunchMs += launchPollMs
                 }
                 runtime.requestImmediateFrame()
                 lastPlannedTool = "open_app"
@@ -634,6 +637,8 @@ internal object LiveSubAgentEngine {
             }
 
             val preActionFrameHash = frameJpeg?.contentHashCode() ?: 0
+            val preActionFrameSeq = runCatching { runtime.frameSeqProvider?.invoke() }.getOrNull()
+            val preActionFrameToken = runCatching { runtime.frameChangeTokenProvider?.invoke() }.getOrNull()
             lastPlannedTool = plannedTool
             runtime.onUiMissionProgress?.invoke("UI $step/$effectiveMaxSteps · ${humanizeSubStep(resolvedTool)}")
             val stepRes = try {
@@ -733,7 +738,36 @@ internal object LiveSubAgentEngine {
                 if (fgChanged) {
                     break
                 }
-                if (runtime.latestFrameJpegProvider != null) {
+                val hasLightFrameProbe = runtime.frameSeqProvider != null || runtime.frameChangeTokenProvider != null
+                if (hasLightFrameProbe) {
+                    val seqChanged = if (preActionFrameSeq != null && preActionFrameSeq >= 0L) {
+                        val curSeq = try {
+                            runtime.frameSeqProvider?.invoke()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        curSeq != null && curSeq > preActionFrameSeq
+                    } else {
+                        false
+                    }
+                    val tokenChanged = if (preActionFrameToken != null) {
+                        val curToken = try {
+                            runtime.frameChangeTokenProvider?.invoke()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        curToken != null && curToken != 0L && curToken != preActionFrameToken
+                    } else {
+                        false
+                    }
+                    if (seqChanged || tokenChanged) {
+                        break
+                    }
+                } else if (runtime.latestFrameJpegProvider != null) {
                     val probe = try {
                         runtime.latestFrameJpegProvider.invoke()
                     } catch (e: CancellationException) {

@@ -35,6 +35,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.max
@@ -407,6 +409,32 @@ open class LiveDeviceControlService : AccessibilityService() {
         nodes.forEach { lastIndexedNodes[it.index] = it }
     }
 
+    private val screenshotExecutorLock = Any()
+    @Volatile
+    private var screenshotExecutor: ExecutorService? = null
+
+    internal fun getScreenshotExecutor(): ExecutorService {
+        val current = screenshotExecutor
+        if (current != null && !current.isShutdown) return current
+        return synchronized(screenshotExecutorLock) {
+            val again = screenshotExecutor
+            if (again != null && !again.isShutdown) {
+                again
+            } else {
+                Executors.newSingleThreadExecutor { runnable ->
+                    Thread(runnable, "live-screenshot-worker").apply { isDaemon = true }
+                }.also { screenshotExecutor = it }
+            }
+        }
+    }
+
+    private fun shutdownScreenshotExecutor() {
+        synchronized(screenshotExecutorLock) {
+            runCatching { screenshotExecutor?.shutdownNow() }
+            screenshotExecutor = null
+        }
+    }
+
     @Volatile
     private var lastObservedPackage: String = ""
 
@@ -563,6 +591,7 @@ open class LiveDeviceControlService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         _cursorOverlayController?.destroy()
+        shutdownScreenshotExecutor()
         lastIndexedNodes.clear()
         clearStandbySnapshot()
         clearMissionFrameDimensionsOverride()
@@ -573,6 +602,7 @@ open class LiveDeviceControlService : AccessibilityService() {
     override fun onDestroy() {
         _cursorOverlayController?.destroy()
         _cursorOverlayController = null
+        shutdownScreenshotExecutor()
         lastIndexedNodes.clear()
         clearStandbySnapshot()
         clearMissionFrameDimensionsOverride()
@@ -1163,6 +1193,9 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
         return sb.toString()
     }
+
+    /** Lightweight UI signature hook used by orchestrator settle loops to avoid full tree dumps on unchanged ticks. */
+    internal open fun captureLightUiSignature(): String = captureQuickScreenSignature()
 
     private fun hasVisibleProgressIndicatorNear(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
@@ -1971,7 +2004,12 @@ open class LiveDeviceControlService : AccessibilityService() {
         )
     }
 
-    suspend fun tapPixel(px: Int, py: Int, durationMs: Long = 80L): JSONObject {
+    suspend fun tapPixel(
+        px: Int,
+        py: Int,
+        durationMs: Long = 80L,
+        precomputedBeforeSig: String? = null,
+    ): JSONObject {
         val metrics = resolveActiveDisplayMetrics()
         val screenW = metrics.widthPx.coerceAtLeast(320)
         val screenH = metrics.heightPx.coerceAtLeast(320)
@@ -1991,7 +2029,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             cursorOverlayController?.triggerTapRipple(safePx.toFloat(), safePy.toFloat(), doubleTap = false, actionLabel = actionLabel)
         }
         val ok = try {
-            dispatchTapWithSingleRetry(safePx.toFloat(), safePy.toFloat(), boundedDuration)
+            dispatchTapWithSingleRetry(safePx.toFloat(), safePy.toFloat(), boundedDuration, precomputedBeforeSig)
         } finally {
             if (isLongPress) {
                 cursorOverlayController?.finishLongPressHalo()
@@ -2120,15 +2158,16 @@ open class LiveDeviceControlService : AccessibilityService() {
         )
 
         val explicitSpace = LiveGeometryGuard.parseCoordSpace(coordSpace)
-        val coordSpaceWarning = if (
+        val coordSpaceWarning = when {
             resolved.coordSpace == LiveGeometryGuard.CoordSpace.PIXEL &&
-            explicitSpace != LiveGeometryGuard.CoordSpace.PIXEL &&
-            px != null && py != null &&
-            LiveGeometryGuard.isLikelyNormalizedCoordPassedAsPixel(resolved.px, resolved.py, screenW, screenH)
-        ) {
-            "Koordinat (${resolved.px},${resolved.py}) tampak seperti nilai normalized (0..1000) yang dikirim ke px/py tanpa coord_space='normalized'."
-        } else {
-            null
+                explicitSpace != LiveGeometryGuard.CoordSpace.PIXEL &&
+                px != null && py != null &&
+                LiveGeometryGuard.isLikelyNormalizedCoordPassedAsPixel(resolved.px, resolved.py, screenW, screenH) ->
+                "Koordinat (${resolved.px},${resolved.py}) tampak seperti nilai normalized (0..1000) yang dikirim ke px/py tanpa coord_space='normalized'."
+            explicitSpace == null && x != null && y != null &&
+                LiveGeometryGuard.isAmbiguousFramePixelRange(x, y, frameW, frameH, screenW, screenH) ->
+                "Koordinat (${x.roundToInt()},${y.roundToInt()}) tanpa coord_space ambigu antara normalized (0..1000) dan frame_pixel (${frameW}x$frameH); sertakan coord_space eksplisit."
+            else -> null
         }
         val result = tapPixel(snap.px, snap.py, durationMs)
             .put("coordSpaceUsed", resolved.coordSpace.wireName)
@@ -2211,14 +2250,16 @@ open class LiveDeviceControlService : AccessibilityService() {
             }
 
             val liveRect = Rect().also { liveMatch.getBoundsInScreen(it) }
-            val chosenRect = (firstClickableRect ?: liveRect).takeIf { it.width() > 0 && it.height() > 0 } ?: snapshot.rect
+            val chosenRect = resolvePhysicalTapRect(liveRect, firstClickableRect, firstClickable, depthUp)
+                .takeIf { it.width() > 0 && it.height() > 0 } ?: snapshot.rect
+            val occluders = collectHigherLayerOccluders(liveMatch, chosenRect, screenW, screenH)
             val safePt = LiveGeometryGuard.pickSafeVisiblePointInRect(
                 rect = chosenRect,
                 screenW = screenW,
                 screenH = screenH,
-                occluders = emptyList(),
+                occluders = occluders,
                 minTopY = statusBarMinY,
-            ) ?: (chosenRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0)) to chosenRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0)))
+            ) ?: (chosenRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0)) to chosenRect.centerY().coerceAtLeast(0).coerceAtMost((screenH - 1).coerceAtLeast(0)))
             val cx = safePt.first
             val cy = safePt.second
             val isWebView = snapshot.inWebView || isNodeInsideWebView(liveMatch)
@@ -2242,7 +2283,7 @@ open class LiveDeviceControlService : AccessibilityService() {
 
             if (isWebView) {
                 val beforeSig = captureQuickScreenSignature()
-                val res = tapPixel(cx, cy)
+                val res = tapPixel(cx, cy, precomputedBeforeSig = beforeSig)
                 val afterSig = captureQuickScreenSignature()
                 val screenChanged = beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig
                 return res
@@ -2362,12 +2403,14 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
 
         val fallbackRect = Rect().also { best.getBoundsInScreen(it) }
-        val chosenRect = (firstClickableRect ?: fallbackRect).takeIf { it.width() > 0 && it.height() > 0 } ?: fallbackRect
+        val chosenRect = resolvePhysicalTapRect(fallbackRect, firstClickableRect, firstClickable, depthUp)
+            .takeIf { it.width() > 0 && it.height() > 0 } ?: fallbackRect
+        val occluders = collectHigherLayerOccluders(best, chosenRect, screenW, screenH)
         val safePt = LiveGeometryGuard.pickSafeVisiblePointInRect(
             rect = chosenRect,
             screenW = screenW,
             screenH = screenH,
-            occluders = emptyList(),
+            occluders = occluders,
             minTopY = resolveStatusBarHeightPx(),
         ) ?: (chosenRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0)) to chosenRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0)))
         val cx = safePt.first
@@ -2392,7 +2435,7 @@ open class LiveDeviceControlService : AccessibilityService() {
 
         if (isWebView) {
             val beforeSig = captureQuickScreenSignature()
-            val res = tapPixel(cx, cy)
+            val res = tapPixel(cx, cy, precomputedBeforeSig = beforeSig)
             val afterSig = captureQuickScreenSignature()
             val screenChanged = beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig
             return res
@@ -2563,7 +2606,8 @@ open class LiveDeviceControlService : AccessibilityService() {
 
     /**
      * Fast-path tap for a node already located in the standby snapshot.
-     * Skips redundant pre-click screen signature scans so local clicks dispatch in < 20 ms.
+     * Fires cursor glide non-blockingly so ACTION_CLICK dispatches immediately while preserving
+     * false-click transition/spinner verification to prevent accidental double-taps.
      */
     open suspend fun tapStandbyNodeFast(snapshot: IndexedScreenNode): JSONObject {
         val (screenW, screenH) = screenDimensions()
@@ -2603,12 +2647,14 @@ open class LiveDeviceControlService : AccessibilityService() {
                 depthUp += 1
             }
             val liveRect = Rect().also { liveMatch.getBoundsInScreen(it) }
-            val chosenRect = (firstClickableRect ?: liveRect).takeIf { it.width() > 0 && it.height() > 0 } ?: snapshot.rect
+            val chosenRect = resolvePhysicalTapRect(liveRect, firstClickableRect, firstClickable, depthUp)
+                .takeIf { it.width() > 0 && it.height() > 0 } ?: snapshot.rect
+            val occluders = collectHigherLayerOccluders(liveMatch, chosenRect, screenW, screenH)
             val safePt = LiveGeometryGuard.pickSafeVisiblePointInRect(
                 rect = chosenRect,
                 screenW = screenW,
                 screenH = screenH,
-                occluders = emptyList(),
+                occluders = occluders,
                 minTopY = resolveStatusBarHeightPx(),
             ) ?: (chosenRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0)) to chosenRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0)))
             val cx = safePt.first
@@ -2624,7 +2670,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     else -> null
                 }
                 cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
-                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = false, actionLabel = "")
                 if (firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                     val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
@@ -2689,12 +2735,14 @@ open class LiveDeviceControlService : AccessibilityService() {
             val metrics = resolveActiveDisplayMetrics()
             val (frameW, frameH) = activeFrameDimensions()
             val liveRect = Rect().also { liveMatch.getBoundsInScreen(it) }
-            val chosenRect = (firstClickableRect ?: liveRect).takeIf { it.width() > 0 && it.height() > 0 } ?: snapshot.rect
+            val chosenRect = resolvePhysicalTapRect(liveRect, firstClickableRect, firstClickable, depthUp)
+                .takeIf { it.width() > 0 && it.height() > 0 } ?: snapshot.rect
+            val occluders = collectHigherLayerOccluders(liveMatch, chosenRect, screenW, screenH)
             val safePt = LiveGeometryGuard.pickSafeVisiblePointInRect(
                 rect = chosenRect,
                 screenW = screenW,
                 screenH = screenH,
-                occluders = emptyList(),
+                occluders = occluders,
                 minTopY = resolveStatusBarHeightPx(),
             ) ?: (chosenRect.centerX().coerceIn(0, (screenW - 1).coerceAtLeast(0)) to chosenRect.centerY().coerceIn(0, (screenH - 1).coerceAtLeast(0)))
             val cx = safePt.first
@@ -2717,7 +2765,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             )
             if (snapshot.inWebView || isNodeInsideWebView(liveMatch)) {
                 val beforeSig = captureQuickScreenSignature()
-                val res = tapPixel(cx, cy)
+                val res = tapPixel(cx, cy, precomputedBeforeSig = beforeSig)
                 val afterSig = captureQuickScreenSignature()
                 val screenChanged = beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig
                 return res
@@ -4949,10 +4997,166 @@ open class LiveDeviceControlService : AccessibilityService() {
         return candidates
     }
 
-    private fun findLiveNodeMatching(snapshot: IndexedScreenNode): AccessibilityNodeInfo? {
+    private fun hasMultipleClickableChildren(container: AccessibilityNodeInfo): Boolean {
+        var clickableCount = 0
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 3 || clickableCount >= 2) return
+            if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) return
+            if (depth > 0 && runCatching { node.isClickable }.getOrDefault(false)) {
+                clickableCount += 1
+                if (clickableCount >= 2) return
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+                if (clickableCount >= 2) return
+            }
+        }
+        walk(container, 0)
+        return clickableCount >= 2
+    }
+
+    /**
+     * When ancestor climbing jumps from a non-clickable matched child onto a larger parent card/row
+     * (or a container hosting multiple interactive children), keep the child rect for physical gesture
+     * coordinates so WebView/fallback taps hit the matched control itself instead of the parent's center.
+     */
+    internal fun resolvePhysicalTapRect(
+        liveRect: Rect,
+        firstClickableRect: Rect?,
+        firstClickable: AccessibilityNodeInfo?,
+        depthUp: Int,
+    ): Rect {
+        val parentRect = firstClickableRect ?: return liveRect
+        val liveValid = liveRect.width() > 4 && liveRect.height() > 4
+        if (depthUp > 0 && liveValid) {
+            val substantiallyLarger = parentRect.width() > (liveRect.width() * 1.4f) ||
+                parentRect.height() > (liveRect.height() * 1.4f)
+            val multiControlParent = firstClickable != null && hasMultipleClickableChildren(firstClickable)
+            if (substantiallyLarger || multiControlParent) {
+                return liveRect
+            }
+        }
+        return parentRect
+    }
+
+    private fun isAncestorOrSame(target: AccessibilityNodeInfo, potentialAncestor: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = target
+        var steps = 0
+        while (cur != null && steps < 32) {
+            if (cur === potentialAncestor || cur == potentialAncestor) return true
+            cur = runCatching { cur.parent }.getOrNull()
+            steps += 1
+        }
+        return false
+    }
+
+    private fun collectHigherLayerOccluders(
+        targetNode: AccessibilityNodeInfo,
+        targetRect: Rect,
+        screenW: Int,
+        screenH: Int,
+    ): List<Rect> {
+        if (targetRect.width() <= 0 || targetRect.height() <= 0) return emptyList()
+        val roots = collectCandidateRoots()
+        if (roots.isEmpty()) return emptyList()
+        val screenArea = screenW.toLong().coerceAtLeast(1L) * screenH.toLong().coerceAtLeast(1L)
+        data class LayerEntry(
+            val node: AccessibilityNodeInfo,
+            val rect: Rect,
+            val domOrder: Int,
+            val windowPriority: Int,
+        )
+        val layers = mutableListOf<LayerEntry>()
+        var domCounter = 0
+        var targetDomOrder = -1
+        var targetWindowPriority = -1
+        var targetInDialog = false
+
+        fun scan(
+            node: AccessibilityNodeInfo?,
+            depth: Int,
+            windowIsPopupOrDialog: Boolean,
+            ancestorInDialog: Boolean,
+            windowPriority: Int,
+            isSystemWindow: Boolean,
+        ) {
+            if (node == null || depth > MAX_TREE_DEPTH) return
+            val myDomOrder = ++domCounter
+            val cls = node.className?.toString().orEmpty()
+            val rawViewId = node.viewIdResourceName?.toString().orEmpty()
+            val shortId = rawViewId.substringAfter(":id/", rawViewId.substringAfterLast('/'))
+            val paneTitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching { node.paneTitle?.toString().orEmpty() }.getOrDefault("")
+            } else {
+                ""
+            }
+            val roleHint = runCatching {
+                node.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString().orEmpty()
+            }.getOrDefault("")
+            val nodeRect = Rect().also { node.getBoundsInScreen(it) }
+            val nodeArea = nodeRect.width().coerceAtLeast(0).toLong() * nodeRect.height().coerceAtLeast(0).toLong()
+            val isOwnDialog = LiveGeometryGuard.isModalOrDrawerContainer(
+                className = cls,
+                viewId = shortId,
+                roleHint = roleHint,
+                paneTitle = paneTitle,
+            )
+            val curInDialog = ancestorInDialog || windowIsPopupOrDialog || isOwnDialog
+            if (targetDomOrder < 0 && (node === targetNode || node == targetNode)) {
+                targetDomOrder = myDomOrder
+                targetWindowPriority = windowPriority
+                targetInDialog = curInDialog
+            }
+            if (isOwnDialog && !isSystemWindow && depth > 0 && nodeArea in ((screenArea * 2L) / 100L)..screenArea) {
+                layers.add(LayerEntry(node, nodeRect, myDomOrder, windowPriority))
+            }
+            for (i in 0 until node.childCount) {
+                scan(node.getChild(i), depth + 1, windowIsPopupOrDialog, curInDialog, windowPriority, isSystemWindow)
+            }
+        }
+
+        val totalRoots = roots.size
+        for ((idx, pair) in roots.withIndex()) {
+            val (root, winType) = pair
+            val rootRect = Rect().also { root.getBoundsInScreen(it) }
+            val winArea = rootRect.width().coerceAtLeast(0).toLong() * rootRect.height().coerceAtLeast(0).toLong()
+            val isPopup = (winType == "popup" || winType == "dialog" || (winType == "app" && totalRoots > 1)) &&
+                winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L)
+            val windowPriority = totalRoots - idx
+            if (isPopup) {
+                layers.add(LayerEntry(root, rootRect, Int.MAX_VALUE / 2 + windowPriority, windowPriority))
+            }
+            scan(root, 0, isPopup, isPopup, windowPriority, winType == "system")
+        }
+
+        if (layers.isEmpty()) return emptyList()
+        return layers.mapNotNull { layer ->
+            if (!Rect.intersects(layer.rect, targetRect)) return@mapNotNull null
+            if (isAncestorOrSame(targetNode, layer.node)) return@mapNotNull null
+            val higherWindow = targetWindowPriority >= 0 && layer.windowPriority > targetWindowPriority
+            val higherSiblingOverlay = targetWindowPriority == layer.windowPriority &&
+                !targetInDialog &&
+                targetDomOrder >= 0 &&
+                layer.domOrder > targetDomOrder
+            if (higherWindow || higherSiblingOverlay) layer.rect else null
+        }
+    }
+
+    internal fun findLiveNodeMatching(snapshot: IndexedScreenNode): AccessibilityNodeInfo? {
         val roots = collectCandidateRoots()
         val (screenW, screenH) = screenDimensions()
-        var best: Pair<AccessibilityNodeInfo, Int>? = null
+        val screenArea = screenW.toLong().coerceAtLeast(1L) * screenH.toLong().coerceAtLeast(1L)
+        data class LiveCandidate(
+            val node: AccessibilityNodeInfo,
+            val score: Int,
+            val rect: Rect,
+            val domOrder: Int,
+            val inDialogOrDrawer: Boolean,
+            val windowPriority: Int,
+        )
+        val candidates = mutableListOf<LiveCandidate>()
+        val layerBoxes = mutableListOf<LiveGeometryGuard.ZOrderLayerBox>()
+        var domCounter = 0
         val targetCx = snapshot.rect.centerX()
         val targetCy = snapshot.rect.centerY()
         val hasIdentity = snapshot.viewId.isNotEmpty() || snapshot.text.isNotEmpty() ||
@@ -4960,19 +5164,64 @@ open class LiveDeviceControlService : AccessibilityService() {
         val snapWasFullScreen = LiveGeometryGuard.isFullScreenContainer(snapshot.rect, screenW, screenH)
         // Modest DPI-aware tolerance for semantically verified buttons that shift slightly during video playback.
         val maxDist = if (hasIdentity) maxOf(64, (minOf(screenW, screenH) * 0.08).toInt()) else 64
+        val enforcePackageMatch = snapshot.windowType == "app" && snapshot.packageName.isNotBlank()
 
-        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+        fun scan(
+            node: AccessibilityNodeInfo?,
+            depth: Int,
+            winType: String,
+            windowIsPopupOrDialog: Boolean,
+            ancestorInDialog: Boolean,
+            windowPriority: Int,
+            isSystemWindow: Boolean,
+        ) {
             if (node == null || depth > MAX_TREE_DEPTH) return
             if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) return
+            val myDomOrder = ++domCounter
+            val nodeClassRaw = node.className?.toString().orEmpty()
+            val rawViewId = node.viewIdResourceName?.toString().orEmpty()
+            val shortId = rawViewId.substringAfter(":id/", rawViewId.substringAfterLast('/'))
+            val paneTitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching { node.paneTitle?.toString().orEmpty() }.getOrDefault("")
+            } else {
+                ""
+            }
+            val roleHint = runCatching {
+                node.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString().orEmpty()
+            }.getOrDefault("")
             val rect = Rect()
             node.getBoundsInScreen(rect)
+            val nodeArea = rect.width().coerceAtLeast(0).toLong() * rect.height().coerceAtLeast(0).toLong()
+            val isOwnDialogContainer = LiveGeometryGuard.isModalOrDrawerContainer(
+                className = nodeClassRaw,
+                viewId = shortId,
+                roleHint = roleHint,
+                paneTitle = paneTitle,
+            )
+            val curInDialog = ancestorInDialog || windowIsPopupOrDialog || isOwnDialogContainer
+            if (isOwnDialogContainer && !isSystemWindow && depth > 0 && nodeArea in ((screenArea * 2L) / 100L)..screenArea) {
+                layerBoxes.add(
+                    LiveGeometryGuard.ZOrderLayerBox(
+                        rect = Rect(rect),
+                        domOrder = myDomOrder,
+                        inDialogOrDrawer = true,
+                        blocksClicks = true,
+                        windowPriority = windowPriority,
+                    ),
+                )
+            }
+
+            val nodePkg = node.packageName?.toString().orEmpty()
+            val pkgMatches = !enforcePackageMatch ||
+                winType != "app" ||
+                nodePkg.isBlank() ||
+                nodePkg.equals(snapshot.packageName, ignoreCase = true)
+
             val onScreen = rect.width() > 4 && rect.height() > 4 &&
                 rect.right > 0 && rect.bottom > 0 &&
                 rect.left < screenW && rect.top < screenH
             val dist = abs(rect.centerX() - targetCx) + abs(rect.centerY() - targetCy)
-            if (onScreen && dist <= maxDist && (snapWasFullScreen || !LiveGeometryGuard.isFullScreenContainer(rect, screenW, screenH))) {
-                val rawViewId = node.viewIdResourceName?.toString().orEmpty()
-                val shortId = rawViewId.substringAfter(":id/", rawViewId.substringAfterLast('/'))
+            if (pkgMatches && onScreen && dist <= maxDist && (snapWasFullScreen || !LiveGeometryGuard.isFullScreenContainer(rect, screenW, screenH))) {
                 val resolved = resolveNodeTextAndHint(node, snapshotHint = snapshot.hint)
                 val desc = node.contentDescription?.toString()?.trim().orEmpty()
                 val viewIdMatch = snapshot.viewId.isNotEmpty() && shortId == snapshot.viewId
@@ -4986,7 +5235,9 @@ open class LiveDeviceControlService : AccessibilityService() {
 
                 // Reject unrelated nodes occupying the same coordinates after a scroll/navigation.
                 if (hasIdentity && !semanticMatch) {
-                    for (i in 0 until node.childCount) scan(node.getChild(i), depth + 1)
+                    for (i in 0 until node.childCount) {
+                        scan(node.getChild(i), depth + 1, winType, windowIsPopupOrDialog, curInDialog, windowPriority, isSystemWindow)
+                    }
                     return
                 }
 
@@ -4997,19 +5248,52 @@ open class LiveDeviceControlService : AccessibilityService() {
                 if (snapshot.editable && node.isEditable) score += 20
                 if (snapshot.clickable && node.isClickable) score += 10
                 val threshold = if (hasIdentity) 50 else 40
-                if (score >= threshold && (best == null || score > best!!.second)) {
-                    best = node to score
+                if (score >= threshold) {
+                    candidates.add(LiveCandidate(node, score, Rect(rect), myDomOrder, curInDialog, windowPriority))
                 }
             }
             for (i in 0 until node.childCount) {
-                scan(node.getChild(i), depth + 1)
+                scan(node.getChild(i), depth + 1, winType, windowIsPopupOrDialog, curInDialog, windowPriority, isSystemWindow)
             }
         }
 
-        for ((root, _) in roots) {
-            scan(root, 0)
+        val totalRoots = roots.size
+        for ((idx, pair) in roots.withIndex()) {
+            val (root, winType) = pair
+            val rootRect = Rect().also { root.getBoundsInScreen(it) }
+            val winArea = rootRect.width().coerceAtLeast(0).toLong() * rootRect.height().coerceAtLeast(0).toLong()
+            val isPopup = (winType == "popup" || winType == "dialog" || (winType == "app" && totalRoots > 1)) &&
+                winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L)
+            val windowPriority = totalRoots - idx
+            if (isPopup) {
+                layerBoxes.add(
+                    LiveGeometryGuard.ZOrderLayerBox(
+                        rect = rootRect,
+                        domOrder = Int.MAX_VALUE / 2 + windowPriority,
+                        inDialogOrDrawer = true,
+                        blocksClicks = true,
+                        windowPriority = windowPriority,
+                        isWindowBackdrop = true,
+                    ),
+                )
+            }
+            scan(root, 0, winType, isPopup, isPopup, windowPriority, winType == "system")
         }
-        return best?.first
+        val unoccluded = if (layerBoxes.isNotEmpty()) {
+            candidates.filterNot { cand ->
+                LiveGeometryGuard.isPointOccludedByHigherLayer(
+                    px = cand.rect.centerX(),
+                    py = cand.rect.centerY(),
+                    candidateDomOrder = cand.domOrder,
+                    candidateInDialog = cand.inDialogOrDrawer,
+                    candidateWindowPriority = cand.windowPriority,
+                    layers = layerBoxes,
+                )
+            }
+        } else {
+            candidates
+        }
+        return unoccluded.maxWithOrNull(compareBy<LiveCandidate> { it.score }.thenBy { -it.domOrder })?.node
     }
 
     private data class MatchedNodeResult(
@@ -5183,7 +5467,8 @@ open class LiveDeviceControlService : AccessibilityService() {
             val (root, winType) = pair
             val rootRect = Rect().also { root.getBoundsInScreen(it) }
             val winArea = rootRect.width().coerceAtLeast(0).toLong() * rootRect.height().coerceAtLeast(0).toLong()
-            val isPopup = winType == "app" && totalRoots > 1 && winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L)
+            val isPopup = (winType == "popup" || winType == "dialog" || (winType == "app" && totalRoots > 1)) &&
+                winArea in ((screenArea * 2L) / 100L)..((screenArea * 78L) / 100L)
             val windowPriority = totalRoots - idx
             if (isPopup) {
                 layerBoxes.add(
@@ -5303,6 +5588,13 @@ open class LiveDeviceControlService : AccessibilityService() {
         val unoccludedOverlayMatches = scored.filter {
             it.notOccluded && (it.inDialogOrDrawer || LiveGeometryGuard.isOverlayZone(it.zone))
         }
+        val unoccludedNonOverlayMatches = scored.filter {
+            it.notOccluded && !it.inDialogOrDrawer && !LiveGeometryGuard.isOverlayZone(it.zone)
+        }
+        val bestOverlayScore = unoccludedOverlayMatches.maxOfOrNull { it.score } ?: Int.MIN_VALUE
+        val bestNonOverlayScore = unoccludedNonOverlayMatches.maxOfOrNull { it.score } ?: Int.MIN_VALUE
+        val overlayIsCompetitive = unoccludedOverlayMatches.isNotEmpty() &&
+            (unoccludedNonOverlayMatches.isEmpty() || bestOverlayScore >= bestNonOverlayScore - 8)
         val scopedCandidates = when {
             effectiveScope == LiveGeometryGuard.UiScope.OVERLAY ->
                 unoccludedOverlayMatches.ifEmpty {
@@ -5311,7 +5603,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 }
             parsedScope == LiveGeometryGuard.UiScope.AUTO &&
                 effectiveScope != LiveGeometryGuard.UiScope.CHROME &&
-                unoccludedOverlayMatches.isNotEmpty() ->
+                overlayIsCompetitive ->
                 unoccludedOverlayMatches
             effectiveScope == LiveGeometryGuard.UiScope.CONTENT -> {
                 val webMatches = scored.filter { it.notOccluded && LiveGeometryGuard.isWebContentNode(it.zone, it.inWebView) }
@@ -5330,10 +5622,10 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
         val winner = scopedCandidates.maxWithOrNull(
             compareBy<MatchCandidate> { it.notOccluded }
-                .thenBy { it.inDialogOrDrawer }
                 .thenBy { it.score }
+                .thenBy { it.inDialogOrDrawer }
                 .thenBy { it.clickable }
-                .thenBy { it.domOrder }
+                .thenBy { -it.domOrder }
                 .thenBy { -it.area },
         ) ?: return null
         return MatchedNodeResult(
@@ -5585,7 +5877,7 @@ open class LiveDeviceControlService : AccessibilityService() {
             runCatching {
                 takeScreenshot(
                     Display.DEFAULT_DISPLAY,
-                    mainExecutor,
+                    getScreenshotExecutor(),
                     object : TakeScreenshotCallback {
                         override fun onSuccess(screenshot: ScreenshotResult) {
                             var hwBitmap: Bitmap? = null
@@ -5645,8 +5937,13 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
     }
 
-    private suspend fun dispatchTapWithSingleRetry(x: Float, y: Float, durationMs: Long): Boolean {
-        val beforeSig = captureQuickScreenSignature()
+    private suspend fun dispatchTapWithSingleRetry(
+        x: Float,
+        y: Float,
+        durationMs: Long,
+        precomputedBeforeSig: String? = null,
+    ): Boolean {
+        val beforeSig = precomputedBeforeSig ?: captureQuickScreenSignature()
         val stroke1 = GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0L, durationMs)
         if (dispatchGestureAsync(GestureDescription.Builder().addStroke(stroke1).build())) {
             return true

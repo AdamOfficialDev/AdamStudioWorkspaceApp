@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Universal, app-agnostic Set-of-Mark (SoM) visual grounding engine.
@@ -309,8 +310,8 @@ object LiveSetOfMarkAnnotator {
             rowNodes.forEachIndexed { colIdx, node ->
                 val cxPx = node.rect.centerX().coerceIn(0, safeW - 1)
                 val cyPx = node.rect.centerY().coerceIn(0, safeH - 1)
-                val cxNorm = ((cxPx.toDouble() / safeW.toDouble()) * 1000.0).toInt().coerceIn(0, 1000)
-                val cyNorm = ((cyPx.toDouble() / safeH.toDouble()) * 1000.0).toInt().coerceIn(0, 1000)
+                val cxNorm = ((cxPx.toDouble() / safeW.toDouble()) * 1000.0).roundToInt().coerceIn(0, 1000)
+                val cyNorm = ((cyPx.toDouble() / safeH.toDouble()) * 1000.0).roundToInt().coerceIn(0, 1000)
                 val normLbl = LiveElementMatcher.normalizeDynamicText(node.bestLabel)
                 val isDup = normLbl.isNotEmpty() && normLbl in assessment.duplicateLabels
                 val posHint = buildHumanPositionHint(

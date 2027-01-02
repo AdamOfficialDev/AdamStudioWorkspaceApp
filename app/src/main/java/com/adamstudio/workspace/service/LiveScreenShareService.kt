@@ -127,6 +127,15 @@ object LiveScreenShareBridge {
     @Volatile
     internal var sharpFrameJpegProvider: ((maxEdgePx: Int, jpegQuality: Int) -> ByteArray?)? = null
 
+    private val currentFrameChangeTokenRef = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** Lightweight monotonically changing frame token (zero pixel copy, zero JPEG encode). */
+    fun currentFrameChangeToken(): Long = currentFrameChangeTokenRef.get()
+
+    internal fun updateFrameChangeToken(signature: Long) {
+        currentFrameChangeTokenRef.set(signature)
+    }
+
     /**
      * Returns the freshest frame directly from the active real-time MediaProjection stream
      * (WebSocket JPEG cache or WebRTC ARGB buffer), returning null when sharing is off or paused
@@ -168,7 +177,7 @@ object LiveScreenShareBridge {
             telemetry.currentFrameSeq() <= afterSeq &&
             (System.nanoTime() / 1_000_000L) < deadlineMs
         ) {
-            kotlinx.coroutines.delay(20L)
+            kotlinx.coroutines.delay(12L)
         }
         if (requireFreshAfterSeq && afterSeq >= 0L && telemetry.currentFrameSeq() <= afterSeq) {
             return null
@@ -185,6 +194,7 @@ object LiveScreenShareBridge {
             _isLowBandwidthMode.value = false
             latestFrameJpegProvider = null
             sharpFrameJpegProvider = null
+            currentFrameChangeTokenRef.set(0L)
             activeGeometry = ActiveCaptureGeometry()
         }
     }
@@ -211,10 +221,25 @@ class LiveScreenShareService : Service() {
     private val lastFrameSignature = AtomicLong(0L)
     private val hasFrameSignature = java.util.concurrent.atomic.AtomicBoolean(false)
     private val consecutiveStaticFrames = java.util.concurrent.atomic.AtomicInteger(0)
+    private data class CachedJpegSnapshot(
+        val frameSignature: Long,
+        val frameRefId: Int,
+        val frameSeq: Long,
+        val maxEdgePx: Int,
+        val jpegQuality: Int,
+        val width: Int,
+        val height: Int,
+        val bytes: ByteArray,
+    )
+
     @Volatile
     private var lastEncodedJpeg: ByteArray? = null
     @Volatile
     private var lastArgbFrame: LiveScreenFrameEncoder.ArgbFrame? = null
+    @Volatile
+    private var lastCachedLatestJpeg: CachedJpegSnapshot? = null
+    @Volatile
+    private var lastCachedSharpJpeg: CachedJpegSnapshot? = null
     @Volatile
     private var activeRawWidth: Int = 0
     @Volatile
@@ -579,6 +604,9 @@ class LiveScreenShareService : Service() {
             if (frame == null) return null
             val cached = frameScratch.swapCaptureToCache(frame.width, frame.height) ?: frame
             lastArgbFrame = cached
+            lastCachedLatestJpeg = null
+            lastCachedSharpJpeg = null
+            LiveScreenShareBridge.updateFrameChangeToken(signature)
             LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
             LiveScreenShareBridge.sharpFrameJpegProvider = ::snapshotSharpFrameJpeg
             return PendingFrameDispatch(
@@ -599,6 +627,7 @@ class LiveScreenShareService : Service() {
         val encodeMs = (android.os.SystemClock.elapsedRealtime() - encodeStartMs).coerceAtLeast(0L)
         if (jpeg == null || jpeg.isEmpty()) return null
         lastEncodedJpeg = jpeg
+        LiveScreenShareBridge.updateFrameChangeToken(signature)
         LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
         LiveScreenShareBridge.sharpFrameJpegProvider = ::snapshotSharpFrameJpeg
         return PendingFrameDispatch(
@@ -788,6 +817,9 @@ class LiveScreenShareService : Service() {
         consecutiveStaticFrames.set(0)
         lastEncodedJpeg = null
         lastArgbFrame = null
+        lastCachedLatestJpeg = null
+        lastCachedSharpJpeg = null
+        LiveScreenShareBridge.updateFrameChangeToken(0L)
         LiveScreenShareBridge.forceNextFrame.set(true)
         LiveScreenShareBridge.setSharingActive(true, "${scaled.width}×${scaled.height}")
     }
@@ -815,6 +847,8 @@ class LiveScreenShareService : Service() {
             frameScratch.release()
             lastEncodedJpeg = null
             lastArgbFrame = null
+            lastCachedLatestJpeg = null
+            lastCachedSharpJpeg = null
         }
         runCatching {
             mediaProjection?.unregisterCallback(projectionCallback)
@@ -823,6 +857,7 @@ class LiveScreenShareService : Service() {
         mediaProjection = null
         LiveScreenShareBridge.latestFrameJpegProvider = null
         LiveScreenShareBridge.sharpFrameJpegProvider = null
+        LiveScreenShareBridge.updateFrameChangeToken(0L)
         activeRawWidth = 0
         activeRawHeight = 0
         activeScaledWidth = 0
@@ -853,18 +888,61 @@ class LiveScreenShareService : Service() {
         if (LiveScreenShareBridge.isPrivacyPaused.value) return null
         val cachedJpeg = lastEncodedJpeg
         if (cachedJpeg != null && cachedJpeg.isNotEmpty()) return cachedJpeg
+        val rawArgbRef = lastArgbFrame
+        val curSig = lastFrameSignature.get()
+        val curSeq = LiveScreenShareBridge.telemetry.currentFrameSeq()
+        val refId = System.identityHashCode(rawArgbRef)
+        val cachedLatest = lastCachedLatestJpeg
+        val targetQuality = jpegQuality.coerceIn(60, 75)
+        if (cachedLatest != null &&
+            cachedLatest.frameSignature == curSig &&
+            cachedLatest.frameSeq == curSeq &&
+            cachedLatest.frameRefId == refId &&
+            cachedLatest.jpegQuality == targetQuality &&
+            cachedLatest.bytes.isNotEmpty()
+        ) {
+            return cachedLatest.bytes
+        }
         val cachedArgb = readSafeArgbSnapshot() ?: return null
         val streamMaxEdge = maxOf(cachedArgb.width, cachedArgb.height)
-        return LiveScreenFrameEncoder.encodeArgbFrameToJpeg(
+        val encoded = LiveScreenFrameEncoder.encodeArgbFrameToJpeg(
             frame = cachedArgb,
-            jpegQuality = jpegQuality.coerceIn(60, 75),
+            jpegQuality = targetQuality,
             maxEdgePx = streamMaxEdge,
-        )
+        ) ?: return null
+        if (encoded.isNotEmpty()) {
+            lastCachedLatestJpeg = CachedJpegSnapshot(
+                frameSignature = curSig,
+                frameRefId = refId,
+                frameSeq = curSeq,
+                maxEdgePx = streamMaxEdge,
+                jpegQuality = targetQuality,
+                width = cachedArgb.width,
+                height = cachedArgb.height,
+                bytes = encoded,
+            )
+        }
+        return encoded
     }
 
     private fun snapshotSharpFrameJpeg(maxEdgePx: Int, jpegQuality: Int): ByteArray? {
         if (LiveScreenShareBridge.isPrivacyPaused.value) return null
         val targetQuality = jpegQuality.coerceIn(60, 92)
+        val rawArgbRef = lastArgbFrame
+        val curSig = lastFrameSignature.get()
+        val curSeq = LiveScreenShareBridge.telemetry.currentFrameSeq()
+        val refId = System.identityHashCode(rawArgbRef)
+        val cachedSharp = lastCachedSharpJpeg
+        if (cachedSharp != null &&
+            cachedSharp.frameSignature == curSig &&
+            cachedSharp.frameSeq == curSeq &&
+            cachedSharp.frameRefId == refId &&
+            cachedSharp.maxEdgePx == maxEdgePx &&
+            cachedSharp.jpegQuality == targetQuality &&
+            cachedSharp.bytes.isNotEmpty()
+        ) {
+            return cachedSharp.bytes
+        }
         val cachedArgb = readSafeArgbSnapshot()
         if (cachedArgb != null) {
             val maxEdge = maxEdgePx.coerceIn(480, 1440).coerceAtMost(maxOf(cachedArgb.width, cachedArgb.height))
@@ -873,7 +951,19 @@ class LiveScreenShareService : Service() {
                 jpegQuality = targetQuality,
                 maxEdgePx = maxEdge,
             )
-            if (sharp != null && sharp.isNotEmpty()) return sharp
+            if (sharp != null && sharp.isNotEmpty()) {
+                lastCachedSharpJpeg = CachedJpegSnapshot(
+                    frameSignature = curSig,
+                    frameRefId = refId,
+                    frameSeq = curSeq,
+                    maxEdgePx = maxEdgePx,
+                    jpegQuality = targetQuality,
+                    width = cachedArgb.width,
+                    height = cachedArgb.height,
+                    bytes = sharp,
+                )
+                return sharp
+            }
         }
         val cachedJpeg = lastEncodedJpeg
         if (cachedJpeg != null && cachedJpeg.isNotEmpty()) return cachedJpeg

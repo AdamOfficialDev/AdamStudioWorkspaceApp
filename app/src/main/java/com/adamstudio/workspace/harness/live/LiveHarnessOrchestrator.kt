@@ -353,7 +353,22 @@ internal class LiveHarnessOrchestrator(
                             dupBlocked
                         } else {
                             guardBlocked ?: withAccessibility("Tap ($labelX, $labelY)") { activeSvc ->
-                                if (snapToNode) {
+                                val canReusePeek = snapToNode &&
+                                    peek != null &&
+                                    peek.resolved &&
+                                    !peek.orientationMismatch &&
+                                    !peek.frameDimensionsMissing &&
+                                    !hasCustomTapAtOverride(activeSvc)
+                                if (canReusePeek) {
+                                    activeSvc.tapAtWithOptions(
+                                        px = peek!!.px.toDouble(),
+                                        py = peek.py.toDouble(),
+                                        coordSpace = "pixel",
+                                        snapToNode = false,
+                                    ).put("coordSpaceUsed", peek.coordSpaceUsed)
+                                        .put("snapped", peek.snapped)
+                                        .put("snapToNode", true)
+                                } else if (snapToNode) {
                                     activeSvc.tapAt(
                                         x = x,
                                         y = y,
@@ -958,6 +973,14 @@ internal class LiveHarnessOrchestrator(
             } else {
                 var waitedMs = 0L
                 val pollStepMs = 30L
+                val useLightSig = runtime.snapshotProvider == null &&
+                    descriptor.kind != LiveToolKind.APP_SWITCH &&
+                    shouldTrackUiEffect
+                val initialLightSig = if (useLightSig) {
+                    runCatching { svcForSettle.captureLightUiSignature() }.getOrDefault("")
+                } else {
+                    ""
+                }
                 while (waitedMs < settleMs) {
                     val chunk = minOf(pollStepMs, settleMs - waitedMs)
                     runtime.settleDelayFn(chunk)
@@ -970,6 +993,12 @@ internal class LiveHarnessOrchestrator(
                         break
                     }
                     if (descriptor.kind != LiveToolKind.APP_SWITCH && shouldTrackUiEffect && preUiSignature != null && preUiSignature.third > 0) {
+                        if (useLightSig && initialLightSig.isNotEmpty()) {
+                            val curLightSig = runCatching { svcForSettle.captureLightUiSignature() }.getOrDefault("")
+                            if (curLightSig.isNotEmpty() && curLightSig == initialLightSig) {
+                                continue
+                            }
+                        }
                         val candidate = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
                             ?: runCatching { svcForSettle.dumpScreenElements(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS) }.getOrNull()
                         if (candidate != null && candidate.optBoolean("ok", false)) {
@@ -2384,5 +2413,13 @@ internal class LiveHarnessOrchestrator(
             "ulangi", "ulang", "coba lagi", "klik lagi", "tap lagi", "ketuk lagi",
             "retry", "try again", "tap again", "click again", "lagi", "sekali lagi",
         )
+        private fun hasCustomTapAtOverride(svc: LiveDeviceControlService): Boolean {
+            if (svc.javaClass == LiveDeviceControlService::class.java) return false
+            return runCatching {
+                svc.javaClass.methods.any {
+                    it.name == "tapAt" && it.declaringClass != LiveDeviceControlService::class.java
+                }
+            }.getOrDefault(false)
+        }
     }
 }
