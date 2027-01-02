@@ -932,8 +932,11 @@ internal open class LiveDeviceActionExecutor(
         fun isSafeHttpUrl(raw: String): Boolean {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return false
-            val lower = trimmed.lowercase()
-            return lower.startsWith("https://") || lower.startsWith("http://")
+            if (trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return false
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "https" && scheme != "http") return false
+            return !uri.host.isNullOrBlank()
         }
     }
 }

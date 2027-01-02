@@ -4075,26 +4075,55 @@ open class LiveDeviceControlService : AccessibilityService() {
         var method = "action_set_text"
 
         // Fallback: copy to clipboard + select existing buffer (including fake placeholders) + ACTION_PASTE.
+        // Never copy password/PIN field values into the shared system clipboard, mark clips sensitive on API 33+,
+        // and clear/restore the temporary clip immediately after paste finishes.
         if (!setOk) {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            if (cm != null) {
-                runCatching {
-                    runCatching { target.refresh() }
-                    val rawLen = target.text?.length ?: 0
-                    cm.setPrimaryClip(ClipData.newPlainText("adam_live_input", valueToSet))
-                    if (rawLen > 0) {
-                        // Since valueToSet already holds the full target string (either replacement or currentText + text),
-                        // select the entire buffer so placeholders are replaced and real text is never duplicated.
-                        target.performAction(
-                            AccessibilityNodeInfo.ACTION_SET_SELECTION,
-                            Bundle().apply {
-                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, rawLen)
-                            },
-                        )
+            val isPasswordField = runCatching { target.isPassword }.getOrDefault(false)
+            if (!isPasswordField) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                if (cm != null) {
+                    val previousClip = runCatching { cm.primaryClip }.getOrNull()
+                    var wroteTempClip = false
+                    runCatching {
+                        runCatching { target.refresh() }
+                        val rawLen = target.text?.length ?: 0
+                        val tempClip = ClipData.newPlainText("adam_live_input", valueToSet).apply {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                description.extras = (description.extras ?: android.os.PersistableBundle()).apply {
+                                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                }
+                            }
+                        }
+                        cm.setPrimaryClip(tempClip)
+                        wroteTempClip = true
+                        if (rawLen > 0) {
+                            // Since valueToSet already holds the full target string (either replacement or currentText + text),
+                            // select the entire buffer so placeholders are replaced and real text is never duplicated.
+                            target.performAction(
+                                AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                                Bundle().apply {
+                                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, rawLen)
+                                },
+                            )
+                        }
+                        setOk = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                        if (setOk) method = "clipboard_paste"
                     }
-                    setOk = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                    if (setOk) method = "clipboard_paste"
+                    if (wroteTempClip) {
+                        if (setOk) {
+                            delay(80L)
+                        }
+                        runCatching {
+                            if (previousClip != null && previousClip.itemCount > 0) {
+                                cm.setPrimaryClip(previousClip)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                cm.clearPrimaryClip()
+                            } else {
+                                cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                            }
+                        }
+                    }
                 }
             }
         }

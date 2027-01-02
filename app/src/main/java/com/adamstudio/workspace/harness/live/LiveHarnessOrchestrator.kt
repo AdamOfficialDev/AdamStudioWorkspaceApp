@@ -1731,7 +1731,8 @@ internal class LiveHarnessOrchestrator(
         val cachedItems = LiveNotificationBridge.getActiveNotifications(ctx, filter, limit)
         if (ctx != null && LiveNotificationBridge.activeService == null) {
             val status = LiveNotificationBridge.ensureBoundStatus(ctx)
-            if (status == com.adamstudio.workspace.service.NotificationListenerStatus.DISABLED && cachedItems.isEmpty()) {
+            if (status == com.adamstudio.workspace.service.NotificationListenerStatus.DISABLED) {
+                LiveNotificationBridge.clearSnapshotCache()
                 return LiveNotificationBridge.serviceNotConnectedResult("Butuh izin Notifikasi", ctx)
             }
             if (status == com.adamstudio.workspace.service.NotificationListenerStatus.ENABLED_BUT_DISCONNECTED && cachedItems.isEmpty()) {

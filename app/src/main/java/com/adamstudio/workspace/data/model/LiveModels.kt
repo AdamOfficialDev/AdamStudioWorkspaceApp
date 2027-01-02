@@ -319,6 +319,7 @@ data class LiveSessionConfig(
     val workspaceBridgeEnabled: Boolean = true,
     val cameraLookEnabled: Boolean = true,
     val personalSensesEnabled: Boolean = true,
+    val sessionResumptionHandle: String? = null,
 )
 
 data class LiveSessionUiState(

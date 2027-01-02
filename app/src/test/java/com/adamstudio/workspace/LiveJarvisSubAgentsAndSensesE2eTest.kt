@@ -421,22 +421,43 @@ class LiveJarvisSubAgentsAndSensesE2eTest {
         assertTrue(searchRes.result.responseJson.optBoolean("ok"))
         assertEquals(listOf("kucing lucu"), fakeSvc.typedHistory)
 
-        // 4. Personal senses disabled guards + notifications bridge
-        LiveNotificationBridge.setSnapshotForTesting(
-            listOf(
-                LiveNotificationSnapshot(
-                    key = "0|com.whatsapp|1|null|1000",
-                    packageName = "com.whatsapp",
-                    appLabel = "WhatsApp",
-                    title = "Budi",
-                    text = "Besok jam 9 jadi?",
-                    canReply = true,
-                ),
-            ),
+        // 4. Personal senses disabled guards + notifications bridge (with permission enabled)
+        val prevListeners = android.provider.Settings.Secure.getString(
+            app.contentResolver,
+            "enabled_notification_listeners",
         )
-        val notifsOk = orchestrator.executeStep("get_notifications", """{"package_filter":"whatsapp"}""")
-        assertTrue(notifsOk.result.responseJson.optBoolean("ok"))
-        assertEquals(1, notifsOk.result.responseJson.optInt("count"))
+        val listenerComp = android.content.ComponentName(
+            app.packageName,
+            com.adamstudio.workspace.service.LiveNotificationListenerService::class.java.name,
+        ).flattenToString()
+        android.provider.Settings.Secure.putString(
+            app.contentResolver,
+            "enabled_notification_listeners",
+            listenerComp,
+        )
+        try {
+            LiveNotificationBridge.setSnapshotForTesting(
+                listOf(
+                    LiveNotificationSnapshot(
+                        key = "0|com.whatsapp|1|null|1000",
+                        packageName = "com.whatsapp",
+                        appLabel = "WhatsApp",
+                        title = "Budi",
+                        text = "Besok jam 9 jadi?",
+                        canReply = true,
+                    ),
+                ),
+            )
+            val notifsOk = orchestrator.executeStep("get_notifications", """{"package_filter":"whatsapp"}""")
+            assertTrue(notifsOk.result.responseJson.optBoolean("ok"))
+            assertEquals(1, notifsOk.result.responseJson.optInt("count"))
+        } finally {
+            android.provider.Settings.Secure.putString(
+                app.contentResolver,
+                "enabled_notification_listeners",
+                prevListeners.orEmpty(),
+            )
+        }
 
         toggleSnapshot = LiveToggleSnapshot(
             notificationAccessEnabled = false,

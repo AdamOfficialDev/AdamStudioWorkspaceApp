@@ -379,7 +379,12 @@ class LivePlaceholderInputFixTest {
             isShowingHint = true,
         )
         val recorded = CopyOnWriteArrayList<RecordedAction>()
+        var pastedClipText: String? = null
+        var cmRef: ClipboardManager? = null
         ActionRecordingNodeShadow.actionHook = { _, action, args ->
+            if (action == AccessibilityNodeInfo.ACTION_PASTE) {
+                pastedClipText = cmRef?.primaryClip?.getItemAt(0)?.text?.toString()
+            }
             recorded += RecordedAction(
                 action = action,
                 setText = args?.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE)?.toString(),
@@ -396,16 +401,21 @@ class LivePlaceholderInputFixTest {
         try {
             val service = buildServiceWithWindow(fakePlaceholderNode)
             val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cmRef = cm
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("orig", "prior_clip"))
             val resPlaceholder = service.typeTextIntoField(text = "Salman", clearExisting = false)
             assertTrue(resPlaceholder.optBoolean("ok"))
             assertEquals("clipboard_paste", resPlaceholder.optString("method"))
-            assertEquals("Salman", cm.primaryClip?.getItemAt(0)?.text?.toString())
+            assertEquals("Salman", pastedClipText)
+            assertEquals("prior_clip", cm.primaryClip?.getItemAt(0)?.text?.toString())
             val selPlaceholder = recorded.firstOrNull { it.action == AccessibilityNodeInfo.ACTION_SET_SELECTION }
             assertEquals(0, selPlaceholder?.selStart)
             assertEquals("Search".length, selPlaceholder?.selEnd)
 
             // Real text append fallback selects existing text and pastes combined string (no duplication)
             recorded.clear()
+            pastedClipText = null
+            cm.clearPrimaryClip()
             val realNode = createEditableNode(
                 pkg = "com.whatsapp",
                 text = "Halo ",
@@ -416,7 +426,8 @@ class LivePlaceholderInputFixTest {
             val resReal = service2.typeTextIntoField(text = "Salman", clearExisting = false)
             assertTrue(resReal.optBoolean("ok"))
             assertEquals("clipboard_paste", resReal.optString("method"))
-            assertEquals("Halo Salman", cm.primaryClip?.getItemAt(0)?.text?.toString())
+            assertEquals("Halo Salman", pastedClipText)
+            assertTrue(cm.primaryClip == null || cm.primaryClip?.itemCount == 0)
             val selReal = recorded.firstOrNull { it.action == AccessibilityNodeInfo.ACTION_SET_SELECTION }
             assertEquals(0, selReal?.selStart)
             assertEquals("Halo ".length, selReal?.selEnd)

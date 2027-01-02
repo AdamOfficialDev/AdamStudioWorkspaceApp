@@ -33,6 +33,7 @@ object LivePromptCatalog {
         interactionMode: LiveInteractionMode = LiveInteractionMode.OBROLAN,
         displayContext: String = "",
         isFullDuplexInteractions: Boolean = false,
+        continuityContext: String = "",
     ): String {
         val user = LiveConfigRegistry.userName
         val assistant = LiveConfigRegistry.assistantName
@@ -72,6 +73,7 @@ object LivePromptCatalog {
         val cleanTelemetry = workspaceTelemetryContext.trim()
         val cleanDisplay = displayContext.trim()
         val cleanCustom = customInstruction.trim()
+        val cleanContinuity = continuityContext.trim()
         return buildString {
             if (duplexBlock.isNotEmpty()) {
                 append(duplexBlock)
@@ -104,6 +106,71 @@ object LivePromptCatalog {
                 append("\n\n${user.uppercase()}'S CUSTOM DIRECTIVE (highest stylistic/mission priority within device safety bounds):\n")
                 append(cleanCustom)
             }
+            if (cleanContinuity.isNotEmpty()) {
+                append("\n\n")
+                append(cleanContinuity)
+            }
         }
+    }
+
+    /**
+     * Builds a compact continuity recap from recent session transcripts and last executed action
+     * so reconnected Live sessions (WS Bidi without valid handle, WS Interactions, WebRTC, or manual
+     * reconnect after network drops) seamlessly remember the conversation when the user says "teruskan".
+     */
+    fun buildSessionContinuityContext(
+        transcripts: List<com.adamstudio.workspace.data.model.LiveTranscriptEntry>,
+        lastDeviceAction: String = "",
+        foregroundPackage: String = "",
+        maxEntries: Int = 18,
+        maxChars: Int = 2400,
+    ): String {
+        val relevant = transcripts
+            .asSequence()
+            .filter { entry ->
+                (entry.role == "user" || entry.role == "assistant" || entry.role == "action") &&
+                    entry.text.isNotBlank() &&
+                    !entry.isError
+            }
+            .toList()
+            .takeLast(maxEntries.coerceIn(1, 40))
+
+        val hasConversation = relevant.any { it.role == "user" || it.role == "assistant" }
+        val safePkg = foregroundPackage.trim()
+            .takeIf { it.isNotEmpty() && !LivePrivacyGuard.isSensitivePackage(it) }
+            .orEmpty()
+        val cleanLastAction = lastDeviceAction.trim()
+        if (!hasConversation && cleanLastAction.isEmpty()) return ""
+
+        val lines = mutableListOf<String>()
+        var usedChars = 0
+        for (entry in relevant.asReversed()) {
+            val prefix = when (entry.role) {
+                "user" -> "User"
+                "assistant" -> "Asisten"
+                else -> "Aksi"
+            }
+            val cleanedText = entry.text.replace(Regex("\\s+"), " ").trim().take(280)
+            val line = "- [$prefix] $cleanedText"
+            if (usedChars + line.length + 1 > maxChars && lines.isNotEmpty()) break
+            lines.add(0, line)
+            usedChars += line.length + 1
+        }
+
+        return buildString {
+            append("KONTEKS SESI SEBELUMNYA (LANJUTKAN OBROLAN TANPA MENGULANG DARI NOL):\n")
+            append("Koneksi baru saja tersambung ulang. Ini ringkasan percakapan & aksi terakhir dalam sesi yang sama.\n")
+            append("Jika pengguna bilang \"teruskan\", \"lanjutkan\", atau merujuk konteks sebelumnya, langsung lanjutkan dari titik terakhir di bawah ini (jangan ulangi salam awal).\n")
+            if (safePkg.isNotEmpty()) {
+                append("Aplikasi aktif terakhir: $safePkg\n")
+            }
+            if (cleanLastAction.isNotEmpty()) {
+                append("Aksi perangkat terakhir: ${cleanLastAction.take(160)}\n")
+            }
+            if (lines.isNotEmpty()) {
+                append("Riwayat ringkas terbaru:\n")
+                lines.forEach { appendLine(it) }
+            }
+        }.trim()
     }
 }

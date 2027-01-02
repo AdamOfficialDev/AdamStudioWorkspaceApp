@@ -27,6 +27,7 @@ sealed interface LiveServerEvent {
     data object Interrupted : LiveServerEvent
     data object TurnComplete : LiveServerEvent
     data class GoAway(val timeLeft: String?) : LiveServerEvent
+    data class SessionResumptionUpdate(val newHandle: String?, val resumable: Boolean) : LiveServerEvent
     data class Error(
         val message: String,
         val kind: LiveFailureKind = LiveFailureKind.UNKNOWN,
@@ -138,6 +139,13 @@ object GeminiLiveProtocol {
             setup.put("tools", buildDeviceControlToolsJson())
         }
 
+        val resumptionObj = JSONObject()
+        val handle = config.sessionResumptionHandle?.trim().orEmpty()
+        if (handle.isNotEmpty()) {
+            resumptionObj.put("handle", handle)
+        }
+        setup.put("sessionResumption", resumptionObj)
+
         return JSONObject().put("setup", setup).toString()
     }
 
@@ -220,6 +228,12 @@ object GeminiLiveProtocol {
         root.optJSONObject("goAway")?.let { goAwayObj ->
             val timeLeft = goAwayObj.optString("timeLeft").takeIf { it.isNotBlank() }
             events.add(LiveServerEvent.GoAway(timeLeft))
+        }
+
+        root.optJSONObject("sessionResumptionUpdate")?.let { srObj ->
+            val newHandle = srObj.optString("newHandle").takeIf { it.isNotBlank() }
+            val resumable = srObj.optBoolean("resumable", false)
+            events.add(LiveServerEvent.SessionResumptionUpdate(newHandle = newHandle, resumable = resumable))
         }
 
         root.optJSONObject("serverContent")?.let { sc ->

@@ -29,6 +29,7 @@ interface GeminiLiveCallbacks {
     fun onInterrupted()
     fun onTurnComplete()
     fun onGoAway(timeLeft: String?)
+    fun onSessionResumptionUpdate(newHandle: String?, resumable: Boolean) {}
     fun onClosed(code: Int, reason: String)
     fun onFailure(message: String, statusCode: Int? = null)
     fun onTelemetry(micSentDelta: Int, speakerReceivedDelta: Int, isModelSpeaking: Boolean) {}
@@ -249,6 +250,9 @@ open class GeminiLiveClient(
                         message = "Server WS mengirim GoAway (sisa=${event.timeLeft}).",
                     )
                     callbacks.onGoAway(event.timeLeft)
+                }
+                is LiveServerEvent.SessionResumptionUpdate -> {
+                    callbacks.onSessionResumptionUpdate(event.newHandle, event.resumable)
                 }
                 is LiveServerEvent.Error -> {
                     val safeMsg = GeminiLiveProtocol.redactApiKey(event.message, activeApiKey)

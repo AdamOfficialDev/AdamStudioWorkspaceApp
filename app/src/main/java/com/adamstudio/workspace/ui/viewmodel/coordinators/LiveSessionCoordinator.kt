@@ -236,6 +236,20 @@ internal class LiveSessionCoordinator(
     private var activeSessionId: String = UUID.randomUUID().toString()
     private var activeSessionStartedAt: Long = System.currentTimeMillis()
     @Volatile
+    private var lastSessionResumptionHandle: String? = null
+    @Volatile
+    private var lastSessionResumptionAtMs: Long = 0L
+    @Volatile
+    private var lastSessionResumptionModelId: String = ""
+    @Volatile
+    private var usedResumptionHandleForCurrentConnect: Boolean = false
+    @Volatile
+    private var resumptionFallbackAttempted: Boolean = false
+    @Volatile
+    private var baseSessionSystemInstruction: String = ""
+    @Volatile
+    private var sessionContextInvalidatedByClear: Boolean = false
+    @Volatile
     private var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
 
     // Track in-progress transcript bubble IDs so incremental deltas merge cleanly.
@@ -1118,6 +1132,8 @@ internal class LiveSessionCoordinator(
     }
 
     fun clearTranscripts() {
+        val wasConnectedOrReconnecting = _uiState.value.connectionState == LiveConnectionState.LIVE ||
+            _uiState.value.connectionState == LiveConnectionState.RECONNECTING
         activeUserTranscriptId = null
         activeAssistantTranscriptId = null
         assistantTurnNeedsNewBubble = true
@@ -1128,7 +1144,91 @@ internal class LiveSessionCoordinator(
         lastRetainedUserUtteranceAtMs = 0L
         actionExecutor.activeUserUtterance = ""
         usedOutputTranscriptionInTurn = false
-        _uiState.update { it.copy(transcripts = emptyList()) }
+        currentTurnHadToolCall = false
+        currentTurnHadAppLaunchToolCall = false
+        synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
+        synchronized(fastPathLock) {
+            lastFastPathTranscriptId = null
+            lastFastPathActionKey = ""
+            lastFastPathAtMs = 0L
+            lastSingleStepCompletedUtterance = ""
+            lastSingleStepCompletedAtMs = 0L
+            lastSingleStepCompletedLabel = ""
+        }
+        fastPathDeduplicator.clear()
+        duplexOutputGuard.reset()
+        duplexActionLedger.clear()
+        duplexIntentSupervisor.resetTurn()
+        backActionBudget.reset()
+        actionExecutor.navigationMemory.reset()
+        actionExecutor.watchRuleEngine.clearAll()
+        pendingRecoveryGoal = null
+        emptyPromiseNudgedUtteranceNorm = ""
+        lastAutoRecoveryKey = ""
+        lastAutoRecoveryExecutedKey = ""
+        synchronized(pendingDirectivesLock) { pendingDirectivesQueue.clear() }
+        autoRecoveryRunning.set(false)
+        clearSessionResumptionHandle()
+        sessionContextInvalidatedByClear = true
+        activeSessionId = UUID.randomUUID().toString()
+        activeSessionStartedAt = System.currentTimeMillis()
+        lastSavedTranscriptKey = ""
+        cancelActiveUiMissions("Riwayat chat dibersihkan oleh pengguna.")
+        _uiState.update {
+            it.copy(
+                transcripts = emptyList(),
+                lastDeviceAction = "",
+                deviceActionsExecuted = 0,
+                activeWatchRulesCount = 0,
+                activeWatchSummary = "",
+            )
+        }
+        if (wasConnectedOrReconnecting) {
+            reconnectTransportKeepingScreenShare(
+                reason = "Chat dibersihkan · memulai konteks baru…",
+                delayOverrideMs = 150L,
+                skipContinuityContext = true,
+            )
+        }
+    }
+
+    private fun clearSessionResumptionHandle() {
+        lastSessionResumptionHandle = null
+        lastSessionResumptionAtMs = 0L
+        lastSessionResumptionModelId = ""
+        usedResumptionHandleForCurrentConnect = false
+        resumptionFallbackAttempted = false
+    }
+
+    private fun resolveUsableResumptionHandle(modelId: String): String? {
+        if (sessionContextInvalidatedByClear) return null
+        if (LiveModelCatalog.protocolForModel(modelId) != LiveProtocolMode.BIDI_GENERATE_CONTENT) return null
+        val handle = lastSessionResumptionHandle?.trim().orEmpty()
+        if (handle.isEmpty()) return null
+        if (!lastSessionResumptionModelId.equals(modelId, ignoreCase = true)) return null
+        val ageMs = (System.currentTimeMillis() - lastSessionResumptionAtMs).coerceAtLeast(0L)
+        // Official Gemini Live Bidi resumption handles remain valid up to ~2 hours; stay safely inside that window.
+        return if (ageMs <= 110L * 60L * 1000L) handle else null
+    }
+
+    private fun buildContinuityContextIfAllowed(skip: Boolean): String {
+        if (skip || sessionContextInvalidatedByClear) return ""
+        val snap = _uiState.value
+        return LivePromptCatalog.buildSessionContinuityContext(
+            transcripts = snap.transcripts,
+            lastDeviceAction = snap.lastDeviceAction,
+            foregroundPackage = snap.foregroundPackage,
+        )
+    }
+
+    private fun composeInstructionWithContinuity(
+        baseInstruction: String,
+        continuityContext: String,
+    ): String {
+        val cleanBase = baseInstruction.trim()
+        val cleanContinuity = continuityContext.trim()
+        if (cleanContinuity.isEmpty()) return cleanBase
+        return if (cleanBase.isEmpty()) cleanContinuity else "$cleanBase\n\n$cleanContinuity"
     }
 
     fun toggleMicMute() {
@@ -1264,7 +1364,15 @@ internal class LiveSessionCoordinator(
         val resolvedMaxEdgePx = settings.liveMaxFrameEdgePx.coerceIn(384, 1280)
         val displayContext = buildDisplayCalibrationContext(resolvedMaxEdgePx)
         lastSentCalibrationKey = computeCurrentCalibrationKey(resolvedMaxEdgePx)
-        val resolvedSystemInstruction = LivePromptCatalog.buildSystemInstruction(
+        val hasExistingConversation = !sessionContextInvalidatedByClear &&
+            _uiState.value.transcripts.any { it.role == "user" || it.role == "assistant" }
+        val usableHandle = resolveUsableResumptionHandle(modelId)
+        val initialContinuity = if (hasExistingConversation && usableHandle == null) {
+            buildContinuityContextIfAllowed(skip = false)
+        } else {
+            ""
+        }
+        val baseSystemInstruction = LivePromptCatalog.buildSystemInstruction(
             personaStyle = settings.livePersonaStyle,
             customInstruction = settings.liveSystemInstruction,
             capabilitiesSummary = capsSummary,
@@ -1274,6 +1382,11 @@ internal class LiveSessionCoordinator(
             displayContext = displayContext,
             isFullDuplexInteractions = !LiveModelCatalog.supportsTextInput(modelId),
         )
+        baseSessionSystemInstruction = baseSystemInstruction
+        usedResumptionHandleForCurrentConnect = usableHandle != null
+        resumptionFallbackAttempted = false
+        sessionContextInvalidatedByClear = false
+        val resolvedSystemInstruction = composeInstructionWithContinuity(baseSystemInstruction, initialContinuity)
         activeSessionConfig = LiveSessionConfig(
             modelId = modelId,
             voiceName = voiceName,
@@ -1296,6 +1409,7 @@ internal class LiveSessionCoordinator(
             cameraLookEnabled = settings.liveCameraLookEnabled,
             personalSensesEnabled = settings.livePersonalSensesEnabled,
             duplexThinkingLevel = settings.liveDuplexThinkingLevel,
+            sessionResumptionHandle = usableHandle,
         )
         audioEngine.setVoiceEffect(settings.liveVoiceEffect)
 
@@ -1343,17 +1457,19 @@ internal class LiveSessionCoordinator(
             if (myGen != transportGeneration.get()) return@launch
             if (freshMem != null) {
                 latestMemorySnapshot = freshMem
+                val refreshedBase = LivePromptCatalog.buildSystemInstruction(
+                    personaStyle = settings.livePersonaStyle,
+                    customInstruction = settings.liveSystemInstruction,
+                    capabilitiesSummary = capsSummary,
+                    memoryPromptContext = jarvisMemoryStore.formatPromptContext(freshMem),
+                    workspaceTelemetryContext = workspaceTelemetry,
+                    interactionMode = settings.liveInteractionMode,
+                    displayContext = displayContext,
+                    isFullDuplexInteractions = !LiveModelCatalog.supportsTextInput(modelId),
+                )
+                baseSessionSystemInstruction = refreshedBase
                 activeSessionConfig = activeSessionConfig.copy(
-                    systemInstruction = LivePromptCatalog.buildSystemInstruction(
-                        personaStyle = settings.livePersonaStyle,
-                        customInstruction = settings.liveSystemInstruction,
-                        capabilitiesSummary = capsSummary,
-                        memoryPromptContext = jarvisMemoryStore.formatPromptContext(freshMem),
-                        workspaceTelemetryContext = workspaceTelemetry,
-                        interactionMode = settings.liveInteractionMode,
-                        displayContext = displayContext,
-                        isFullDuplexInteractions = !LiveModelCatalog.supportsTextInput(modelId),
-                    ),
+                    systemInstruction = composeInstructionWithContinuity(refreshedBase, initialContinuity),
                 )
             }
             val ordered = keyPoolManager.buildOrderedCandidates(keys, targetModel = modelId)
@@ -1722,6 +1838,8 @@ internal class LiveSessionCoordinator(
                     if (myGen != transportGeneration.get()) return
                     currentSetupSucceeded = true
                     transientReconnectAttempt = 0
+                    val wasClearReset = sessionContextInvalidatedByClear
+                    sessionContextInvalidatedByClear = false
                     host.scope.launch {
                         runCatching { keyPoolManager.markKeyHealthy(candidate.key) }
                     }
@@ -1732,9 +1850,10 @@ internal class LiveSessionCoordinator(
                         details = mapOf(
                             "model" to config.modelId,
                             "enableDeviceControl" to config.enableDeviceControl.toString(),
+                            "resumedWithHandle" to usedResumptionHandleForCurrentConnect.toString(),
                         ),
                     )
-                    onLiveReady(config)
+                    onLiveReady(config, wasClearReset = wasClearReset)
                 }
 
                 override fun onAudioChunk(pcmBytes: ByteArray, sampleRateHz: Int) {
@@ -2155,6 +2274,17 @@ internal class LiveSessionCoordinator(
                     reconnectTransportKeepingScreenShare(note, delayOverrideMs = 400L)
                 }
 
+                override fun onSessionResumptionUpdate(newHandle: String?, resumable: Boolean) {
+                    if (myGen != transportGeneration.get()) return
+                    if (sessionContextInvalidatedByClear) return
+                    val clean = newHandle?.trim().orEmpty()
+                    if (resumable && clean.isNotEmpty()) {
+                        lastSessionResumptionHandle = clean
+                        lastSessionResumptionAtMs = System.currentTimeMillis()
+                        lastSessionResumptionModelId = config.modelId
+                    }
+                }
+
                 override fun onClosed(code: Int, reason: String) {
                     if (myGen != transportGeneration.get()) return
                     if (code == 1000 && currentSetupSucceeded) {
@@ -2203,6 +2333,33 @@ internal class LiveSessionCoordinator(
                             )
                         }
                     }
+                    if (!currentSetupSucceeded &&
+                        usedResumptionHandleForCurrentConnect &&
+                        !resumptionFallbackAttempted &&
+                        (message.contains("resum", ignoreCase = true) ||
+                            message.contains("handle", ignoreCase = true) ||
+                            message.contains("session", ignoreCase = true) ||
+                            statusCode == 400 ||
+                            statusCode == 404)
+                    ) {
+                        resumptionFallbackAttempted = true
+                        clearSessionResumptionHandle()
+                        val continuityFallback = buildContinuityContextIfAllowed(skip = false)
+                        val base = baseSessionSystemInstruction.ifBlank { activeSessionConfig.systemInstruction }
+                        activeSessionConfig = activeSessionConfig.copy(
+                            sessionResumptionHandle = null,
+                            systemInstruction = composeInstructionWithContinuity(base, continuityFallback),
+                        )
+                        _uiState.update {
+                            it.copy(
+                                connectionState = LiveConnectionState.RECONNECTING,
+                                statusMessage = "Memulihkan konteks percakapan…",
+                            )
+                        }
+                        connectCurrentCandidate()
+                        return
+                    }
+
                     val isQuotaOrRateLimit = statusCode == 429 ||
                         message.contains("quota", ignoreCase = true) ||
                         message.contains("rate limit", ignoreCase = true)
@@ -2265,8 +2422,13 @@ internal class LiveSessionCoordinator(
         reason: String,
         delayOverrideMs: Long = 400L,
         excludeKey: String? = null,
+        skipContinuityContext: Boolean = false,
     ) {
-        if (goAwayReconnectJob?.isActive == true) return
+        if (goAwayReconnectJob?.isActive == true) {
+            if (!skipContinuityContext) return
+            goAwayReconnectJob?.cancel()
+            goAwayReconnectJob = null
+        }
         val curState = _uiState.value.connectionState
         if (curState != LiveConnectionState.LIVE && curState != LiveConnectionState.RECONNECTING) return
         isReconnectingKeepingSession = true
@@ -2278,6 +2440,19 @@ internal class LiveSessionCoordinator(
         timerJob?.cancel()
         timerJob = null
         transportGeneration.incrementAndGet()
+        val usableHandle = if (skipContinuityContext) null else resolveUsableResumptionHandle(activeSessionConfig.modelId)
+        val continuity = if (skipContinuityContext || usableHandle != null) {
+            ""
+        } else {
+            buildContinuityContextIfAllowed(skip = false)
+        }
+        val base = baseSessionSystemInstruction.ifBlank { activeSessionConfig.systemInstruction }
+        usedResumptionHandleForCurrentConnect = usableHandle != null
+        resumptionFallbackAttempted = false
+        activeSessionConfig = activeSessionConfig.copy(
+            sessionResumptionHandle = usableHandle,
+            systemInstruction = composeInstructionWithContinuity(base, continuity),
+        )
         _uiState.update {
             it.copy(
                 connectionState = LiveConnectionState.RECONNECTING,
@@ -2312,7 +2487,10 @@ internal class LiveSessionCoordinator(
         }
     }
 
-    private fun onLiveReady(config: LiveSessionConfig) {
+    private fun onLiveReady(
+        config: LiveSessionConfig,
+        wasClearReset: Boolean = false,
+    ) {
         val proj = pendingProjection
         pendingProjection = null
         val wasReconnecting = isReconnectingKeepingSession
@@ -2377,7 +2555,16 @@ internal class LiveSessionCoordinator(
 
         appendSystemTranscript(
             when {
-                wasReconnecting -> "Koneksi Live berhasil disambung ulang ($transportLabel)."
+                wasClearReset -> "Obrolan dibersihkan — konteks baru siap ($transportLabel)."
+                wasReconnecting -> {
+                    val hasContext = usedResumptionHandleForCurrentConnect ||
+                        config.systemInstruction.contains("KONTEKS SESI SEBELUMNYA")
+                    if (hasContext) {
+                        "Koneksi Live berhasil disambung ulang ($transportLabel · konteks dilanjutkan)."
+                    } else {
+                        "Koneksi Live berhasil disambung ulang ($transportLabel)."
+                    }
+                }
                 proj != null -> "Terhubung ke ${config.modelId} ($transportLabel) — berbagi layar & suara ($routeLabel) aktif."
                 !micOk -> "Terhubung ke ${config.modelId} ($transportLabel) dalam mode tanpa mikrofon."
                 else -> "Terhubung ke ${config.modelId} ($transportLabel) — ketuk Bagikan Layar agar Gemini bisa melihat layar HP kamu."

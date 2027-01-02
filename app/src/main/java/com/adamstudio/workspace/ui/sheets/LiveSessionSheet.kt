@@ -344,14 +344,14 @@ internal fun LiveSessionSheet(
                 }
             }
             val clearButton: @Composable () -> Unit = {
-                if (state.transcripts.isNotEmpty()) {
+                if (state.transcripts.isNotEmpty() || state.deviceActionsExecuted > 0 || state.lastDeviceAction.isNotBlank()) {
                     IconButton(
                         onClick = onClearTranscripts,
                         modifier = Modifier.testTag("live_clear_transcripts_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.DeleteSweep,
-                            contentDescription = "Bersihkan transkrip",
+                            contentDescription = "Bersihkan chat & konteks sesi",
                             tint = colors.mutedForeground,
                             modifier = Modifier.size(20.dp),
                         )

@@ -68,7 +68,12 @@
     "type_text",
     "press_key",
     "drag_swipe",
-    "swipe_scroll"
+    "swipe_scroll",
+    "scroll_until_found",
+    "wait_and_tap",
+    "search_in_app",
+    "execute_action_batch",
+    "draw_strokes"
   ],
   "clipboardReadActions": ["read", "get"]
 }

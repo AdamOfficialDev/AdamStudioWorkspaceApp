@@ -86,6 +86,10 @@ object LiveNotificationBridge {
         }
     }
 
+    internal fun clearSnapshotCache() {
+        snapshotCache.clear()
+    }
+
     private fun trimSnapshotCacheIfNeeded() {
         if (snapshotCache.size <= MAX_SNAPSHOT_CACHE_SIZE) return
         val keysToDrop = snapshotCache.entries
@@ -474,11 +478,30 @@ class LiveNotificationListenerService : NotificationListenerService() {
             )
         }
         val active = runCatching { activeNotifications }.getOrNull().orEmpty()
-        val sbn = active.firstOrNull { it.key == target }
+        return dismissSingleFromList(target, active) { key ->
+            cancelNotification(key)
+            LiveNotificationBridge.onRemoved(key)
+        }
+    }
+
+    internal fun dismissSingleFromList(
+        target: String,
+        active: Array<out StatusBarNotification?>,
+        cancelFn: (String) -> Unit,
+    ): LiveActionExecutionResult {
+        val sbn = active.firstOrNull { it?.key == target }
             ?: return LiveActionExecutionResult(
                 summaryLabel = "Notifikasi tidak ditemukan",
                 responseJson = JSONObject().put("ok", false).put("error", "Notifikasi '$target' tidak ditemukan."),
             )
+        if (LivePrivacyGuard.isSensitivePackage(sbn.packageName.orEmpty())) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Notifikasi sensitif dilindungi",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Notifikasi dari aplikasi sensitif/OTP tidak diizinkan untuk ditutup otomatis."),
+            )
+        }
         if (!sbn.isClearable) {
             return LiveActionExecutionResult(
                 summaryLabel = "Notifikasi permanen",
@@ -486,8 +509,7 @@ class LiveNotificationListenerService : NotificationListenerService() {
             )
         }
         val ok = runCatching {
-            cancelNotification(sbn.key)
-            LiveNotificationBridge.onRemoved(sbn.key)
+            cancelFn(sbn.key)
             true
         }.getOrDefault(false)
         return LiveActionExecutionResult(

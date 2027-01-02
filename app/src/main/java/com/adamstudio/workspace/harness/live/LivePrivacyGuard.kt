@@ -32,8 +32,15 @@ object LivePrivacyGuard {
         }
         return policy.packageSegmentTokens.any { token ->
             val cleanToken = token.trim().lowercase()
-            cleanToken.isNotEmpty() && pkg.contains(cleanToken)
+            cleanToken.isNotEmpty() && matchesDotSegmentToken(pkg, cleanToken)
         }
+    }
+
+    internal fun matchesDotSegmentToken(packageName: String, token: String): Boolean {
+        if (packageName == token) return true
+        if (packageName.startsWith("$token.")) return true
+        if (packageName.endsWith(".$token")) return true
+        return packageName.contains(".$token.")
     }
 
     fun requiresUserApproval(

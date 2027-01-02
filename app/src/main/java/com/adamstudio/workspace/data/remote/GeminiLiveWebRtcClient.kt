@@ -853,6 +853,9 @@ open class GeminiLiveWebRtcClient(
                     )
                     callbacks.onGoAway(event.timeLeft)
                 }
+                is LiveServerEvent.SessionResumptionUpdate -> {
+                    callbacks.onSessionResumptionUpdate(event.newHandle, event.resumable)
+                }
                 is LiveServerEvent.Error -> {
                     val safeMsg = GeminiLiveWebRtcProtocol.redactSecrets(event.message, activeApiKey, activeAuthToken)
                     com.adamstudio.workspace.data.local.UniversalTracker.shared.error(

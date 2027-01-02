@@ -333,14 +333,20 @@ internal object LiveDeviceSystemTools {
                 summaryLabel = "AudioManager tidak tersedia",
                 responseJson = JSONObject().put("ok", false).put("error", "Layanan audio tidak tersedia."),
             )
+        var err: Throwable? = null
         val ok = runCatching {
             am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
             true
-        }.getOrDefault(false)
+        }.onFailure { err = it }.getOrDefault(false)
         return LiveActionExecutionResult(
             summaryLabel = if (ok) "Media: $clean" else "Gagal kontrol media",
-            responseJson = JSONObject().put("ok", ok).put("action", clean),
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("action", clean)
+                .apply {
+                    if (!ok) put("error", err?.message?.ifBlank { null } ?: "Sistem menolak perintah media '$clean'.")
+                },
         )
     }
 
@@ -368,6 +374,7 @@ internal object LiveDeviceSystemTools {
             )
         }
         val action = actionRaw.trim().lowercase()
+        var err: Throwable? = null
         val ok = runCatching {
             when (action) {
                 "up" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
@@ -386,7 +393,7 @@ internal object LiveDeviceSystemTools {
                 )
             }
             true
-        }.getOrDefault(false)
+        }.onFailure { err = it }.getOrDefault(false)
 
         val currentPct = streamPercent(am, stream)
         return LiveActionExecutionResult(
@@ -395,7 +402,10 @@ internal object LiveDeviceSystemTools {
                 .put("ok", ok)
                 .put("stream", streamName)
                 .put("action", action)
-                .put("volumePercent", currentPct),
+                .put("volumePercent", currentPct)
+                .apply {
+                    if (!ok) put("error", err?.message?.ifBlank { null } ?: "Sistem menolak mengubah volume $streamName.")
+                },
         )
     }
 
@@ -466,16 +476,23 @@ internal object LiveDeviceSystemTools {
                 )
             }
             "write", "set", "copy" -> {
+                var err: Throwable? = null
                 val ok = runCatching {
                     cm.setPrimaryClip(ClipData.newPlainText("adam_live", text))
                     true
-                }.getOrDefault(false)
+                }.onFailure { err = it }.getOrDefault(false)
                 LiveActionExecutionResult(
                     summaryLabel = if (ok) "Salin ke clipboard" else "Gagal salin",
-                    responseJson = JSONObject().put("ok", ok).put("length", text.length),
+                    responseJson = JSONObject()
+                        .put("ok", ok)
+                        .put("length", text.length)
+                        .apply {
+                            if (!ok) put("error", err?.message?.ifBlank { null } ?: "Sistem gagal menyalin teks ke clipboard.")
+                        },
                 )
             }
             "clear" -> {
+                var err: Throwable? = null
                 val ok = runCatching {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         cm.clearPrimaryClip()
@@ -483,10 +500,14 @@ internal object LiveDeviceSystemTools {
                         cm.setPrimaryClip(ClipData.newPlainText("", ""))
                     }
                     true
-                }.getOrDefault(false)
+                }.onFailure { err = it }.getOrDefault(false)
                 LiveActionExecutionResult(
-                    summaryLabel = "Bersihkan clipboard",
-                    responseJson = JSONObject().put("ok", ok),
+                    summaryLabel = if (ok) "Bersihkan clipboard" else "Gagal bersihkan clipboard",
+                    responseJson = JSONObject()
+                        .put("ok", ok)
+                        .apply {
+                            if (!ok) put("error", err?.message?.ifBlank { null } ?: "Sistem gagal membersihkan clipboard.")
+                        },
                 )
             }
             else -> LiveActionExecutionResult(
@@ -537,6 +558,9 @@ internal object LiveDeviceSystemTools {
             "vibrate", "getar" -> {
                 var err: Throwable? = null
                 val ok = runCatching {
+                    if (hasDndPolicy) {
+                        nm?.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                    }
                     am.ringerMode = AudioManager.RINGER_MODE_VIBRATE
                     true
                 }.onFailure { err = it }.getOrDefault(false)
@@ -567,13 +591,19 @@ internal object LiveDeviceSystemTools {
                             .put("error", "Mode silent/DND butuh izin Akses Jangan Ganggu di Pengaturan Live -> Panca Indera."),
                     )
                 }
+                var err: Throwable? = null
                 val ok = runCatching {
                     am.ringerMode = AudioManager.RINGER_MODE_SILENT
                     true
-                }.getOrDefault(false)
+                }.onFailure { err = it }.getOrDefault(false)
                 LiveActionExecutionResult(
                     summaryLabel = if (ok) "Mode dering: Senyap" else "Gagal mode senyap",
-                    responseJson = JSONObject().put("ok", ok).put("mode", "silent"),
+                    responseJson = JSONObject()
+                        .put("ok", ok)
+                        .put("mode", "silent")
+                        .apply {
+                            if (!ok) put("error", err?.message?.ifBlank { null } ?: "Sistem menolak mengubah mode dering ke senyap.")
+                        },
                 )
             }
             "dnd", "jangan_ganggu", "do_not_disturb" -> {
@@ -586,13 +616,19 @@ internal object LiveDeviceSystemTools {
                             .put("error", "Mode DND butuh izin Akses Jangan Ganggu di Pengaturan Live."),
                     )
                 }
+                var err: Throwable? = null
                 val ok = runCatching {
                     nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
                     true
-                }.getOrDefault(false)
+                }.onFailure { err = it }.getOrDefault(false)
                 LiveActionExecutionResult(
                     summaryLabel = if (ok) "Mode Jangan Ganggu aktif" else "Gagal atur DND",
-                    responseJson = JSONObject().put("ok", ok).put("mode", "dnd"),
+                    responseJson = JSONObject()
+                        .put("ok", ok)
+                        .put("mode", "dnd")
+                        .apply {
+                            if (!ok) put("error", err?.message?.ifBlank { null } ?: "Sistem menolak mengaktifkan mode Jangan Ganggu.")
+                        },
                 )
             }
             else -> LiveActionExecutionResult(
@@ -617,6 +653,7 @@ internal object LiveDeviceSystemTools {
             )
         }
         val cr = ctx.contentResolver
+        var err: Throwable? = null
         val ok = runCatching {
             if (auto != null) {
                 Settings.System.putInt(
@@ -642,21 +679,24 @@ internal object LiveDeviceSystemTools {
                 Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, raw)
             }
             true
-        }.getOrDefault(false)
-        val currentPct = runCatching {
+        }.onFailure { err = it }.getOrDefault(false)
+        val currentPct: Int? = runCatching {
             val raw = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS)
             ((raw / 255f) * 100f).roundToInt().coerceIn(0, 100)
-        }.getOrDefault(percent ?: 50)
+        }.getOrNull()
         return LiveActionExecutionResult(
             summaryLabel = if (ok) {
-                if (auto == true && percent == null) "Kecerahan Otomatis" else "Kecerahan $currentPct%"
+                if (auto == true && percent == null) "Kecerahan Otomatis" else "Kecerahan ${currentPct ?: percent ?: 0}%"
             } else {
                 "Gagal atur kecerahan"
             },
             responseJson = JSONObject()
                 .put("ok", ok)
-                .put("brightnessPercent", currentPct)
-                .apply { if (auto != null) put("auto", auto) },
+                .apply {
+                    if (currentPct != null) put("brightnessPercent", currentPct)
+                    if (auto != null) put("auto", auto)
+                    if (!ok) put("error", err?.message?.ifBlank { null } ?: "Sistem menolak mengubah kecerahan layar.")
+                },
         )
     }
 
@@ -685,6 +725,7 @@ internal object LiveDeviceSystemTools {
                 responseJson = JSONObject().put("ok", false).put("error", "Perangkat tidak memiliki motor getar."),
             )
         }
+        var err: Throwable? = null
         val ok = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
@@ -693,10 +734,15 @@ internal object LiveDeviceSystemTools {
                 vibrator.vibrate(timings, -1)
             }
             true
-        }.getOrDefault(false)
+        }.onFailure { err = it }.getOrDefault(false)
         return LiveActionExecutionResult(
             summaryLabel = if (ok) "Getar ($pattern)" else "Gagal menggetarkan HP",
-            responseJson = JSONObject().put("ok", ok).put("pattern", pattern),
+            responseJson = JSONObject()
+                .put("ok", ok)
+                .put("pattern", pattern)
+                .apply {
+                    if (!ok) put("error", err?.message?.ifBlank { null } ?: "Sistem menolak menjalankan pola getar '$pattern'.")
+                },
         )
     }
 
