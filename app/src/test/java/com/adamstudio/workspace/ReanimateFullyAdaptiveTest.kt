@@ -757,18 +757,32 @@ print('PY_LUT_ALL_OK')
             port = 5173,
         )
         val edlTs = ws.files.getValue("src/remotion/edl.ts").content
-        val strippedEdlTs = edlTs
-            .lineSequence()
-            .filterNot { it.trimStart().startsWith("import ") }
-            .joinToString("\n")
-            .replace("noise2D(", "(() => 0)(")
-            .replace("interpolate(", "(() => 0)(")
-            .replace("resolveEffectiveDirectorProfile(", "(() => ({}))(")
-
         val tempDir = createTempDirectory("edl_math_test").toFile()
         try {
+            listOf(
+                "src/remotion/edl/edlAudio.ts" to "edl/edlAudio.ts",
+                "src/remotion/edl/edlKeyframes.ts" to "edl/edlKeyframes.ts",
+            ).forEach { (wsRel, outRel) ->
+                val outFile = File(tempDir, outRel)
+                outFile.parentFile?.mkdirs()
+                outFile.writeText(ws.files.getValue(wsRel).content)
+            }
             val edlFile = File(tempDir, "edl_under_test.ts")
-            edlFile.writeText(strippedEdlTs)
+            val rebuiltEdlTs = buildString {
+                appendLine("import { resolveAudioKeyframesAtSec, resolveBgmDropsMultiplierAtSec } from './edl/edlAudio.ts';")
+                appendLine("import { evaluateCameraKeyframesAtSec } from './edl/edlKeyframes.ts';")
+                appendLine("export { buildAtempoChain, resolveActiveBgmSegments, resolveAmbienceGainAtFrame, resolveAudioKeyframesAtSec, resolveBgmDropsMultiplierAtSec } from './edl/edlAudio.ts';")
+                appendLine("export { evaluateCameraKeyframesAtSec, evaluateCubicBezier, evaluateKeyframeTrackAtSec, resolveNamedBezier } from './edl/edlKeyframes.ts';")
+                val bodyStart = edlTs.indexOf("export interface ")
+                val body = if (bodyStart >= 0) edlTs.substring(bodyStart) else edlTs
+                appendLine(
+                    body
+                        .replace("noise2D(", "(() => 0)(")
+                        .replace("interpolate(", "(() => 0)(")
+                        .replace("resolveEffectiveDirectorProfile(", "(() => ({}))("),
+                )
+            }
+            edlFile.writeText(rebuiltEdlTs)
             val runnerFile = File(tempDir, "verify_edl.mjs")
             runnerFile.writeText(
                 """

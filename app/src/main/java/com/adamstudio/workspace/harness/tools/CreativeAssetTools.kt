@@ -221,12 +221,13 @@ internal object GenerateRemotionAudioTool : HarnessTool {
     override fun declaration(caps: HarnessCapabilities): JSONObject {
         val bgmList = RemotionAudioGenerator.SUPPORTED_BGM_STYLES
         val sfxList = RemotionAudioGenerator.SUPPORTED_SFX_STYLES
-        val styleEnum = org.json.JSONArray(bgmList + sfxList).toString()
-        val styleDesc = "Untuk kind='bgm': ${bgmList.joinToString("|")}. Untuk kind='sfx': ${sfxList.joinToString("|")}."
+        val ambList = RemotionAudioGenerator.SUPPORTED_AMBIENCE_STYLES
+        val styleEnum = org.json.JSONArray(bgmList + sfxList + ambList).toString()
+        val styleDesc = "Untuk kind='bgm': ${bgmList.joinToString("|")}. Untuk kind='sfx': ${sfxList.joinToString("|")}. Untuk kind='ambience': ${ambList.joinToString("|")}."
         return toolDecl(
             "generate_remotion_audio",
-            "Buat file audio siap-pakai untuk video Remotion (`bgm` musik latar ritmis, `sfx` efek suara komedi/berita/transisi/dramatis, atau `voiceover` narasi Gemini TTS dengan kontrol gaya bicara `deliveryStyle` + timing captions otomatis di `src/remotion/captions.ts`) dan simpan langsung ke `public/audio/` serta sinkronkan ke VM sebagai biner audio asli untuk `<Audio src={staticFile(...)} />`.",
-            """{"type":"OBJECT","properties":{"kind":{"type":"STRING","enum":["bgm","sfx","voiceover"],"description":"Jenis audio: 'bgm' (musik latar loop), 'sfx' (efek suara singkat), atau 'voiceover' (narasi suara AI TTS + subtitle timing)."},"style":{"type":"STRING","enum":$styleEnum,"description":"$styleDesc"},"text":{"type":"STRING","description":"Wajib jika kind='voiceover': naskah narasi voiceover yang akan diucapkan oleh Gemini TTS. Tag inline seperti <short pause>, <long pause>, <laugh>, <sigh>, <breath> boleh dipakai dan otomatis dibersihkan dari teks captions."},"deliveryStyle":{"type":"STRING","description":"Opsional khusus kind='voiceover': instruksi gaya bicara/pembawaan berkelanjutan lewat speechMetadata.style (mis. 'gaya gaul Indonesia santai, akrab, ekspresif, tempo conversational cepat' atau 'formal news anchor, tegas, tenang')."},"speechRate":{"type":"NUMBER","description":"Opsional khusus kind='voiceover': pengali tempo bicara (0.65-1.6, default normal ~1.0)."},"voiceName":{"type":"STRING","enum":["Kore","Puck","Charon","Fenrir","Aoede","Zephyr"],"description":"Karakter suara Gemini TTS untuk voiceover (default 'Kore')."},"durationSec":{"type":"NUMBER","description":"Durasi target detik untuk bgm/sfx (bgm 2-30 detik, default 8.0; sfx 0.14-1.5 detik)."},"targetPath":{"type":"STRING","description":"Opsional: path tujuan di workspace, mis. 'public/audio/bgm-custom.wav' atau 'public/audio/vo-intro.wav'."},"generateCaptionsTs":{"type":"BOOLEAN","description":"Default true untuk voiceover: otomatis buat/update 'src/remotion/captions.ts' berisi timing kata & frame."},"fps":{"type":"INTEGER","description":"FPS target untuk kalkulasi frame captions (default 30)."}},"required":["kind"]}""",
+            "Buat file audio stereo siap-pakai untuk video Remotion (`bgm` musik latar ritmis stereo, `sfx` efek suara komedi/berita/transisi/mekanik/dramatis, `ambience` room tone/hujan/mesin, atau `voiceover` narasi Gemini TTS dengan kontrol gaya bicara `deliveryStyle` + timing captions otomatis di `src/remotion/captions.ts`) dan simpan langsung ke `public/audio/` serta sinkronkan ke VM sebagai biner audio asli untuk `<Audio src={staticFile(...)} />`.",
+            """{"type":"OBJECT","properties":{"kind":{"type":"STRING","enum":["bgm","sfx","ambience","voiceover"],"description":"Jenis audio: 'bgm' (musik latar stereo loop), 'sfx' (efek suara singkat), 'ambience' (layer room tone/hujan/mesin), atau 'voiceover' (narasi suara AI TTS + subtitle timing)."},"style":{"type":"STRING","enum":$styleEnum,"description":"$styleDesc"},"text":{"type":"STRING","description":"Wajib jika kind='voiceover': naskah narasi voiceover yang akan diucapkan oleh Gemini TTS. Tag inline seperti <short pause>, <long pause>, <laugh>, <sigh>, <breath> boleh dipakai dan otomatis dibersihkan dari teks captions."},"deliveryStyle":{"type":"STRING","description":"Opsional khusus kind='voiceover': instruksi gaya bicara/pembawaan berkelanjutan lewat speechMetadata.style (mis. 'gaya gaul Indonesia santai, akrab, ekspresif, tempo conversational cepat' atau 'formal news anchor, tegas, tenang')."},"speechRate":{"type":"NUMBER","description":"Opsional khusus kind='voiceover': pengali tempo bicara (0.65-1.6, default normal ~1.0)."},"voiceName":{"type":"STRING","enum":["Kore","Puck","Charon","Fenrir","Aoede","Zephyr"],"description":"Karakter suara Gemini TTS untuk voiceover (default 'Kore')."},"durationSec":{"type":"NUMBER","description":"Durasi target detik untuk bgm/ambience/sfx (bgm 2-32 detik, default 16.0; ambience 2-30 detik, default 12.0; sfx 0.14-1.6 detik)."},"targetPath":{"type":"STRING","description":"Opsional: path tujuan di workspace, mis. 'public/audio/bgm-custom.wav', 'public/audio/amb-studio.wav', atau 'public/audio/vo-intro.wav'."},"generateCaptionsTs":{"type":"BOOLEAN","description":"Default true untuk voiceover: otomatis buat/update 'src/remotion/captions.ts' berisi timing kata & frame."},"fps":{"type":"INTEGER","description":"FPS target untuk kalkulasi frame captions (default 30)."}},"required":["kind"]}""",
         )
     }
 
@@ -261,6 +262,7 @@ internal object GenerateRemotionAudioTool : HarnessTool {
         val isVoiceover = kind in setOf("voiceover", "tts", "narration")
         val defaultStyle = when (kind) {
             "sfx" -> "whoosh"
+            "ambience", "room-tone", "ambient" -> "studio-air"
             "voiceover", "tts", "narration" -> "narration"
             else -> "tech-pulse"
         }
@@ -272,7 +274,14 @@ internal object GenerateRemotionAudioTool : HarnessTool {
             null
         }
         val rawTarget = args.optString("targetPath", "").trim().takeIf { it.isNotBlank() }
-        val durationSec = args.optDouble("durationSec", if (kind == "sfx") 0.55 else 8.0)
+        val durationSec = args.optDouble(
+            "durationSec",
+            when (kind) {
+                "sfx" -> 0.55
+                "ambience", "room-tone", "ambient" -> 12.0
+                else -> RemotionAudioGenerator.DEFAULT_BGM_DURATION_SEC
+            },
+        )
         val fps = args.optInt("fps", 30).coerceIn(15, 60)
         val generateCaptionsTs = args.optBoolean("generateCaptionsTs", isVoiceover)
 
@@ -367,14 +376,23 @@ internal object GenerateRemotionAudioTool : HarnessTool {
                 )
             }
             "sfx" -> {
-                ctx.onStatus("Mensintesis efek suara SFX ($style)…")
+                ctx.onStatus("Mensintesis efek suara SFX stereo ($style)…")
                 RemotionAudioGenerator.generateSfxTrack(
                     style = style,
                     targetPath = rawTarget,
                 )
             }
+            "ambience", "room-tone", "ambient" -> {
+                ctx.onStatus("Mensintesis layer ambience stereo ($style)…")
+                RemotionAudioGenerator.generateAmbienceTrack(
+                    style = style,
+                    durationSec = durationSec,
+                    targetPath = rawTarget,
+                    sampleRate = RemotionAudioGenerator.DEFAULT_SAMPLE_RATE,
+                )
+            }
             else -> {
-                ctx.onStatus("Mensintesis musik latar BGM ($style)…")
+                ctx.onStatus("Mensintesis musik latar BGM stereo ($style)…")
                 RemotionAudioGenerator.generateBgmTrack(
                     style = style,
                     durationSec = durationSec,

@@ -62,7 +62,8 @@ class ReanimateAdaptiveOverhaulTest {
         val bundle = RemotionAudioGenerator.getStarterAudioBundle()
         assertEquals(
             RemotionAudioGenerator.SUPPORTED_BGM_STYLES.size +
-                RemotionAudioGenerator.SUPPORTED_SFX_STYLES.size,
+                RemotionAudioGenerator.SUPPORTED_SFX_STYLES.size +
+                RemotionAudioGenerator.SUPPORTED_AMBIENCE_STYLES.size,
             bundle.size,
         )
         bundle.forEach { (path, dataUri) ->
@@ -261,7 +262,7 @@ class ReanimateAdaptiveOverhaulTest {
         val skill = GeminiSystemPrompts.buildReanimateSkill()
         assertTrue(skill.contains("VIDEO MENTAH SUDAH DILAMPIRKAN"))
         assertTrue(skill.contains("src/remotion/audioCatalog.ts"))
-        assertTrue(skill.contains("39 ASET SIAP PAKAI"))
+        assertTrue(skill.contains("58 ASET STEREO SIAP PAKAI"))
         assertTrue(skill.contains("autoDetectStyleArchetype"))
         assertTrue(skill.contains("true `<Freeze>`"))
 

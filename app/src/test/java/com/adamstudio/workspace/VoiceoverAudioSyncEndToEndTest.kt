@@ -494,9 +494,19 @@ class VoiceoverAudioSyncEndToEndTest {
                 "import { makeTransform, rotate, scale, translate } from '@remotion/animation-utils';",
                 "const scale = (v) => 'scale(' + v + ')'; const translate = (x, y) => 'translate(' + x + 'px,' + y + 'px)'; const rotate = (d) => 'rotate(' + d + 'deg)'; const makeTransform = (arr) => arr.join(' ');",
             )
+            .replace("from './director/directorPalette';", "from './director/directorPalette.ts';")
+            .replace("from './director/directorArc';", "from './director/directorArc.ts';")
 
         val tmpDir = java.nio.file.Files.createTempDirectory("adam-vo-snap-").toFile()
         try {
+            listOf(
+                "src/remotion/director/directorPalette.ts" to "director/directorPalette.ts",
+                "src/remotion/director/directorArc.ts" to "director/directorArc.ts",
+            ).forEach { (wsRel, outRel) ->
+                val outFile = File(tmpDir, outRel)
+                outFile.parentFile?.mkdirs()
+                outFile.writeText(ws.files.getValue(wsRel).content)
+            }
             File(tmpDir, "director.ts").writeText(directorTs)
             val runner = File(tmpDir, "check_timeline.mjs")
             runner.writeText(

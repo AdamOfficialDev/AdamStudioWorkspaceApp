@@ -278,6 +278,16 @@ class ReanimateAdaptiveStyleEngineTest {
                     "import { makeTransform, rotate, scale, translate } from '@remotion/animation-utils';",
                     "const scale = (v) => `scale(\${v})`; const translate = (x, y) => `translate(\${x}px,\${y}px)`; const rotate = (d) => `rotate(\${d}deg)`; const makeTransform = (arr) => arr.join(' ');",
                 )
+                .replace("from './director/directorPalette';", "from './director/directorPalette.ts';")
+                .replace("from './director/directorArc';", "from './director/directorArc.ts';")
+            listOf(
+                "src/remotion/director/directorPalette.ts" to "director/directorPalette.ts",
+                "src/remotion/director/directorArc.ts" to "director/directorArc.ts",
+            ).forEach { (wsRel, outRel) ->
+                val outFile = java.io.File(tmpDir, outRel)
+                outFile.parentFile?.mkdirs()
+                outFile.writeText(ws.files.getValue(wsRel).content)
+            }
             val directorFile = java.io.File(tmpDir, "director.ts")
             directorFile.writeText(patched)
 

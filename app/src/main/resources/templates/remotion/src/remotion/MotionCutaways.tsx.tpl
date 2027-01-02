@@ -33,6 +33,12 @@ import {
   DEFAULT_OFFICIAL_AI_CTA_TAGLINE,
 } from './types';
 
+export {
+  buildSharedLiquidGlassStyle,
+  computeSheenTravelPercent,
+  computeSteppedFrame,
+} from './cutaways/cutawayShared';
+
 export interface CustomCutawayProps {
   scene: EdlCutawayScene;
   durationInFrames: number;

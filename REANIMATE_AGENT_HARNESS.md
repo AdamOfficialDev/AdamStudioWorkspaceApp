@@ -612,9 +612,9 @@ Jika digunakan di luar Adam Studio, petakan tool berikut ke ekuivalen di lingkun
 |---|---|---|---|
 | `emergent_ask_clarification` | Tanya 1× `video_layout_mode` | `type: "single"`, opsi `standard`/`social` | Ajukan pertanyaan pilihan tunggal ke user lalu tunggu balasan |
 | `emergent_plan` | Simpan kontrak desain & task | `action: "set"\|"update_task"`, `designContract`, `filesContract` | Tulis checklist/plan singkat di respon atau `PLAN.md` |
-| `workspace_init_project` | Scaffold Remotion `4.0.450` | `template: "remotion"`, `projectTitle`, `extraDependencies` | Generate struktur folder + `package.json` + starter WAV |
-| `generate_remotion_audio` | Buat audio BGM/SFX/Voiceover TTS + `captions.ts` | `kind`, `style`, `text`, `deliveryStyle`, `speechRate`, `voiceName`, `durationSec`, `targetPath`, `generateCaptionsTs`, `fps` | Skrip sintetis WAV (BGM/SFX) atau Gemini TTS chunked (`speechMetadata.style`) + alignment `faster-whisper` |
-| `sandbox_video_clipper` | Pipeline video mentah (11 aksi) | `action`: `list_attachments`, `upload_attachment`, `list_vm_media`, `probe`, `detect_scenes`, `analyze_audio_beats`, `track_faces`, `precomposite_grid`, `isolate_subject`, `transcribe`, `cut_clip` | CLI `ffprobe`, `ffmpeg` (`silencedetect`, `loudnorm`, CFR 30fps, LUT `.cube`, `audioFx`), `faster-whisper`, `scenedetect`, `mediapipe` |
+| `workspace_init_project` | Scaffold Remotion `4.0.450` | `template: "remotion"`, `projectTitle`, `extraDependencies` | Generate struktur folder + `package.json` + 58 starter WAV stereo (12 BGM + 42 SFX + 4 ambience) |
+| `generate_remotion_audio` | Buat audio BGM/SFX/Ambience stereo atau Voiceover TTS + `captions.ts` | `kind` (`bgm\|sfx\|ambience\|voiceover`), `style`, `text`, `deliveryStyle`, `speechRate`, `voiceName`, `durationSec`, `targetPath`, `generateCaptionsTs`, `fps` | Skrip sintetis WAV stereo 44.1 kHz (BGM 12–16s, SFX comedy/mechanical, ambience room tone) atau Gemini TTS chunked (`speechMetadata.style`) + alignment `faster-whisper` |
+| `sandbox_video_clipper` | Pipeline video mentah (11 aksi) | `action`: `list_attachments`, `upload_attachment`, `list_vm_media`, `probe`, `detect_scenes`, `analyze_audio_beats`, `track_faces`, `precomposite_grid`, `isolate_subject`, `transcribe`, `cut_clip` | CLI `ffprobe`, `ffmpeg` (`silencedetect`, 2-pass linear `loudnorm`, CFR 30fps, LUT `.cube` HSL `skin_protect`, `audioFx`), `faster-whisper`, `scenedetect`, `mediapipe` |
 | `sandbox_install_packages` | Pasang paket Tier-2 on-demand | daftar paket npm/pip | `npm install <pkg>` / `pip install <pkg>` |
 | `sandbox_start_preview` | Jalankan Web Player (`@remotion/player`) | port (default `5173`) | `npm run dev` atau `npm run studio` |
 | `workspace_verify_project` | Verifikasi TypeScript & Vite build | `checkType: "all"` | `npx tsc -p tsconfig.app.json --noEmit && npm run build` |
@@ -626,13 +626,20 @@ Jika digunakan di luar Adam Studio, petakan tool berikut ke ekuivalen di lingkun
 - **`detect_scenes`**: `threshold` (`5..90`, default `27`), `minSceneLenSec` (default `0.6`).
 - **`track_faces`**: `sampleFps` (`1..10`, default `3.0`), `minConfidence` (`0.15..0.95`, default `0.5`), `emaAlpha` (`0.05..1.0`, default `0.24`), `deadzoneX` (`0..0.25`, default `0.045`), `deadzoneY` (`0..0.25`, default `0.06`), `sceneCutTimesSec` (`number[]`).
 - **`transcribe`**: `model` (`tiny|base|small|medium|large-v3-turbo`, default `small`), `language` (ISO opsional), `initialPrompt`, `proofreadWithAi` (default `true`), `censorProfanity` (default `true`, sensor parsial 1–2 `*` berbasis konteks Gemini), `writeCaptionsTs`, `shiftByStartSec`, `targetCaptionsPath` (default `src/remotion/captions.ts`).
-- **`cut_clip`**: `outputName` (di `public/clips/`), `segments` (`{startSec, endSec}[]`), `trimSilences`, `fps` (default `30`), `normalizeLoudness` (default `true`), `targetLufs` (default `-14`), `makeProxy` (default `true`), `maxWidth` (`320..3840`), `lutPreset` (24 preset `.cube`), `lutIntensity` (`0..1`), `audioFx` (16 preset), `videoFilterPreset` (20 preset), `lookPreset` (16 look), `flipH`, `flipV`, `rotateDeg` (`0/90/180/270/-90`), `vignette` (`0..1`), `denoiseVideo`, `fadeInSec`, `fadeOutSec`, `reverse`, `blurBackdropFill` (`targetWidth`/`targetHeight` default `1080×1920`).
+- **`cut_clip`**: `outputName` (di `public/clips/`), `segments` (`{startSec, endSec}[]`), `trimSilences`, `fps` (default `30`), `normalizeLoudness` (default `true`, **2-pass linear EBU R128 `loudnorm`** dengan fallback aman), `targetLufs` (default `-14`), `makeProxy` (default `true`), `maxWidth` (`320..3840`), `lutPreset` (24 preset `.cube` dengan HSL `skinProtect` / `_skin_mask`), `lutIntensity` (`0..1`), `audioFx` (16 preset), `videoFilterPreset` (20 preset), `lookPreset` (16 look), `flipH`, `flipV`, `rotateDeg` (`0/90/180/270/-90`), `vignette` (`0..1`), `denoiseVideo`, `fadeInSec`, `fadeOutSec`, `reverse`, `blurBackdropFill` (`targetWidth`/`targetHeight` default `1080×1920`).
 - **`extract_frame`**: snapshot frame JPG/PNG via FFmpeg (`timesSec[]` maks 24, `imageFormat`, `maxWidth`) ke `public/assets/`.
 - **`export_gif`**: ekspor GIF loop tajam berbasis `palettegen`/`paletteuse` (`startSec`, `endSec`, `gifWidth`, `gifFps`) ke `public/clips/`.
 - **`stabilize_clip`**: stabilisasi video goyang 1-pass menggunakan FFmpeg `deshake` (+ proxy opsional) ke `public/clips/`.
 - **`analyze_audio_beats`**: analisis spectral flux onset + BPM (60–190 BPM) + kontur RMS untuk `beatMarkersSec`.
 - **`precomposite_grid`**: pra-komposit `grid-2`/`grid-3` dari kotak wajah `faces[]` untuk sumber multi-speaker.
 - **`isolate_subject`**: segmentasi foreground (MediaPipe Selfie Segmenter) ke WebM alpha VP9 `yuva420p` + proxy 480px untuk `foregroundMaskPath` / layer `behind-subject`.
+
+### Kapabilitas Studio Timeline, Optical FX & Pure-Remotion Explainer
+- **Audio Timeline (`edl/edlAudio.ts`)**: `bgmDrops` (silence before impact), `bgmSegments` (pergantian mood BGM per babak), `ambienceTrack` (track `<Audio>` ambience/room tone ke-3), `bgmVolumeKeyframes`, dan `preserveAudioOnRamp` (menjaga audio pitch-preserved saat speed ramp).
+- **Keyframe & Motion (`edl/edlKeyframes.ts`)**: kurva cubic-bezier (termasuk overshoot/elastic) per-properti (`cameraKeyframes`: `x`, `y`, `scale`, `rotate`, `opacity`, `exposure`) + transisi A/B dual-video bergerak (outgoing clip tetap memutar video aktif, bukan `<Freeze frame={0}>`).
+- **26 Optical Hero FX (`compositor/OpticalFxOverlay.tsx`)**: termasuk 6 efek optik baru CPU-safe (`halation-glow`, `chromatic-aberration`, `motion-blur-echo`, `light-leak-warm`, `film-grain-organic`, `glitch-displacement`) berbasis bentuk SVG berlapis tanpa `blur()`, `backdropFilter`, atau `mixBlendMode`.
+- **8 Expressive SVG Motion Stickers (`GenreOverlays.tsx`)**: ilustrasi SVG dengan squash-and-stretch entrance, ink outline, burst rays, dan slanted ribbon label (`fire`, `check`, `alert`, `laugh`, `sparkle`, `arrow-up`, `star`, `mindblown`).
+- **Pure-Remotion Explainer & Arc (`scenes/StoryboardEngine.tsx`, `explainer/EngineeringPrimitives.tsx`, `director/directorArc.ts`, `director/directorPalette.ts`)**: timeline N-scene fleksibel (`intro`, `problem`, `cutaway`, `compare`, `zoom-detail`, `diagram`, `recap`, `cta`, `custom`), primitive diagram mekanik (`DiagramCameraRig`, `CutawayPeel`, `RotatingAssembly`, `ParticleFlowSystem`, `ForceArrowAndGauge`, `TrackedCalloutLine`, `WashingMachineExplainerDemo`), deteksi emosi per-segmen (`planEmotionalArcSegments`), dan validator warna ketat (`validateScenePalette`, `validateContrastGradient`).
 
 ---
 
@@ -646,7 +653,7 @@ Berdasarkan `VerificationGateTracker.kt`, sebelum mengklaim tugas selesai:
    - [ ] `layoutMode` sudah dikunci (`standard` simetris penuh atau `social` safe-zone portrait) — tidak bertanya ulang pada revisi.
    - [ ] Tidak ada file `LOCKED_REANIMATE_SHELL_PATHS` yang diubah tanpa izin eksplisit user.
    - [ ] Semua ekspor `src/remotion/types.ts` utuh.
-   - [ ] Solid-first (default tanpa gradasi; maks. 2 warna harmonis), tidak ada blur CSS/SVG/backdropFilter di `src/remotion/*`.
+   - [ ] Anggaran warna ketat (`strict_color_budget`): **maks. 3 warna unik per scene** (1 dominan + 1 aksen kontras tinggi + 1 netral/background). Solid-first default; jika gradasi dipakai, **maks. 2 stop kontras tinggi** (tolak gradasi keruh dark-to-dark atau 3+ stop rainbow). Tidak ada `blur(`, `backdropFilter`, atau `mixBlendMode` di `src/remotion/*`.
    - [ ] Hanya menganimasikan `transform` & `opacity`; tidak ada hardcode koordinat HUD/caption di luar `layout.ts`.
    - [ ] Hanya 1 Unified Audio HUD bar (tidak ada duplikat waveform/`TIME` di `scenes/*.tsx`).
    - [ ] Semua `<Audio>` dibungkus `<Sequence from durationInFrames>` dengan micro-fade `volume={(f) => ...}`.

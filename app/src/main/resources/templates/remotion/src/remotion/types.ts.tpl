@@ -33,6 +33,11 @@ export type MainVideoProps = {
   showWaveform: boolean;
   activeClipId?: string;
   useProxy?: boolean;
+  ambienceTrack?: import('./edl').EdlAmbienceTrack;
+  bgmDrops?: import('./edl').EdlBgmDrop[];
+  bgmSegments?: import('./edl').EdlBgmSegment[];
+  bgmVolumeKeyframes?: import('./edl').EdlAudioKeyframe[];
+  storyboard?: readonly import('./scenes/StoryboardEngine').StoryboardSceneSpec[];
 }
 
 export const DEFAULT_OFFICIAL_AI_CTA_HANDLE = '@adamofficialai';

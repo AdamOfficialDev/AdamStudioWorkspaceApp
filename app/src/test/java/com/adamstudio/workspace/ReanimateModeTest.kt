@@ -165,7 +165,8 @@ class ReanimateModeTest {
         assertTrue(createdPaths.contains("src/remotion/fonts.ts"))
         val expectedTracks =
             RemotionAudioGenerator.SUPPORTED_BGM_STYLES.size +
-                RemotionAudioGenerator.SUPPORTED_SFX_STYLES.size
+                RemotionAudioGenerator.SUPPORTED_SFX_STYLES.size +
+                RemotionAudioGenerator.SUPPORTED_AMBIENCE_STYLES.size
         assertEquals(expectedTracks, com.adamstudio.workspace.data.remote.listRemotionAudioTracks(ws.files).size)
         val comps = com.adamstudio.workspace.data.remote.parseRemotionCompositions(ws.files)
         assertTrue(comps.any { it.id == "MainVideo" })

@@ -69,6 +69,7 @@ import {
   buildLiquidGlassStyle,
   type CustomCutawayProps,
 } from './MotionCutaways';
+import { OpticalFxOverlay } from './compositor/OpticalFxOverlay';
 import { getSceneStageStyle, getVideoLayoutMetrics } from './layout';
 import type { VideoGenreProfile, VideoLayoutMode } from './types';
 
@@ -494,7 +495,15 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const videoEffects = clip.videoEffects ?? [];
   const zoomEvents = clip.zoomEvents ?? [];
   const colorGradeFilter = resolveColorGradeFilter(clip.colorGrade);
-  const combinedVideoFilter = combineCssFilters(colorGradeFilter, videoFxState.filterCss);
+  const exposureFilter =
+    typeof camera.exposure === 'number' && Number.isFinite(camera.exposure) && Math.abs(camera.exposure - 1) > 0.01
+      ? `brightness(${camera.exposure.toFixed(2)})`
+      : undefined;
+  const combinedVideoFilter = combineCssFilters(colorGradeFilter, exposureFilter, videoFxState.filterCss);
+  const cameraOpacity =
+    typeof camera.opacity === 'number' && Number.isFinite(camera.opacity)
+      ? Math.max(0, Math.min(1, camera.opacity))
+      : 1;
   const tintHex = clip.colorGrade?.tintHex?.trim();
   const tintOpacity = Math.max(0, Math.min(0.45, clip.colorGrade?.tintOpacity ?? 0));
   const gradeVignette = Math.max(0, Math.min(0.85, clip.colorGrade?.vignette ?? 0));
@@ -527,6 +536,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
         style={{
           transform: buildCameraTransform(camera),
           transformOrigin: 'center center',
+          opacity: cameraOpacity,
         }}
       >
         {(() => {
@@ -816,6 +826,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               seg.transitionDurationSec,
             );
             const segHasSpeedRamp = isDynamicSpeedRampSegment(seg);
+            const keepRampAudio = clip.preserveAudioOnRamp !== false;
             const segVol =
               muted || seg.muted || videoFxState.isFrozen || hasAnyAudioOverlap || segHasSpeedRamp
                 ? 0
@@ -843,16 +854,16 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                   ? prevSeg.proxyPath
                   : prevSeg.sourcePath;
               const prevSrcUrl = resolveEdlMediaSrc(prevMediaPath);
-              const prevHoldLocalFrame = Math.max(0, prevItem.durationInFrames - 1);
-              const prevHoldSourceOffset = isDynamicSpeedRampSegment(prevSeg)
-                ? resolveEdlSegmentSourceFrameOffset(prevItem, prevHoldLocalFrame, fps)
-                : Math.max(0, Math.round(prevHoldLocalFrame * prevItem.playbackRate));
-              const prevHoldTrimBefore = prevItem.trimBeforeFrames + prevHoldSourceOffset;
-              const prevHoldLocalTimeSec = resolveEdlSegmentSourceTimeSec(
-                prevItem,
-                prevHoldLocalFrame,
-                fps,
-              );
+              const prevEndLocalFrame = Math.max(0, prevItem.durationInFrames - 1);
+              const prevEndSourceOffset = isDynamicSpeedRampSegment(prevSeg)
+                ? resolveEdlSegmentSourceFrameOffset(prevItem, prevEndLocalFrame, fps)
+                : Math.max(0, Math.round(prevEndLocalFrame * prevItem.playbackRate));
+              const prevTailTrimBefore = prevItem.trimBeforeFrames + prevEndSourceOffset;
+              const prevLocalOffset = Math.max(0, Math.min(txFrames, frame - item.fromFrame));
+              const prevMovingTimeSec =
+                resolveEdlSegmentSourceTimeSec(prevItem, prevEndLocalFrame, fps) +
+                (prevLocalOffset / Math.max(1, fps)) * prevItem.playbackRate;
+              // True dual-video A/B moving transition: outgoing clip keeps playing forward during overlap window
               outgoingUnderlayNode = (
                 <Sequence
                   key={`${segKey}-tx-out`}
@@ -860,24 +871,49 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                   durationInFrames={txFrames}
                   premountFor={Math.round(fps * 1.0)}
                 >
-                  <Freeze frame={0}>
-                    <AbsoluteFill style={{ pointerEvents: 'none' }}>
-                      {renderSegmentMediaContent(
-                        prevItem,
-                        prevSrcUrl,
-                        prevHoldLocalTimeSec,
-                        0,
-                        `${segKey}-tx-out`,
-                        prevHoldTrimBefore,
-                      )}
-                    </AbsoluteFill>
-                  </Freeze>
+                  <AbsoluteFill style={{ pointerEvents: 'none' }}>
+                    {renderSegmentMediaContent(
+                      prevItem,
+                      prevSrcUrl,
+                      prevMovingTimeSec,
+                      0,
+                      `${segKey}-tx-out`,
+                      prevTailTrimBefore,
+                    )}
+                  </AbsoluteFill>
                 </Sequence>
               );
             }
+            const rampAudioNode =
+              segHasSpeedRamp && keepRampAudio && !muted && !seg.muted && !videoFxState.isFrozen ? (
+                <Sequence
+                  key={`${segKey}-ramp-audio`}
+                  from={item.fromFrame}
+                  durationInFrames={item.durationInFrames}
+                  premountFor={Math.round(fps * 0.5)}
+                >
+                  <Audio
+                    src={srcUrl}
+                    trimBefore={item.trimBeforeFrames}
+                    playbackRate={item.playbackRate}
+                    volume={(f) => {
+                      const baseVol = Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
+                      const fadeIn = interpolate(f, [0, 3], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+                      const fadeOut = interpolate(
+                        f,
+                        [Math.max(1, item.durationInFrames - 4), item.durationInFrames],
+                        [1, 0],
+                        { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                      );
+                      return baseVol * fadeIn * fadeOut;
+                    }}
+                  />
+                </Sequence>
+              ) : null;
             return (
               <React.Fragment key={segKey}>
                 {outgoingUnderlayNode}
+                {rampAudioNode}
                 <Sequence
                   from={item.fromFrame}
                   durationInFrames={item.durationInFrames}
@@ -1263,7 +1299,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
         );
       })}
 
-      {/* Layer 3 — Time-Ranged Video FX, Beat FX & Dynamic Kinetic Overlays */}
+      {/* Layer 3 — Optical Hero FX, Time-Ranged Video FX, Beat FX & Dynamic Kinetic Overlays */}
+      <OpticalFxOverlay fxState={videoFxState} width={width} height={height} />
       {videoEffects.map((eff, idx) => {
         const fromF = Math.max(0, Math.round(eff.fromSec * fps));
         const durF = Math.max(2, Math.round(eff.durationSec * fps));

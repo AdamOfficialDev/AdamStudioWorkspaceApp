@@ -176,10 +176,12 @@ class ReanimateProComprehensiveVerificationTest {
                 .getJSONArray("enum"),
         )
         assertEquals(
-            RemotionAudioGenerator.SUPPORTED_BGM_STYLES + RemotionAudioGenerator.SUPPORTED_SFX_STYLES,
+            RemotionAudioGenerator.SUPPORTED_BGM_STYLES +
+                RemotionAudioGenerator.SUPPORTED_SFX_STYLES +
+                RemotionAudioGenerator.SUPPORTED_AMBIENCE_STYLES,
             audioStyles,
         )
-        assertEquals(39, audioStyles.size)
+        assertEquals(58, audioStyles.size)
 
         val lutTs = ws.files.getValue("src/remotion/lutCatalog.ts").content
         for (id in RemotionLutCatalog.SUPPORTED_LUT_IDS) {

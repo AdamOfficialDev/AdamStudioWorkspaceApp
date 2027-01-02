@@ -107,6 +107,7 @@ object ReanimateEditorialGuard {
             "repeated_titles",
             "unsynced_grid_mask",
             "low_finishing_variation",
+            "strict_color_budget",
         )
         val advisories = mutableListOf<String>()
         var deductions = 0
@@ -221,10 +222,20 @@ object ReanimateEditorialGuard {
             deductions += 20
         }
 
-        // Guard against noisy false positives on a single very short clip with no grid issue
+        // 7. Strict 2-stop high-contrast gradient budget check (flags 3+ stop / muddy dark-to-dark gradients)
+        val gradientIssues = auditGradientStrings(cleanedEdl)
+        if (gradientIssues.isNotEmpty()) {
+            gradientIssues.take(3).forEach { msg ->
+                advisories.add(msg)
+            }
+            deductions += (gradientIssues.size * 5).coerceAtMost(15)
+        }
+
+        // Guard against noisy pacing false positives on a single very short clip with no grid/gradient issues
         val maxDur = clipBlocks.maxOfOrNull { estimateClipDurationSec(it) } ?: 0.0
         if (clipBlocks.size == 1 && maxDur > 0.0 && maxDur < MIN_CLIP_DURATION_FOR_PACING_SEC &&
-            !hasUnsyncedGridMask(cleanedEdl, clipCompositorContent)
+            !hasUnsyncedGridMask(cleanedEdl, clipCompositorContent) &&
+            gradientIssues.isEmpty()
         ) {
             return EditorialAuditReport(
                 clipCount = clipBlocks.size,
@@ -609,6 +620,48 @@ object ReanimateEditorialGuard {
             i++
         }
         return result
+    }
+
+    private val GRADIENT_CALL_RX = Regex("""(?:linear|radial)-gradient\(([^)]+)\)""", RegexOption.IGNORE_CASE)
+    private val HEX_STOP_RX = Regex("""#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b""")
+
+    internal fun auditGradientStrings(source: String): List<String> {
+        val issues = mutableListOf<String>()
+        for (match in GRADIENT_CALL_RX.findAll(source)) {
+            val body = match.groupValues.getOrNull(1).orEmpty()
+            val stops = HEX_STOP_RX.findAll(body).map { it.value.lowercase(Locale.US) }.toList()
+            if (stops.size >= 3) {
+                issues.add(
+                    "Gradient memakai ${stops.size} stop warna (${stops.take(4).joinToString(" -> ")}). Patuhi batas maksimal 2 stop kontras tinggi (tanpa gradasi pelangi 3+ warna).",
+                )
+            } else if (stops.size == 2) {
+                val l1 = hexRelativeLuminance(stops[0])
+                val l2 = hexRelativeLuminance(stops[1])
+                val contrast = (max(l1, l2) + 0.05) / (kotlin.math.min(l1, l2) + 0.05)
+                val delta = kotlin.math.abs(l1 - l2)
+                if (contrast < 3.0 && delta < 0.22) {
+                    issues.add(
+                        "Gradient '${stops[0]} -> ${stops[1]}' berkontras rendah (${String.format(Locale.US, "%.2f", contrast)}:1). Hindari gradasi gelap-ke-gelap/kusam; pakai warna solid atau 2 stop kontras tinggi.",
+                    )
+                }
+            }
+        }
+        return issues
+    }
+
+    private fun hexRelativeLuminance(hex: String): Double {
+        val clean = hex.removePrefix("#")
+        val full = if (clean.length == 3) {
+            "${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}"
+        } else {
+            clean.padEnd(6, '0').take(6)
+        }
+        val r = full.substring(0, 2).toInt(16) / 255.0
+        val g = full.substring(2, 4).toInt(16) / 255.0
+        val b = full.substring(4, 6).toInt(16) / 255.0
+        fun lin(c: Double): Double =
+            if (c <= 0.04045) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
     }
 
     private fun formatSec(value: Double): String = String.format(Locale.US, "%.1f", value)

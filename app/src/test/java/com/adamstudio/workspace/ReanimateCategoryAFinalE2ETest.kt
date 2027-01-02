@@ -68,6 +68,17 @@ class ReanimateCategoryAFinalE2ETest {
                     "import { makeTransform, rotate, scale, translate } from '@remotion/animation-utils';",
                     "const scale = (v) => `scale(\${v})`; const translate = (x, y) => `translate(\${x}px,\${y}px)`; const rotate = (d) => `rotate(\${d}deg)`; const makeTransform = (arr) => arr.join(' ');",
                 )
+                .replace("from './director/directorPalette';", "from './director/directorPalette.ts';")
+                .replace("from './director/directorArc';", "from './director/directorArc.ts';")
+            val scaffolded = scaffoldRemotionFiles()
+            listOf(
+                "src/remotion/director/directorPalette.ts" to "director/directorPalette.ts",
+                "src/remotion/director/directorArc.ts" to "director/directorArc.ts",
+            ).forEach { (wsRel, outRel) ->
+                val outFile = File(tmpDir, outRel)
+                outFile.parentFile?.mkdirs()
+                outFile.writeText(scaffolded.getValue(wsRel), StandardCharsets.UTF_8)
+            }
             File(tmpDir, "director.ts").writeText(patched, StandardCharsets.UTF_8)
             val runner = File(tmpDir, "run.mjs")
             runner.writeText(runnerJs, StandardCharsets.UTF_8)

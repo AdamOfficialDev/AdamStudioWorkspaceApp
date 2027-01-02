@@ -1,6 +1,6 @@
 import type { VideoGenreProfile } from './types';
 
-export type AudioLibraryKind = 'bgm' | 'sfx';
+export type AudioLibraryKind = 'bgm' | 'sfx' | 'ambience';
 
 export interface PrebundledAudioEntry {
   id: string;
@@ -12,7 +12,7 @@ export interface PrebundledAudioEntry {
 }
 
 /**
- * Complete pre-bundled local audio kit scaffolded under `public/audio/`.
+ * Complete pre-bundled local stereo audio kit scaffolded under `public/audio/`.
  * Every entry is immediately playable via `staticFile(entry.path)` with zero
  * network dependency and zero extra generation rounds.
  */
@@ -143,11 +143,34 @@ export const PREBUNDLED_SFX_LIBRARY: readonly PrebundledAudioEntry[] = [
   { id: 'clock-tick', kind: 'sfx', path: 'audio/sfx-clock-tick.wav', label: 'Clock Tick', genres: ['storytelling', 'cinematic', 'politics-news'], mood: 'Crisp suspense countdown tick' },
   { id: 'level-up', kind: 'sfx', path: 'audio/sfx-level-up.wav', label: 'Level Up', genres: ['education', 'meme', 'product-promo'], mood: 'Ascending 4-note achievement chime' },
   { id: 'error-buzz', kind: 'sfx', path: 'audio/sfx-error-buzz.wav', label: 'Error Buzz', genres: ['meme', 'education', 'screencast-demo'], mood: 'Double low buzzer for wrong answer / myth' },
+  { id: 'sad-trombone', kind: 'sfx', path: 'audio/sfx-sad-trombone.wav', label: 'Sad Trombone', genres: ['meme', 'comedy-podcast'], mood: 'Classic descending brass fail cue' },
+  { id: 'slide-whistle', kind: 'sfx', path: 'audio/sfx-slide-whistle.wav', label: 'Slide Whistle', genres: ['meme', 'comedy-podcast'], mood: 'Playful rising/falling comedy whistle' },
+  { id: 'boing', kind: 'sfx', path: 'audio/sfx-boing.wav', label: 'Boing', genres: ['meme', 'comedy-podcast'], mood: 'Bouncy cartoon spring reaction' },
+  { id: 'crowd-laugh', kind: 'sfx', path: 'audio/sfx-crowd-laugh.wav', label: 'Crowd Laugh', genres: ['meme', 'comedy-podcast', 'podcast'], mood: 'Warm studio chuckle reaction burst' },
+  { id: 'crickets', kind: 'sfx', path: 'audio/sfx-crickets.wav', label: 'Crickets', genres: ['meme', 'comedy-podcast'], mood: 'Awkward silence cricket chirps' },
+  { id: 'slap', kind: 'sfx', path: 'audio/sfx-slap.wav', label: 'Slap', genres: ['meme', 'comedy-podcast'], mood: 'Sharp punchy comedy impact snap' },
+  { id: 'awkward-silence', kind: 'sfx', path: 'audio/sfx-awkward-silence.wav', label: 'Awkward Silence', genres: ['meme', 'comedy-podcast', 'podcast'], mood: 'Subtle tense hush + glass ring sting' },
+  { id: 'motor-hum', kind: 'sfx', path: 'audio/sfx-motor-hum.wav', label: 'Motor Hum', genres: ['education', 'explainer-tech'], mood: 'Electric motor / drum spin-up hum' },
+  { id: 'gear-click', kind: 'sfx', path: 'audio/sfx-gear-click.wav', label: 'Gear Click', genres: ['education', 'explainer-tech'], mood: 'Precision ratchet / mechanical gear click' },
+  { id: 'water-flow', kind: 'sfx', path: 'audio/sfx-water-flow.wav', label: 'Water Flow', genres: ['education', 'explainer-tech', 'calm-aesthetic'], mood: 'Running water stream & subtle droplets' },
+  { id: 'bubble-pop', kind: 'sfx', path: 'audio/sfx-bubble-pop.wav', label: 'Bubble Pop', genres: ['education', 'meme', 'explainer-tech'], mood: 'Crisp soap/liquid bubble pop' },
+  { id: 'solenoid-click', kind: 'sfx', path: 'audio/sfx-solenoid-click.wav', label: 'Solenoid Click', genres: ['education', 'explainer-tech'], mood: 'Electromechanical relay/valve snap' },
+  { id: 'steam-hiss', kind: 'sfx', path: 'audio/sfx-steam-hiss.wav', label: 'Steam Hiss', genres: ['education', 'explainer-tech', 'cinematic'], mood: 'Pressurized steam / air release hiss' },
+  { id: 'hydraulic-whoosh', kind: 'sfx', path: 'audio/sfx-hydraulic-whoosh.wav', label: 'Hydraulic Whoosh', genres: ['education', 'explainer-tech', 'cinematic'], mood: 'Heavy mechanical piston sweep' },
+  { id: 'electric-spark', kind: 'sfx', path: 'audio/sfx-electric-spark.wav', label: 'Electric Spark', genres: ['explainer-tech', 'education', 'meme'], mood: 'Crisp electrical arc/spark zap' },
+];
+
+export const PREBUNDLED_AMBIENCE_LIBRARY: readonly PrebundledAudioEntry[] = [
+  { id: 'studio-air', kind: 'ambience', path: 'audio/amb-studio-air.wav', label: 'Studio Air', genres: ['podcast', 'education', 'politics-news'], mood: 'Clean subtle room tone bed' },
+  { id: 'warm-room', kind: 'ambience', path: 'audio/amb-warm-room.wav', label: 'Warm Room', genres: ['podcast', 'storytelling', 'motivation'], mood: 'Intimate low warm room ambience' },
+  { id: 'soft-rain', kind: 'ambience', path: 'audio/amb-soft-rain.wav', label: 'Soft Rain', genres: ['cinematic', 'calm-aesthetic', 'storytelling'], mood: 'Gentle stereo rainfall bed' },
+  { id: 'mechanical-bed', kind: 'ambience', path: 'audio/amb-mechanical-bed.wav', label: 'Mechanical Bed', genres: ['education', 'explainer-tech'], mood: 'Steady quiet appliance/turbine hum' },
 ];
 
 export const AUDIO_LIBRARY_CATALOG: readonly PrebundledAudioEntry[] = [
   ...PREBUNDLED_BGM_LIBRARY,
   ...PREBUNDLED_SFX_LIBRARY,
+  ...PREBUNDLED_AMBIENCE_LIBRARY,
 ];
 
 export function resolveRecommendedBgmPath(genre?: VideoGenreProfile | string): string {
@@ -185,4 +208,19 @@ export function resolveRecommendedSfxPath(name: string): string {
   const clean = name.trim().toLowerCase();
   const hit = PREBUNDLED_SFX_LIBRARY.find((e) => e.id === clean);
   return hit ? hit.path : 'audio/sfx-pop.wav';
+}
+
+export function resolveRecommendedAmbiencePath(genre?: VideoGenreProfile | string): string {
+  switch ((genre ?? '').toLowerCase()) {
+    case 'cinematic':
+    case 'storytelling':
+    case 'calm-aesthetic':
+      return 'audio/amb-soft-rain.wav';
+    case 'explainer-tech':
+      return 'audio/amb-mechanical-bed.wav';
+    case 'motivation':
+      return 'audio/amb-warm-room.wav';
+    default:
+      return 'audio/amb-studio-air.wav';
+  }
 }

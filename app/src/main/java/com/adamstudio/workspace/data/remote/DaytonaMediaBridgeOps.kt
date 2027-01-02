@@ -1088,9 +1088,34 @@ def _scurve(x, strength):
     s = x * x * (3.0 - 2.0 * x)
     return x * (1.0 - strength) + s * strength
 
+def _skin_mask(r, g, b):
+    mx = max(r, g, b)
+    mn = min(r, g, b)
+    delta = mx - mn
+    if delta < 0.04:
+        return 0.0
+    l = 0.5 * (mx + mn)
+    sat = delta / max(1e-6, (2.0 - mx - mn) if l > 0.5 else (mx + mn))
+    if mx == r:
+        hue = (((g - b) / delta) % 6.0) * 60.0
+    elif mx == g:
+        hue = (((b - r) / delta) + 2.0) * 60.0
+    else:
+        hue = (((r - g) / delta) + 4.0) * 60.0
+    if hue < 0.0:
+        hue += 360.0
+    hd = abs(hue - 28.0)
+    if hd > 26.0:
+        return 0.0
+    hw = max(0.0, min(1.0, 1.0 - hd / 26.0))
+    sw = max(0.0, min(1.0, 1.0 - abs(sat - 0.36) / 0.36))
+    lw = max(0.0, min(1.0, 1.0 - abs(l - 0.56) / 0.42))
+    return hw * hw * sw * lw
+
 def generate_builtin_cube(spec, intensity=1.0, size=17):
     c = float(spec.get('contrast', 1.0))
-    sat = 0.0 if spec.get('monochrome') else float(spec.get('saturation', 1.0))
+    is_mono = bool(spec.get('monochrome'))
+    sat = 0.0 if is_mono else float(spec.get('saturation', 1.0))
     lr, lg, lb = [float(x) for x in spec.get('lift', [0, 0, 0])]
     gr, gg, gb = [max(0.2, min(4.0, float(x))) for x in spec.get('gamma', [1, 1, 1])]
     kr, kg, kb = [float(x) for x in spec.get('gain', [1, 1, 1])]
@@ -1098,6 +1123,7 @@ def generate_builtin_cube(spec, intensity=1.0, size=17):
     w_ceil = float(spec.get('whiteCeil', 1.0))
     span = max(0.1, w_ceil - b_floor)
     sc = float(spec.get('sCurve', 0.0))
+    skin_protect = max(0.0, min(1.0, float(spec.get('skinProtect', 0.0))))
     title = str(spec.get('label', spec.get('id', 'Adam LUT'))).replace('"', "'")
     lines = [
         f'TITLE "{title}"',
@@ -1128,6 +1154,12 @@ def generate_builtin_cube(spec, intensity=1.0, size=17):
                 r = _clamp01(b_floor + _clamp01(r) * span)
                 g = _clamp01(b_floor + _clamp01(g) * span)
                 b = _clamp01(b_floor + _clamp01(b) * span)
+                if not is_mono and skin_protect > 0.01:
+                    sm = _skin_mask(r_in, g_in, b_in) * skin_protect * 0.65
+                    if sm > 0.001:
+                        r = r * (1.0 - sm) + r_in * sm
+                        g = g * (1.0 - sm) + g_in * sm
+                        b = b * (1.0 - sm) + b_in * sm
                 rf = _clamp01(r_in * (1.0 - intensity) + r * intensity)
                 gf = _clamp01(g_in * (1.0 - intensity) + g * intensity)
                 bf = _clamp01(b_in * (1.0 - intensity) + b * intensity)
@@ -1289,7 +1321,46 @@ try:
                 pitch_filter = f'asetrate={int(round(in_sr * 1.32))},aresample={in_sr},atempo=0.7576'
         a_filters = [f for f in (voice_cleanup_filter, afx_filter, pitch_filter, speed_a_filter, rev_a) if f]
         if norm_loud:
-            a_filters.append(f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11')
+            # 2-pass linear EBU R128 loudnorm: measure actual loudness first to eliminate pumping
+            import math as _math
+            import re as _re
+            ln_expr = f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11'
+            try:
+                m_fc_lines = []
+                for mi, (ms, me) in enumerate(clean_segs):
+                    mas = round(max(0.0, ms - seek_start), 3)
+                    mae = round(max(mas + 0.04, me - seek_start), 3)
+                    m_fc_lines.append(f'[0:a]atrim=start={mas:.3f}:end={mae:.3f},asetpts=PTS-STARTPTS[ma{mi}]')
+                if len(clean_segs) == 1:
+                    m_in = '[ma0]'
+                else:
+                    m_in = '[mac]'
+                    m_fc_lines.append(''.join(f'[ma{mi}]' for mi in range(len(clean_segs))) + f'concat=n={len(clean_segs)}:v=0:a=1[mac]')
+                m_chain = ','.join(a_filters + [f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11:print_format=json'])
+                m_fc_lines.append(f'{m_in}{m_chain}[maout]')
+                m_cmd = ['ffmpeg', '-hide_banner', '-nostats', '-y']
+                if seek_start > 0.0:
+                    m_cmd += ['-ss', f'{seek_start:.3f}', '-t', f'{seek_dur:.3f}']
+                m_cmd += ['-i', src, '-filter_complex', ';'.join(m_fc_lines), '-map', '[maout]', '-f', 'null', '-']
+                m_run = subprocess.run(m_cmd, capture_output=True, text=True)
+                m_matches = _re.findall(r'\{[^{}]*"input_i"[^{}]*\}', m_run.stderr or '', _re.DOTALL)
+                if m_run.returncode == 0 and m_matches:
+                    mj = json.loads(m_matches[-1])
+                    ii = float(mj.get('input_i', '-inf'))
+                    itp = float(mj.get('input_tp', '-inf'))
+                    ilra = float(mj.get('input_lra', '0'))
+                    ith = float(mj.get('input_thresh', '-inf'))
+                    tofs = float(mj.get('target_offset', '0'))
+                    if all(_math.isfinite(x) for x in (ii, itp, ilra, ith, tofs)) and ii > -65.0:
+                        ln_expr = (
+                            f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11'
+                            f':measured_I={ii:.2f}:measured_TP={itp:.2f}'
+                            f':measured_LRA={ilra:.2f}:measured_thresh={ith:.2f}'
+                            f':offset={tofs:.2f}:linear=true'
+                        )
+            except Exception:
+                pass
+            a_filters.append(ln_expr)
         if a_fade_in:
             a_filters.append(a_fade_in)
         if a_fade_out:

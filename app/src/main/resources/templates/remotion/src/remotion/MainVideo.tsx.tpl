@@ -31,11 +31,14 @@ import {
 import { HookScene } from './scenes/HookScene';
 import { ShowcaseScene } from './scenes/ShowcaseScene';
 import { CtaScene } from './scenes/CtaScene';
+import { StoryboardEngine } from './scenes/StoryboardEngine';
 import { ClipCompositor } from './ClipCompositor';
 import {
   DEFAULT_EDL,
   getActiveEdlClip,
   getEdlSegmentTimeline,
+  resolveActiveBgmSegments,
+  resolveAmbienceGainAtFrame,
   resolveDynamicBgmVolumeAtFrame,
   resolveEdlCaptionTimeMs,
   type EdlClipSpec,
@@ -135,32 +138,102 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
         boxSizing: 'border-box',
       }}
     >
-      {bgmSrc ? (
+      {(() => {
+        const bgmSegments = resolveActiveBgmSegments(props.bgmSegments, fps, durationInFrames);
+        if (bgmSegments.length > 0) {
+          return bgmSegments.map((seg) => (
+            <Sequence key={seg.id} from={seg.fromFrame} durationInFrames={seg.durationInFrames}>
+              <Audio
+                src={staticFile(seg.src)}
+                loop={seg.loop}
+                volume={(f) => {
+                  const globalF = seg.fromFrame + f;
+                  const dynVol =
+                    hasVoiceover && VOICEOVER_CAPTIONS.length > 0
+                      ? resolveDynamicBgmVolumeAtFrame({
+                          frame: globalF,
+                          fps,
+                          baseVolume: rawBgmVol * seg.volumeScale,
+                          duckFactor: profile.bgmDuckFactor,
+                          captions: VOICEOVER_CAPTIONS,
+                          bgmDrops: props.bgmDrops,
+                          volumeKeyframes: props.bgmVolumeKeyframes,
+                        })
+                      : bgmVol * seg.volumeScale;
+                  const segFadeIn = interpolate(f, [0, seg.fadeInFrames], [0, 1], {
+                    extrapolateLeft: 'clamp',
+                    extrapolateRight: 'clamp',
+                  });
+                  const segFadeOut = interpolate(
+                    f,
+                    [Math.max(1, seg.durationInFrames - seg.fadeOutFrames), seg.durationInFrames],
+                    [1, 0],
+                    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                  );
+                  return dynVol * segFadeIn * segFadeOut;
+                }}
+              />
+            </Sequence>
+          ));
+        }
+        if (!bgmSrc) return null;
+        return (
+          <Sequence from={0} durationInFrames={durationInFrames}>
+            <Audio
+              src={staticFile(bgmSrc)}
+              loop
+              volume={(f) => {
+                const dynVol =
+                  hasVoiceover && VOICEOVER_CAPTIONS.length > 0
+                    ? resolveDynamicBgmVolumeAtFrame({
+                        frame: f,
+                        fps,
+                        baseVolume: rawBgmVol,
+                        duckFactor: profile.bgmDuckFactor,
+                        captions: VOICEOVER_CAPTIONS,
+                        bgmDrops: props.bgmDrops,
+                        volumeKeyframes: props.bgmVolumeKeyframes,
+                      })
+                    : resolveDynamicBgmVolumeAtFrame({
+                        frame: f,
+                        fps,
+                        baseVolume: bgmVol,
+                        duckFactor: 1,
+                        captions: [],
+                        enabled: false,
+                        bgmDrops: props.bgmDrops,
+                        volumeKeyframes: props.bgmVolumeKeyframes,
+                      });
+                return (
+                  dynVol *
+                  interpolate(
+                    f,
+                    [0, 8, Math.max(9, durationInFrames - 10), durationInFrames],
+                    [0, 1, 1, 0.05],
+                    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                  )
+                );
+              }}
+            />
+          </Sequence>
+        );
+      })()}
+      {!props.muted && props.ambienceTrack?.src?.trim() ? (
         <Sequence from={0} durationInFrames={durationInFrames}>
           <Audio
-            src={staticFile(bgmSrc)}
-            loop
-            volume={(f) => {
-              const dynVol =
-                hasVoiceover && VOICEOVER_CAPTIONS.length > 0
-                  ? resolveDynamicBgmVolumeAtFrame({
-                      frame: f,
-                      fps,
-                      baseVolume: rawBgmVol,
-                      duckFactor: profile.bgmDuckFactor,
-                      captions: VOICEOVER_CAPTIONS,
-                    })
-                  : bgmVol;
-              return (
-                dynVol *
-                interpolate(
-                  f,
-                  [0, 8, Math.max(9, durationInFrames - 10), durationInFrames],
-                  [0, 1, 1, 0.05],
-                  { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
-                )
-              );
-            }}
+            src={staticFile(props.ambienceTrack.src.trim())}
+            loop={props.ambienceTrack.loop !== false}
+            volume={(f) =>
+              resolveAmbienceGainAtFrame({
+                frame: f,
+                durationInFrames,
+                fps,
+                track: props.ambienceTrack,
+                muted: props.muted,
+                masterScale: 1,
+                isSpeechActive: hasVoiceover && Boolean(activeCaptionPage),
+              })
+            }
           />
         </Sequence>
       ) : null}
@@ -236,43 +309,53 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
         })}
       </AbsoluteFill>
 
-      <TransitionSeries>
-        <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.hookFrames}>
-          <HookScene {...props} surfaceTheme={surfacePalette.mode} />
-        </TransitionSeries.Sequence>
-        <TransitionSeries.Transition
-          presentation={
-            adaptiveTimeline.hookTransition === 'fade'
-              ? fade()
-              : adaptiveTimeline.hookTransition === 'slide'
-                ? slide({ direction: 'from-bottom' })
-                : wipe({ direction: 'from-left' })
-          }
-          timing={springTiming({
-            config: { damping: profile.springConfig.damping * 10 },
-            durationInFrames: adaptiveTimeline.transitionFrames,
-          })}
+      {Array.isArray(props.storyboard) && props.storyboard.length > 0 ? (
+        <StoryboardEngine
+          scenes={props.storyboard}
+          defaultAccentHex={props.accentHex}
+          defaultBackgroundHex={surfacePalette.backdropBg}
+          sfxVolume={sfxVol}
+          muted={Boolean(props.muted)}
         />
-        <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.showcaseFrames}>
-          <ShowcaseScene {...props} surfaceTheme={surfacePalette.mode} />
-        </TransitionSeries.Sequence>
-        <TransitionSeries.Transition
-          presentation={
-            adaptiveTimeline.showcaseTransition === 'fade'
-              ? fade()
-              : adaptiveTimeline.showcaseTransition === 'wipe'
-                ? wipe({ direction: 'from-right' })
-                : slide({ direction: 'from-right' })
-          }
-          timing={springTiming({
-            config: { damping: profile.springConfig.damping * 10 },
-            durationInFrames: adaptiveTimeline.transitionFrames,
-          })}
-        />
-        <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.ctaFrames}>
-          <CtaScene {...props} surfaceTheme={surfacePalette.mode} />
-        </TransitionSeries.Sequence>
-      </TransitionSeries>
+      ) : (
+        <TransitionSeries>
+          <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.hookFrames}>
+            <HookScene {...props} surfaceTheme={surfacePalette.mode} />
+          </TransitionSeries.Sequence>
+          <TransitionSeries.Transition
+            presentation={
+              adaptiveTimeline.hookTransition === 'fade'
+                ? fade()
+                : adaptiveTimeline.hookTransition === 'slide'
+                  ? slide({ direction: 'from-bottom' })
+                  : wipe({ direction: 'from-left' })
+            }
+            timing={springTiming({
+              config: { damping: profile.springConfig.damping * 10 },
+              durationInFrames: adaptiveTimeline.transitionFrames,
+            })}
+          />
+          <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.showcaseFrames}>
+            <ShowcaseScene {...props} surfaceTheme={surfacePalette.mode} />
+          </TransitionSeries.Sequence>
+          <TransitionSeries.Transition
+            presentation={
+              adaptiveTimeline.showcaseTransition === 'fade'
+                ? fade()
+                : adaptiveTimeline.showcaseTransition === 'wipe'
+                  ? wipe({ direction: 'from-right' })
+                  : slide({ direction: 'from-right' })
+            }
+            timing={springTiming({
+              config: { damping: profile.springConfig.damping * 10 },
+              durationInFrames: adaptiveTimeline.transitionFrames,
+            })}
+          />
+          <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.ctaFrames}>
+            <CtaScene {...props} surfaceTheme={surfacePalette.mode} />
+          </TransitionSeries.Sequence>
+        </TransitionSeries>
+      )}
 
       {hasCaptionTrack && activeCaptionPage && activeCaptionPage.tokens.length > 0 && (
         <div
@@ -521,38 +604,113 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
         showHud={false}
         customCutaways={CUSTOM_CUTAWAYS}
       />
-      {bgmSrc && bgmBaseVol > 0.001 ? (
-        <Sequence from={0} durationInFrames={durationInFrames}>
-          <Audio
-            src={staticFile(bgmSrc)}
-            loop
-            volume={(f) => {
-              const captionTimeMs = resolveEdlCaptionTimeMs(
-                timeline,
-                f,
-                fps,
-                clip.captionTimebase,
-              );
-              const ducked = resolveDynamicBgmVolumeAtFrame({
-                frame: f,
-                fps,
-                baseVolume: bgmBaseVol,
-                duckFactor: profile.bgmDuckFactor,
-                captions: effectiveCaptions,
-                enabled: clip.enableDynamicDucking !== false,
-                overrideCurrentMs: captionTimeMs,
-              });
-              return (
-                ducked *
-                interpolate(f, [0, fadeInEnd, fadeOutStart, safeEnd], [0, 1, 1, 0.05], {
-                  extrapolateLeft: 'clamp',
-                  extrapolateRight: 'clamp',
+      {(() => {
+        const effectiveBgmSegments = resolveActiveBgmSegments(
+          clip.bgmSegments ?? props.bgmSegments,
+          fps,
+          durationInFrames,
+        );
+        const effectiveDrops = clip.bgmDrops ?? props.bgmDrops;
+        const effectiveVolumeKfs = clip.bgmVolumeKeyframes ?? props.bgmVolumeKeyframes;
+        if (effectiveBgmSegments.length > 0 && !props.muted) {
+          return effectiveBgmSegments.map((seg) => (
+            <Sequence key={seg.id} from={seg.fromFrame} durationInFrames={seg.durationInFrames}>
+              <Audio
+                src={staticFile(seg.src)}
+                loop={seg.loop}
+                volume={(f) => {
+                  const globalF = seg.fromFrame + f;
+                  const captionTimeMs = resolveEdlCaptionTimeMs(
+                    timeline,
+                    globalF,
+                    fps,
+                    clip.captionTimebase,
+                  );
+                  const ducked = resolveDynamicBgmVolumeAtFrame({
+                    frame: globalF,
+                    fps,
+                    baseVolume: bgmBaseVol * seg.volumeScale,
+                    duckFactor: profile.bgmDuckFactor,
+                    captions: effectiveCaptions,
+                    enabled: clip.enableDynamicDucking !== false,
+                    overrideCurrentMs: captionTimeMs,
+                    bgmDrops: effectiveDrops,
+                    volumeKeyframes: effectiveVolumeKfs,
+                  });
+                  const segFadeIn = interpolate(f, [0, seg.fadeInFrames], [0, 1], {
+                    extrapolateLeft: 'clamp',
+                    extrapolateRight: 'clamp',
+                  });
+                  const segFadeOut = interpolate(
+                    f,
+                    [Math.max(1, seg.durationInFrames - seg.fadeOutFrames), seg.durationInFrames],
+                    [1, 0],
+                    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                  );
+                  return ducked * segFadeIn * segFadeOut;
+                }}
+              />
+            </Sequence>
+          ));
+        }
+        if (!bgmSrc || bgmBaseVol <= 0.001) return null;
+        return (
+          <Sequence from={0} durationInFrames={durationInFrames}>
+            <Audio
+              src={staticFile(bgmSrc)}
+              loop
+              volume={(f) => {
+                const captionTimeMs = resolveEdlCaptionTimeMs(
+                  timeline,
+                  f,
+                  fps,
+                  clip.captionTimebase,
+                );
+                const ducked = resolveDynamicBgmVolumeAtFrame({
+                  frame: f,
+                  fps,
+                  baseVolume: bgmBaseVol,
+                  duckFactor: profile.bgmDuckFactor,
+                  captions: effectiveCaptions,
+                  enabled: clip.enableDynamicDucking !== false,
+                  overrideCurrentMs: captionTimeMs,
+                  bgmDrops: effectiveDrops,
+                  volumeKeyframes: effectiveVolumeKfs,
+                });
+                return (
+                  ducked *
+                  interpolate(f, [0, fadeInEnd, fadeOutStart, safeEnd], [0, 1, 1, 0.05], {
+                    extrapolateLeft: 'clamp',
+                    extrapolateRight: 'clamp',
+                  })
+                );
+              }}
+            />
+          </Sequence>
+        );
+      })()}
+      {(() => {
+        const effectiveAmbience = clip.ambienceTrack ?? props.ambienceTrack;
+        if (props.muted || !effectiveAmbience?.src?.trim()) return null;
+        return (
+          <Sequence from={0} durationInFrames={durationInFrames}>
+            <Audio
+              src={staticFile(effectiveAmbience.src.trim())}
+              loop={effectiveAmbience.loop !== false}
+              volume={(f) =>
+                resolveAmbienceGainAtFrame({
+                  frame: f,
+                  durationInFrames,
+                  fps,
+                  track: effectiveAmbience,
+                  muted: Boolean(props.muted),
+                  masterScale: 1,
                 })
-              );
-            }}
-          />
-        </Sequence>
-      ) : null}
+              }
+            />
+          </Sequence>
+        );
+      })()}
       {hasVoiceover && voVol > 0.001 ? (
         <Sequence from={0} durationInFrames={durationInFrames}>
           <Audio

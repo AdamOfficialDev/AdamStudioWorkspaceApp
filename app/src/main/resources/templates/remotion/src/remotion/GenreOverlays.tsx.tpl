@@ -2,16 +2,6 @@ import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react
 import { Lottie, type LottieAnimationData } from '@remotion/lottie';
 import { evolvePath } from '@remotion/paths';
 import {
-  AlertTriangle,
-  CheckCircle2,
-  Flame,
-  Laugh,
-  Sparkles,
-  Star,
-  TrendingUp,
-  Zap,
-} from 'lucide-react';
-import {
   continueRender,
   delayRender,
   interpolate,
@@ -384,39 +374,249 @@ export const RoughAnnotationOverlay: React.FC<RoughAnnotationOverlayProps> = ({
 interface PresetBadgeMeta {
   defaultLabel: string;
   defaultColor: string;
+  inkColor: string;
 }
 
 const PRESET_META: Record<BuiltinStickerPreset, PresetBadgeMeta> = {
-  fire: { defaultLabel: 'HOT', defaultColor: '#f97316' },
-  check: { defaultLabel: 'VALID', defaultColor: '#22c55e' },
-  alert: { defaultLabel: 'WAIT', defaultColor: '#ef4444' },
-  laugh: { defaultLabel: 'HAHA', defaultColor: '#facc15' },
-  sparkle: { defaultLabel: 'KEY', defaultColor: '#38bdf8' },
-  'arrow-up': { defaultLabel: 'NAIK', defaultColor: '#10b981' },
-  star: { defaultLabel: 'TOP', defaultColor: '#eab308' },
-  mindblown: { defaultLabel: 'BOOM', defaultColor: '#a855f7' },
+  fire: { defaultLabel: 'HOT', defaultColor: '#f97316', inkColor: '#111827' },
+  check: { defaultLabel: 'VALID', defaultColor: '#22c55e', inkColor: '#052e16' },
+  alert: { defaultLabel: 'WAIT', defaultColor: '#ef4444', inkColor: '#1f0909' },
+  laugh: { defaultLabel: 'HAHA', defaultColor: '#facc15', inkColor: '#1e1b08' },
+  sparkle: { defaultLabel: 'KEY', defaultColor: '#38bdf8', inkColor: '#082f49' },
+  'arrow-up': { defaultLabel: 'NAIK', defaultColor: '#10b981', inkColor: '#022c22' },
+  star: { defaultLabel: 'TOP', defaultColor: '#eab308', inkColor: '#1c1917' },
+  mindblown: { defaultLabel: 'BOOM', defaultColor: '#a855f7', inkColor: '#1e1b4b' },
 };
 
-const renderPresetIcon = (preset: BuiltinStickerPreset, size: number, color: string) => {
-  const props = { size, color, strokeWidth: 2.6 };
-  switch (preset) {
-    case 'fire':
-      return <Flame {...props} />;
-    case 'check':
-      return <CheckCircle2 {...props} />;
-    case 'alert':
-      return <AlertTriangle {...props} />;
-    case 'laugh':
-      return <Laugh {...props} />;
-    case 'sparkle':
-      return <Sparkles {...props} />;
-    case 'arrow-up':
-      return <TrendingUp {...props} />;
-    case 'star':
-      return <Star {...props} />;
-    case 'mindblown':
-      return <Zap {...props} />;
-  }
+const renderExpressiveMotionStickerSvg = (
+  preset: BuiltinStickerPreset,
+  label: string,
+  primaryColor: string,
+  inkColor: string,
+  localFrame: number,
+  sizePx: number,
+  fontFamily: string,
+) => {
+  const pulse = Math.sin(localFrame * 0.28);
+  const rayScale = 0.88 + 0.16 * Math.abs(pulse);
+  const wobble = Math.sin(localFrame * 0.34) * 5;
+  const burstAngles = [0, 45, 90, 135, 180, 225, 270, 315];
+
+  const renderArtwork = () => {
+    switch (preset) {
+      case 'fire':
+        return (
+          <g transform={`translate(100 72) scale(${(1 + pulse * 0.06).toFixed(3)} ${(1 - pulse * 0.05).toFixed(3)})`}>
+            <path
+              d="M0,-44 C18,-24 34,-6 30,18 C27,36 14,44 0,44 C-16,44 -29,34 -30,16 C-31,0 -18,-10 -12,-24 C-6,-14 -8,-4 -2,0 C-4,-18 -4,-30 0,-44 Z"
+              fill={primaryColor}
+              stroke={inkColor}
+              strokeWidth="6"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M0,-16 C10,-4 15,6 13,19 C11,29 5,33 0,33 C-6,33 -12,28 -12,18 C-12,8 -5,0 0,-16 Z"
+              fill="#fef08a"
+              stroke={inkColor}
+              strokeWidth="4"
+            />
+          </g>
+        );
+      case 'check':
+        return (
+          <g transform={`translate(100 72) rotate(${(wobble * 0.4).toFixed(1)})`}>
+            <circle cx="0" cy="0" r="42" fill={primaryColor} stroke={inkColor} strokeWidth="6" />
+            <path
+              d="M-20,2 L-6,16 L22,-16"
+              fill="none"
+              stroke="#ffffff"
+              strokeWidth="12"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M-20,2 L-6,16 L22,-16"
+              fill="none"
+              stroke={inkColor}
+              strokeWidth="4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity="0.2"
+            />
+          </g>
+        );
+      case 'alert':
+        return (
+          <g transform={`translate(100 74) rotate(${wobble.toFixed(1)})`}>
+            <path
+              d="M0,-44 L44,32 L-44,32 Z"
+              fill={primaryColor}
+              stroke={inkColor}
+              strokeWidth="6"
+              strokeLinejoin="round"
+            />
+            <rect x="-5" y="-18" width="10" height="24" rx="5" fill="#ffffff" />
+            <circle cx="0" cy="17" r="6" fill="#ffffff" />
+          </g>
+        );
+      case 'laugh':
+        return (
+          <g transform={`translate(100 72) rotate(${(wobble * 1.1).toFixed(1)}) scale(${(1 + pulse * 0.05).toFixed(3)})`}>
+            <circle cx="0" cy="0" r="42" fill={primaryColor} stroke={inkColor} strokeWidth="6" />
+            <path d="M-24,-10 L-10,-4 L-24,2" fill="none" stroke={inkColor} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M24,-10 L10,-4 L24,2" fill="none" stroke={inkColor} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M-24,10 Q0,34 24,10 Z" fill="#ffffff" stroke={inkColor} strokeWidth="5" strokeLinejoin="round" />
+            <path d="M-36,-10 C-44,-2 -44,12 -34,14 C-28,15 -28,2 -36,-10 Z" fill="#38bdf8" stroke={inkColor} strokeWidth="3.5" />
+            <path d="M36,-10 C44,-2 44,12 34,14 C28,15 28,2 36,-10 Z" fill="#38bdf8" stroke={inkColor} strokeWidth="3.5" />
+          </g>
+        );
+      case 'sparkle':
+        return (
+          <g transform={`translate(100 72) scale(${rayScale.toFixed(3)})`}>
+            <path
+              d="M0,-44 Q8,-8 44,0 Q8,8 0,44 Q-8,8 -44,0 Q-8,-8 0,-44 Z"
+              fill={primaryColor}
+              stroke={inkColor}
+              strokeWidth="6"
+              strokeLinejoin="round"
+            />
+            <circle cx="0" cy="0" r="10" fill="#ffffff" stroke={inkColor} strokeWidth="4" />
+          </g>
+        );
+      case 'arrow-up':
+        return (
+          <g transform={`translate(100 ${74 - Math.abs(pulse) * 6})`}>
+            <path
+              d="M-38,24 L-12,0 L4,14 L30,-20"
+              fill="none"
+              stroke={inkColor}
+              strokeWidth="16"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M-38,24 L-12,0 L4,14 L30,-20"
+              fill="none"
+              stroke={primaryColor}
+              strokeWidth="9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M12,-22 L34,-24 L32,-2"
+              fill="none"
+              stroke={inkColor}
+              strokeWidth="12"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M12,-22 L34,-24 L32,-2"
+              fill="none"
+              stroke={primaryColor}
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
+        );
+      case 'star':
+        return (
+          <g transform={`translate(100 72) rotate(${(localFrame * 1.4).toFixed(1)}) scale(${(0.95 + pulse * 0.06).toFixed(3)})`}>
+            <path
+              d="M0,-44 L12,-14 L44,-14 L18,6 L28,38 L0,18 L-28,38 L-18,6 L-44,-14 L-12,-14 Z"
+              fill={primaryColor}
+              stroke={inkColor}
+              strokeWidth="6"
+              strokeLinejoin="round"
+            />
+            <circle cx="0" cy="-2" r="8" fill="#fef9c3" />
+          </g>
+        );
+      case 'mindblown':
+        return (
+          <g transform={`translate(100 72) scale(${(0.94 + Math.abs(pulse) * 0.12).toFixed(3)})`}>
+            <path
+              d="M0,-48 L12,-20 L42,-30 L24,-4 L48,14 L18,16 L24,44 L0,24 L-24,44 L-18,16 L-48,14 L-24,-4 L-42,-30 L-12,-20 Z"
+              fill={primaryColor}
+              stroke={inkColor}
+              strokeWidth="6"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M-6,-22 L10,-22 L2,-2 L14,-2 L-8,26 L-2,4 L-14,4 Z"
+              fill="#fef08a"
+              stroke={inkColor}
+              strokeWidth="4"
+              strokeLinejoin="round"
+            />
+          </g>
+        );
+    }
+  };
+
+  return (
+    <svg
+      width={Math.round(sizePx * 1.25)}
+      height={Math.round(sizePx * 1.05)}
+      viewBox="0 0 200 168"
+      style={{ overflow: 'visible', display: 'block' }}
+    >
+      {/* Animated comic action burst rays */}
+      <g transform={`translate(100 72) scale(${rayScale.toFixed(3)})`}>
+        {burstAngles.map((deg) => (
+          <line
+            key={deg}
+            x1="54"
+            y1="0"
+            x2="68"
+            y2="0"
+            stroke={primaryColor}
+            strokeWidth="5"
+            strokeLinecap="round"
+            transform={`rotate(${deg + localFrame * 0.8})`}
+            opacity="0.88"
+          />
+        ))}
+      </g>
+
+      {renderArtwork()}
+
+      {/* Hand-inked slanted ribbon label */}
+      <g transform="translate(100 138) rotate(-3)">
+        <rect
+          x="-68"
+          y="-20"
+          width="136"
+          height="38"
+          rx="10"
+          fill="#ffffff"
+          stroke={inkColor}
+          strokeWidth="6"
+        />
+        <rect
+          x="-64"
+          y="-16"
+          width="128"
+          height="30"
+          rx="7"
+          fill={inkColor}
+        />
+        <text
+          x="0"
+          y="6"
+          textAnchor="middle"
+          fontFamily={fontFamily}
+          fontSize="22"
+          fontWeight="900"
+          letterSpacing="1.6"
+          fill="#ffffff"
+        >
+          {label.slice(0, 10)}
+        </text>
+      </g>
+    </svg>
+  );
 };
 
 export interface LottieOrPresetStickerOverlayProps {
@@ -515,8 +715,15 @@ export const LottieOrPresetStickerOverlay: React.FC<
   const enter = spring({
     frame: localFrame,
     fps,
-    config: { damping: Math.max(8, damping * 0.85), stiffness, mass },
+    config: { damping: Math.max(7, damping * 0.72), stiffness: stiffness * 1.15, mass },
   });
+  const anticipation =
+    localFrame < 3
+      ? interpolate(localFrame, [0, 2], [0.82, 1.06], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        })
+      : 1;
   const safeDur = Math.max(2, durationInFrames);
   const fadeStart = Math.max(1, safeDur - 5);
   const fadeEnd = Math.max(fadeStart + 0.01, safeDur);
@@ -524,11 +731,16 @@ export const LottieOrPresetStickerOverlay: React.FC<
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const opacity = Math.min(1, enter) * fadeOut;
-  const scaleVal = interpolate(enter, [0, 1], [0.45, 1], {
+  const opacity = Math.min(1, enter * 1.2) * fadeOut;
+  const baseScale = interpolate(enter, [0, 1], [0.35, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
+  // Squash-and-stretch settle during entrance bounce
+  const settleEnergy = Math.max(0, 1 - localFrame / Math.max(10, fps * 0.4));
+  const squashOsc = Math.sin(localFrame * 0.65) * 0.12 * settleEnergy;
+  const scaleX = baseScale * anticipation * (1 + squashOsc);
+  const scaleY = baseScale * anticipation * (1 - squashOsc * 0.85);
 
   if (opacity <= 0.001) {
     return null;
@@ -567,43 +779,19 @@ export const LottieOrPresetStickerOverlay: React.FC<
     const meta = PRESET_META[preset] ?? {
       defaultLabel: 'NOTE',
       defaultColor: accentHex || secondaryHex,
+      inkColor: '#0f172a',
     };
     const badgeColor = sticker.color?.trim() || meta.defaultColor;
     const badgeLabel = (sticker.label?.trim() || meta.defaultLabel).toUpperCase();
-    const iconSize = Math.max(28, Math.round(pxSize * 0.42));
-    const fontSize = Math.max(14, Math.round(pxSize * 0.18));
-    content = (
-      <div
-        style={{
-          minWidth: pxSize,
-          minHeight: Math.round(pxSize * 0.62),
-          padding: `${Math.round(pxSize * 0.14)}px ${Math.round(pxSize * 0.22)}px`,
-          borderRadius: Math.round(pxSize * 0.24),
-          backgroundColor: surfacePalette?.cardBg || 'rgba(11, 15, 28, 0.94)',
-          border: `3px solid ${badgeColor}`,
-          boxShadow: '0 10px 22px rgba(0, 0, 0, 0.38)',
-          display: 'flex',
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: Math.max(8, Math.round(pxSize * 0.1)),
-          fontFamily,
-        }}
-      >
-        {renderPresetIcon(preset, iconSize, badgeColor)}
-        <span
-          style={{
-            fontSize,
-            fontWeight: 900,
-            letterSpacing: '0.06em',
-            color: surfacePalette?.textPrimary || '#f8fafc',
-            lineHeight: 1,
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {badgeLabel}
-        </span>
-      </div>
+    const inkColor = surfacePalette?.isLight ? '#0f172a' : meta.inkColor;
+    content = renderExpressiveMotionStickerSvg(
+      preset,
+      badgeLabel,
+      badgeColor,
+      inkColor,
+      localFrame,
+      pxSize,
+      fontFamily,
     );
   }
 
@@ -617,7 +805,8 @@ export const LottieOrPresetStickerOverlay: React.FC<
         position: 'absolute',
         left: posX,
         top: posY,
-        transform: `translate(-50%, -50%) rotate(${rot.toFixed(1)}deg) scale(${scaleVal.toFixed(3)})`,
+        transform: `translate(-50%, -50%) rotate(${rot.toFixed(1)}deg) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`,
+        transformOrigin: 'center center',
         opacity,
         pointerEvents: 'none',
       }}

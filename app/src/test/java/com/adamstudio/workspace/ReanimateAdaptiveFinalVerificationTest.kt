@@ -118,8 +118,23 @@ class ReanimateAdaptiveFinalVerificationTest {
                     """.trimIndent(),
                 )
                 .replace("from './director';", "from './director.ts';")
+                .replace("from './edl/edlAudio';", "from './edl/edlAudio.ts';")
+                .replace("from './edl/edlKeyframes';", "from './edl/edlKeyframes.ts';")
+            val finalPatchedDirector = patchedDirector
+                .replace("from './director/directorPalette';", "from './director/directorPalette.ts';")
+                .replace("from './director/directorArc';", "from './director/directorArc.ts';")
 
-            File(tmpDir, "director.ts").writeText(patchedDirector)
+            listOf(
+                "src/remotion/edl/edlAudio.ts" to "edl/edlAudio.ts",
+                "src/remotion/edl/edlKeyframes.ts" to "edl/edlKeyframes.ts",
+                "src/remotion/director/directorPalette.ts" to "director/directorPalette.ts",
+                "src/remotion/director/directorArc.ts" to "director/directorArc.ts",
+            ).forEach { (wsRel, outRel) ->
+                val outFile = File(tmpDir, outRel)
+                outFile.parentFile?.mkdirs()
+                outFile.writeText(ws.files.getValue(wsRel).content)
+            }
+            File(tmpDir, "director.ts").writeText(finalPatchedDirector)
             File(tmpDir, "edl.ts").writeText(patchedEdl)
             val runner = File(tmpDir, "run.mjs")
             runner.writeText(

@@ -507,6 +507,8 @@ class ReanimateLutFxFinalVerificationTest {
             .replace("const filters: string[] = [];", "const filters = [];")
             .replace("let activeEffect: EdlVideoEffect | null = null;", "let activeEffect = null;")
             .replace("let freezeFrame: number | null = null;", "let freezeFrame = null;")
+            .replace("let lightLeakColor: string | undefined;", "let lightLeakColor;")
+            .replace("let duotoneTintHex: string | undefined;", "let duotoneTintHex;")
 
         val driver = """
             function noise2D(seed, x, y) {

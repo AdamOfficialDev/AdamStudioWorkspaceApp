@@ -4,6 +4,23 @@ import { makeTransform, rotate, scale, translate } from '@remotion/animation-uti
 import type { WordCaptionCue } from './captions';
 import type { VideoGenreProfile } from './types';
 
+export {
+  buildTwoStopContrastGradient,
+  computeContrastRatio,
+  normalizeHexColor,
+  parseHexLuminance,
+  parseHexRgb,
+  validateContrastGradient,
+  validateScenePalette,
+  type ContrastGradientValidationResult,
+  type ScenePaletteValidationResult,
+} from './director/directorPalette';
+export {
+  planEmotionalArcSegments,
+  type EmotionalArcMood,
+  type EmotionalArcSegment,
+} from './director/directorArc';
+
 export const DEFAULT_VIDEO_FONT_FAMILY =
   'Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 

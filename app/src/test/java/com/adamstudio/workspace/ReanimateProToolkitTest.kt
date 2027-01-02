@@ -85,12 +85,13 @@ class ReanimateProToolkitTest {
     }
 
     @Test
-    fun audioKit_has39ValidWavTracksSyncedWithAudioCatalogTs() {
+    fun audioKit_has58ValidStereoWavTracksSyncedWithAudioCatalogTs() {
         assertEquals(12, RemotionAudioGenerator.SUPPORTED_BGM_STYLES.size)
-        assertEquals(27, RemotionAudioGenerator.SUPPORTED_SFX_STYLES.size)
+        assertEquals(42, RemotionAudioGenerator.SUPPORTED_SFX_STYLES.size)
+        assertEquals(4, RemotionAudioGenerator.SUPPORTED_AMBIENCE_STYLES.size)
 
         val bundle = RemotionAudioGenerator.getStarterAudioBundle()
-        assertEquals(39, bundle.size)
+        assertEquals(58, bundle.size)
 
         val (ws, _) = WorkspaceEngine.initProjectTemplate(
             ws = WorkspaceEngine.createEmptyWorkspace(),
@@ -99,6 +100,9 @@ class ReanimateProToolkitTest {
             port = 5173,
         )
         val catalogTs = ws.files.getValue("src/remotion/audioCatalog.ts").content
+
+        fun readChannels(bytes: ByteArray): Int =
+            ((bytes[23].toInt() and 0xFF) shl 8) or (bytes[22].toInt() and 0xFF)
 
         for (style in RemotionAudioGenerator.SUPPORTED_BGM_STYLES) {
             val expectedFile = if (style == "tech-pulse") "audio/bgm-pulse.wav" else "audio/bgm-$style.wav"
@@ -109,6 +113,7 @@ class ReanimateProToolkitTest {
             val bytes = Base64.getDecoder().decode(uri!!.substringAfter("base64,"))
             assertEquals("RIFF", String(bytes, 0, 4))
             assertEquals("WAVE", String(bytes, 8, 4))
+            assertEquals("BGM $style should be stereo", 2, readChannels(bytes))
             assertTrue("BGM $style too short", bytes.size > 50_000)
         }
 
@@ -121,7 +126,21 @@ class ReanimateProToolkitTest {
             val bytes = Base64.getDecoder().decode(uri!!.substringAfter("base64,"))
             assertEquals("RIFF", String(bytes, 0, 4))
             assertEquals("WAVE", String(bytes, 8, 4))
+            assertEquals("SFX $style should be stereo", 2, readChannels(bytes))
             assertTrue("SFX $style too short", bytes.size > 2_000)
+        }
+
+        for (style in RemotionAudioGenerator.SUPPORTED_AMBIENCE_STYLES) {
+            val expectedFile = "audio/amb-$style.wav"
+            assertTrue("audioCatalog.ts missing ambience '$style'", catalogTs.contains("id: '$style'"))
+            assertTrue("audioCatalog.ts missing path '$expectedFile'", catalogTs.contains(expectedFile))
+            val uri = bundle["public/$expectedFile"]
+            assertNotNull("Starter bundle missing public/$expectedFile", uri)
+            val bytes = Base64.getDecoder().decode(uri!!.substringAfter("base64,"))
+            assertEquals("RIFF", String(bytes, 0, 4))
+            assertEquals("WAVE", String(bytes, 8, 4))
+            assertEquals("Ambience $style should be stereo", 2, readChannels(bytes))
+            assertTrue("Ambience $style too short", bytes.size > 50_000)
         }
     }
 
@@ -339,6 +358,8 @@ class ReanimateProToolkitTest {
             .replace("const filters: string[] = [];", "const filters = [];")
             .replace("let activeEffect: EdlVideoEffect | null = null;", "let activeEffect = null;")
             .replace("let freezeFrame: number | null = null;", "let freezeFrame = null;")
+            .replace("let lightLeakColor: string | undefined;", "let lightLeakColor;")
+            .replace("let duotoneTintHex: string | undefined;", "let duotoneTintHex;")
 
         val driver = """
             function interpolate(v, inp, out) {

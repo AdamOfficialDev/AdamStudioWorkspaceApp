@@ -3,6 +3,42 @@ import { interpolate } from 'remotion';
 import type { WordCaptionCue } from './captions';
 import { resolveEffectiveDirectorProfile, type DirectorProfileOverride, type SurfaceThemeMode } from './director';
 import type { AspectPreset, VideoGenreProfile, VideoLayoutMode } from './types';
+import {
+  resolveAudioKeyframesAtSec,
+  resolveBgmDropsMultiplierAtSec,
+  type EdlAmbienceTrack,
+  type EdlAudioKeyframe,
+  type EdlBgmDrop,
+  type EdlBgmSegment,
+} from './edl/edlAudio';
+import {
+  evaluateCameraKeyframesAtSec,
+  type EdlKeyframeTracks,
+} from './edl/edlKeyframes';
+
+export {
+  buildAtempoChain,
+  resolveActiveBgmSegments,
+  resolveAmbienceGainAtFrame,
+  resolveAudioKeyframesAtSec,
+  resolveBgmDropsMultiplierAtSec,
+  type EdlAmbienceTrack,
+  type EdlAudioKeyframe,
+  type EdlBgmDrop,
+  type EdlBgmSegment,
+  type ResolvedEdlBgmSegmentWindow,
+} from './edl/edlAudio';
+export {
+  evaluateCameraKeyframesAtSec,
+  evaluateCubicBezier,
+  evaluateKeyframeTrackAtSec,
+  resolveNamedBezier,
+  type EdlEasingSpec,
+  type EdlKeyframeTracks,
+  type EdlNamedEasing,
+  type EdlPropertyKeyframe,
+  type EvaluatedCameraKeyframes,
+} from './edl/edlKeyframes';
 
 export interface EdlFaceBox {
   x: number;
@@ -349,7 +385,13 @@ export type EdlVideoEffectKind =
   | 'vignette-dramatic'
   | 'strobe-flash'
   | 'heartbeat-zoom'
-  | 'letterbox-cinematic';
+  | 'letterbox-cinematic'
+  | 'halation-glow'
+  | 'chromatic-aberration'
+  | 'motion-blur-echo'
+  | 'light-leak-warm'
+  | 'film-grain-organic'
+  | 'glitch-displacement';
 
 export interface EdlVideoEffect {
   id: string;
@@ -431,6 +473,18 @@ export interface EdlClipSpec {
   introHook?: EdlIntroHook;
   outroCta?: EdlOutroCta;
   colorGrade?: EdlColorGrade;
+  /** Optional silence/hush windows before impact hits (Silence Before Impact). */
+  bgmDrops?: EdlBgmDrop[];
+  /** Optional multi-mood 3-Act BGM track segments replacing single looping BGM. */
+  bgmSegments?: EdlBgmSegment[];
+  /** Optional dedicated stereo ambience / room-tone bed layered under speech and BGM. */
+  ambienceTrack?: EdlAmbienceTrack;
+  /** Optional piecewise BGM volume automation keyframes (0..1.5 multiplier). */
+  bgmVolumeKeyframes?: EdlAudioKeyframe[];
+  /** Optional per-property cubic-bezier camera keyframe tracks (x, y, scale, rotate, opacity, exposure). */
+  cameraKeyframes?: EdlKeyframeTracks;
+  /** Keep pitch-preserved segment audio audible on speed-ramped segments (default true). */
+  preserveAudioOnRamp?: boolean;
   showProgressBar?: boolean;
   genreEffects?: EdlGenreEffects;
 }
@@ -458,6 +512,8 @@ export interface EdlCameraState {
   offsetX: number;
   offsetY: number;
   rotateDeg: number;
+  opacity?: number;
+  exposure?: number;
 }
 
 export const DEFAULT_EDL: EdlDocument = {
@@ -707,11 +763,20 @@ export function computeEdlCameraState(
     rotateDeg = noise2D('edl-shake-r', t * 0.7, 1.3) * 1.8 * shakeAmount;
   }
 
+  const timeSec = clampedFrame / safeFps;
+  const kf = evaluateCameraKeyframesAtSec(clip?.cameraKeyframes, timeSec, baseUnit);
+
   return {
-    scale: pushScale * segZoom * zoomBoost,
-    offsetX,
-    offsetY,
-    rotateDeg,
+    scale: pushScale * segZoom * zoomBoost * kf.scale,
+    offsetX: offsetX + kf.offsetX,
+    offsetY: offsetY + kf.offsetY,
+    rotateDeg: rotateDeg + kf.rotateDeg,
+    ...(kf.hasKeyframes
+      ? {
+          opacity: kf.opacity,
+          exposure: kf.exposure,
+        }
+      : {}),
   };
 }
 
@@ -1022,12 +1087,23 @@ export interface ResolvedEdlVideoEffectState {
   progress: number;
   isFrozen: boolean;
   freezeFrame: number | null;
+  echoFrames?: number;
+  rgbSplitPx?: number;
+  lightLeakOpacity?: number;
+  lightLeakColor?: string;
+  grainOpacity?: number;
+  glitchSlices?: number;
+  halationOpacity?: number;
+  scanlineOpacity?: number;
+  vignetteOpacity?: number;
+  duotoneTintHex?: string;
 }
 
 /**
  * Resolves time-ranged CPU-safe visual effects (B&W, sepia, reveal, red-alert,
- * tension pulse, glitch snap, true freeze-reaction) strictly using contrast/
- * saturate/grayscale/sepia/hue-rotate + transforms — never blur shaders.
+ * tension pulse, glitch snap, true freeze-reaction, plus layered optical hero FX)
+ * strictly using contrast/saturate/grayscale/sepia/hue-rotate + transforms/SVG —
+ * never CSS blur shaders or backdrop filters.
  */
 export function resolveEdlVideoEffectsState(
   clip: EdlClipSpec | null,
@@ -1053,6 +1129,16 @@ export function resolveEdlVideoEffectsState(
   let activeProgress = 0;
   let isFrozen = false;
   let freezeFrame: number | null = null;
+  let echoFrames = 0;
+  let rgbSplitPx = 0;
+  let lightLeakOpacity = 0;
+  let lightLeakColor: string | undefined;
+  let grainOpacity = 0;
+  let glitchSlices = 0;
+  let halationOpacity = 0;
+  let scanlineOpacity = 0;
+  let vignetteOpacity = 0;
+  let duotoneTintHex: string | undefined;
 
   for (let i = 0; i < effects.length; i += 1) {
     const eff = effects[i];
@@ -1082,6 +1168,7 @@ export function resolveEdlVideoEffectsState(
         filters.push(`contrast(${(1 + 0.36 * strength).toFixed(2)})`);
         filters.push(`brightness(${(1 - 0.08 * strength).toFixed(2)})`);
         cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.06 * strength);
+        vignetteOpacity = Math.max(vignetteOpacity, 0.34 * strength);
         break;
       }
       case 'bw-to-color-reveal': {
@@ -1112,24 +1199,30 @@ export function resolveEdlVideoEffectsState(
         cameraScaleBoost = Math.max(cameraScaleBoost, zoomEnv);
         filters.push(`grayscale(${(0.92 * strength).toFixed(2)})`);
         filters.push(`contrast(${(1 + 0.26 * strength).toFixed(2)})`);
+        vignetteOpacity = Math.max(vignetteOpacity, 0.42 * strength);
         break;
       }
       case 'sepia-flashback': {
         filters.push(`sepia(${(0.86 * strength).toFixed(2)})`);
         filters.push(`contrast(${(1 + 0.08 * strength).toFixed(2)})`);
         filters.push(`brightness(${(1 - 0.06 * strength).toFixed(2)})`);
+        grainOpacity = Math.max(grainOpacity, 0.14 * strength);
         break;
       }
       case 'warm-nostalgia': {
         filters.push(`sepia(${(0.42 * strength).toFixed(2)})`);
         filters.push(`saturate(${(1 + 0.22 * strength).toFixed(2)})`);
         filters.push(`contrast(${(1 + 0.06 * strength).toFixed(2)})`);
+        lightLeakOpacity = Math.max(lightLeakOpacity, 0.18 * strength);
+        lightLeakColor = eff.colorHex?.trim() || '#fb923c';
         break;
       }
       case 'red-alert': {
         const pulse = (Math.sin(local * 0.65) + 1) * 0.5;
         filters.push(`contrast(${(1 + 0.22 * strength).toFixed(2)})`);
         filters.push(`saturate(${(1 + 0.3 * strength * (0.6 + 0.4 * pulse)).toFixed(2)})`);
+        vignetteOpacity = Math.max(vignetteOpacity, 0.35 * strength * (0.5 + 0.5 * pulse));
+        duotoneTintHex = eff.colorHex?.trim() || '#ef4444';
         break;
       }
       case 'tension-pulse': {
@@ -1137,6 +1230,7 @@ export function resolveEdlVideoEffectsState(
         cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.04 * strength * pulse);
         filters.push(`contrast(${(1 + 0.18 * strength * (0.5 + 0.5 * pulse)).toFixed(2)})`);
         filters.push(`saturate(${(1 - 0.24 * strength).toFixed(2)})`);
+        vignetteOpacity = Math.max(vignetteOpacity, 0.28 * strength * (0.4 + 0.6 * pulse));
         break;
       }
       case 'glitch-snap': {
@@ -1147,12 +1241,17 @@ export function resolveEdlVideoEffectsState(
         if (Math.abs(hue) > 3) {
           filters.push(`hue-rotate(${hue}deg)`);
         }
+        rgbSplitPx = Math.max(rgbSplitPx, Math.round(6 * strength));
+        glitchSlices = Math.max(glitchSlices, Math.max(2, Math.round(4 * strength)));
         break;
       }
       case 'vhs-scanlines': {
         filters.push(`saturate(${(1 - 0.18 * strength).toFixed(2)})`);
-        filters.push(`contrast(${(1 + 0.10 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.14 * strength).toFixed(2)})`);
         filters.push(`brightness(${(1 + 0.02 * strength).toFixed(2)})`);
+        scanlineOpacity = Math.max(scanlineOpacity, 0.24 * strength);
+        rgbSplitPx = Math.max(rgbSplitPx, Math.round(3 * strength));
+        grainOpacity = Math.max(grainOpacity, 0.12 * strength);
         break;
       }
       case 'film-dust-flicker': {
@@ -1160,6 +1259,7 @@ export function resolveEdlVideoEffectsState(
         filters.push(`contrast(${(1 + 0.08 * strength).toFixed(2)})`);
         filters.push(`brightness(${flicker.toFixed(3)})`);
         filters.push(`sepia(${(0.18 * strength).toFixed(2)})`);
+        grainOpacity = Math.max(grainOpacity, 0.2 * strength);
         break;
       }
       case 'rgb-glitch-flash': {
@@ -1172,34 +1272,44 @@ export function resolveEdlVideoEffectsState(
           if (Math.abs(hue) > 3) {
             filters.push(`hue-rotate(${hue}deg)`);
           }
+          rgbSplitPx = Math.max(rgbSplitPx, Math.round(10 * strength));
+          glitchSlices = Math.max(glitchSlices, 6);
         }
         break;
       }
       case 'spotlight-focus': {
         cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.04 * strength);
         filters.push(`contrast(${(1 + 0.10 * strength).toFixed(2)})`);
+        vignetteOpacity = Math.max(vignetteOpacity, 0.52 * strength);
         break;
       }
       case 'duotone-tint': {
-        filters.push(`grayscale(${(0.82 * strength).toFixed(2)})`);
-        filters.push(`contrast(${(1 + 0.20 * strength).toFixed(2)})`);
+        filters.push(`grayscale(${(0.86 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.24 * strength).toFixed(2)})`);
+        duotoneTintHex = eff.colorHex?.trim() || '#2563eb';
         break;
       }
       case 'cool-noir': {
-        filters.push(`grayscale(${(0.75 * strength).toFixed(2)})`);
-        filters.push(`contrast(${(1 + 0.28 * strength).toFixed(2)})`);
+        filters.push(`grayscale(${(0.78 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.32 * strength).toFixed(2)})`);
         filters.push(`brightness(${(1 - 0.06 * strength).toFixed(2)})`);
+        duotoneTintHex = eff.colorHex?.trim() || '#0f4c81';
+        vignetteOpacity = Math.max(vignetteOpacity, 0.38 * strength);
+        grainOpacity = Math.max(grainOpacity, 0.1 * strength);
         break;
       }
       case 'warm-amber-glow': {
         filters.push(`sepia(${(0.32 * strength).toFixed(2)})`);
         filters.push(`saturate(${(1 + 0.28 * strength).toFixed(2)})`);
         filters.push(`brightness(${(1 + 0.04 * strength).toFixed(2)})`);
+        halationOpacity = Math.max(halationOpacity, 0.28 * strength);
+        lightLeakColor = eff.colorHex?.trim() || '#f59e0b';
         break;
       }
       case 'vignette-dramatic': {
-        filters.push(`contrast(${(1 + 0.14 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.16 * strength).toFixed(2)})`);
         filters.push(`brightness(${(1 - 0.04 * strength).toFixed(2)})`);
+        vignetteOpacity = Math.max(vignetteOpacity, 0.62 * strength);
         break;
       }
       case 'strobe-flash': {
@@ -1214,12 +1324,53 @@ export function resolveEdlVideoEffectsState(
         const cycle = (local % Math.max(12, Math.round(safeFps * 0.9))) / Math.max(12, Math.round(safeFps * 0.9));
         const thump1 = cycle < 0.16 ? Math.sin((cycle / 0.16) * Math.PI) : 0;
         const thump2 = cycle >= 0.22 && cycle < 0.36 ? Math.sin(((cycle - 0.22) / 0.14) * Math.PI) * 0.72 : 0;
-        cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.08 * strength * Math.max(thump1, thump2));
-        filters.push(`contrast(${(1 + 0.10 * strength * Math.max(thump1, thump2)).toFixed(2)})`);
+        const beatAmt = Math.max(thump1, thump2);
+        cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.08 * strength * beatAmt);
+        filters.push(`contrast(${(1 + 0.10 * strength * beatAmt).toFixed(2)})`);
+        vignetteOpacity = Math.max(vignetteOpacity, 0.24 * strength * beatAmt);
         break;
       }
       case 'letterbox-cinematic': {
+        filters.push(`contrast(${(1 + 0.1 * strength).toFixed(2)})`);
+        vignetteOpacity = Math.max(vignetteOpacity, 0.22 * strength);
+        break;
+      }
+      case 'halation-glow': {
+        filters.push(`contrast(${(1 + 0.12 * strength).toFixed(2)})`);
+        filters.push(`brightness(${(1 + 0.05 * strength).toFixed(2)})`);
+        halationOpacity = Math.max(halationOpacity, 0.36 * strength);
+        lightLeakColor = eff.colorHex?.trim() || '#ff5e3a';
+        break;
+      }
+      case 'chromatic-aberration': {
+        const pulse = 0.65 + 0.35 * Math.sin(local * 0.5);
+        rgbSplitPx = Math.max(rgbSplitPx, Math.max(2, Math.round(9 * strength * pulse)));
+        filters.push(`contrast(${(1 + 0.14 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'motion-blur-echo': {
+        echoFrames = Math.max(echoFrames, Math.max(2, Math.min(5, Math.round(3 * strength))));
+        cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.025 * strength);
+        break;
+      }
+      case 'light-leak-warm': {
+        const sweep = 0.55 + 0.45 * Math.sin(progress * Math.PI);
+        lightLeakOpacity = Math.max(lightLeakOpacity, 0.38 * strength * sweep);
+        lightLeakColor = eff.colorHex?.trim() || '#f97316';
+        filters.push(`saturate(${(1 + 0.14 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'film-grain-organic': {
+        grainOpacity = Math.max(grainOpacity, 0.26 * strength);
         filters.push(`contrast(${(1 + 0.08 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'glitch-displacement': {
+        const jitter = noise2D('edl-gdisp-x', local * 2.1, i * 0.9) * 20 * strength;
+        offsetX += jitter;
+        glitchSlices = Math.max(glitchSlices, Math.max(4, Math.round(7 * strength)));
+        rgbSplitPx = Math.max(rgbSplitPx, Math.round(8 * strength));
+        filters.push(`contrast(${(1 + 0.24 * strength).toFixed(2)})`);
         break;
       }
       default:
@@ -1235,6 +1386,15 @@ export function resolveEdlVideoEffectsState(
     progress: activeProgress,
     isFrozen,
     freezeFrame,
+    ...(echoFrames > 0 ? { echoFrames } : {}),
+    ...(rgbSplitPx > 0 ? { rgbSplitPx } : {}),
+    ...(lightLeakOpacity > 0 ? { lightLeakOpacity, lightLeakColor } : {}),
+    ...(grainOpacity > 0 ? { grainOpacity } : {}),
+    ...(glitchSlices > 0 ? { glitchSlices } : {}),
+    ...(halationOpacity > 0 ? { halationOpacity } : {}),
+    ...(scanlineOpacity > 0 ? { scanlineOpacity } : {}),
+    ...(vignetteOpacity > 0 ? { vignetteOpacity } : {}),
+    ...(duotoneTintHex ? { duotoneTintHex } : {}),
   };
 }
 
@@ -1558,18 +1718,26 @@ export function resolveDynamicBgmVolumeAtFrame(opts: {
   attackMs?: number;
   releaseMs?: number;
   overrideCurrentMs?: number;
+  bgmDrops?: readonly EdlBgmDrop[];
+  volumeKeyframes?: readonly EdlAudioKeyframe[];
 }): number {
   const base = Math.max(0, Math.min(1, opts.baseVolume));
   if (base <= 0.0005) return 0;
+  const safeFps = Math.max(1, opts.fps || 30);
+  const outputTimeSec = Math.max(0, opts.frame) / safeFps;
+  const dropMult = resolveBgmDropsMultiplierAtSec(opts.bgmDrops, outputTimeSec);
+  const kfMult = resolveAudioKeyframesAtSec(opts.volumeKeyframes, outputTimeSec, 1);
+  const envelopeMult = dropMult * kfMult;
+  if (envelopeMult <= 0.0005) return 0;
+
   const duck = Math.max(0.08, Math.min(1, opts.duckFactor));
   if (opts.enabled === false || !Array.isArray(opts.captions) || opts.captions.length === 0) {
-    return base * duck;
+    return Math.max(0, Math.min(1, base * duck * envelopeMult));
   }
-  const safeFps = Math.max(1, opts.fps || 30);
   const currentMs =
     typeof opts.overrideCurrentMs === 'number' && Number.isFinite(opts.overrideCurrentMs)
       ? Math.max(0, opts.overrideCurrentMs)
-      : (Math.max(0, opts.frame) / safeFps) * 1000;
+      : outputTimeSec * 1000;
   const attackMs = Math.max(60, opts.attackMs ?? 160);
   const releaseMs = Math.max(140, opts.releaseMs ?? 420);
   const mergeGapMs = 460;
@@ -1615,7 +1783,7 @@ export function resolveDynamicBgmVolumeAtFrame(opts: {
     evaluateSpan(spanStart, spanEnd);
   }
   const factor = 1 - speechWeight * (1 - duck);
-  return base * Math.max(duck, Math.min(1, factor));
+  return Math.max(0, Math.min(1, base * Math.max(duck, Math.min(1, factor)) * envelopeMult));
 }
 
 /**

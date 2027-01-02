@@ -31,6 +31,7 @@ data class RemotionLutPresetSpec(
     val whiteCeil: Double = 1.0,
     val sCurve: Double = 0.0,
     val monochrome: Boolean = false,
+    val skinProtect: Double = 0.0,
 )
 
 object RemotionLutCatalog {
@@ -50,6 +51,7 @@ object RemotionLutCatalog {
             gainR = 1.04, gainG = 1.01, gainB = 0.94,
             blackFloor = 0.02, whiteCeil = 0.97,
             sCurve = 0.28,
+            skinProtect = 0.45,
         ),
         RemotionLutPresetSpec(
             id = "fuji-eternal",
@@ -63,6 +65,7 @@ object RemotionLutCatalog {
             gainR = 1.01, gainG = 1.0, gainB = 0.96,
             blackFloor = 0.045, whiteCeil = 0.95,
             sCurve = 0.14,
+            skinProtect = 0.55,
         ),
         RemotionLutPresetSpec(
             id = "teal-orange-cinema",
@@ -76,6 +79,7 @@ object RemotionLutCatalog {
             gainR = 1.08, gainG = 1.01, gainB = 0.90,
             blackFloor = 0.015, whiteCeil = 0.98,
             sCurve = 0.30,
+            skinProtect = 0.62,
         ),
         RemotionLutPresetSpec(
             id = "moody-noir",
@@ -115,6 +119,7 @@ object RemotionLutCatalog {
             gainR = 1.03, gainG = 1.01, gainB = 0.96,
             blackFloor = 0.02, whiteCeil = 0.98,
             sCurve = 0.18,
+            skinProtect = 0.50,
         ),
         RemotionLutPresetSpec(
             id = "clean-saas-crisp",
@@ -154,6 +159,7 @@ object RemotionLutCatalog {
             gainR = 0.98, gainG = 1.02, gainB = 1.09,
             blackFloor = 0.0, whiteCeil = 0.99,
             sCurve = 0.26,
+            skinProtect = 0.40,
         ),
         RemotionLutPresetSpec(
             id = "editorial-matte",
@@ -206,6 +212,7 @@ object RemotionLutCatalog {
             gainR = 1.03, gainG = 1.01, gainB = 0.96,
             blackFloor = 0.04, whiteCeil = 0.96,
             sCurve = 0.12,
+            skinProtect = 0.65,
         ),
         RemotionLutPresetSpec(
             id = "fuji-velvia-vivid",
@@ -219,6 +226,7 @@ object RemotionLutCatalog {
             gainR = 1.06, gainG = 1.04, gainB = 1.02,
             blackFloor = 0.01, whiteCeil = 0.99,
             sCurve = 0.24,
+            skinProtect = 0.35,
         ),
         RemotionLutPresetSpec(
             id = "cinestill-800t",
@@ -232,6 +240,7 @@ object RemotionLutCatalog {
             gainR = 1.09, gainG = 0.98, gainB = 0.92,
             blackFloor = 0.015, whiteCeil = 0.97,
             sCurve = 0.26,
+            skinProtect = 0.45,
         ),
         RemotionLutPresetSpec(
             id = "arri-log-neutral",
@@ -450,6 +459,7 @@ object RemotionLutCatalog {
             .put("whiteCeil", preset.whiteCeil)
             .put("sCurve", preset.sCurve)
             .put("monochrome", preset.monochrome)
+            .put("skinProtect", preset.skinProtect)
             .toString()
     }
 
@@ -509,12 +519,48 @@ object RemotionLutCatalog {
         g = clamp01(preset.blackFloor + clamp01(g) * span)
         b = clamp01(preset.blackFloor + clamp01(b) * span)
 
+        // HSL Secondary skin-tone protection: preserve natural peach/amber skin hues
+        // during strong cinematic teal-orange / cool / cross-process grades.
+        if (!preset.monochrome && preset.skinProtect > 0.01) {
+            val mask = computeSkinToneMask(rIn, gIn, bIn) * preset.skinProtect.coerceIn(0.0, 1.0) * 0.65
+            if (mask > 0.001) {
+                r = r * (1.0 - mask) + rIn * mask
+                g = g * (1.0 - mask) + gIn * mask
+                b = b * (1.0 - mask) + bIn * mask
+            }
+        }
+
         // Blend with original by intensity
         return Triple(
             clamp01(rIn * (1.0 - mix) + r * mix),
             clamp01(gIn * (1.0 - mix) + g * mix),
             clamp01(bIn * (1.0 - mix) + b * mix),
         )
+    }
+
+    /**
+     * Smooth HSL Secondary mask targeting natural human skin-tone hues (~8°–52°)
+     * with moderate saturation and mid-luminance so skin never turns neon orange or green.
+     */
+    internal fun computeSkinToneMask(r: Double, g: Double, b: Double): Double {
+        val mx = maxOf(r, g, b)
+        val mn = minOf(r, g, b)
+        val delta = mx - mn
+        if (delta < 0.04) return 0.0
+        val l = 0.5 * (mx + mn)
+        val sat = if (l > 0.5) delta / (2.0 - mx - mn).coerceAtLeast(1e-6) else delta / (mx + mn).coerceAtLeast(1e-6)
+        var hue = when (mx) {
+            r -> ((g - b) / delta) % 6.0
+            g -> ((b - r) / delta) + 2.0
+            else -> ((r - g) / delta) + 4.0
+        } * 60.0
+        if (hue < 0.0) hue += 360.0
+        val hueDist = kotlin.math.abs(hue - 28.0)
+        if (hueDist > 26.0) return 0.0
+        val hueWeight = (1.0 - hueDist / 26.0).coerceIn(0.0, 1.0)
+        val satWeight = (1.0 - kotlin.math.abs(sat - 0.36) / 0.36).coerceIn(0.0, 1.0)
+        val lumaWeight = (1.0 - kotlin.math.abs(l - 0.56) / 0.42).coerceIn(0.0, 1.0)
+        return hueWeight * hueWeight * satWeight * lumaWeight
     }
 
     fun generateCubeContent(
