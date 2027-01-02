@@ -159,7 +159,9 @@ internal object LiveActionIntentGuard {
             userAllowTerms = setOf(
                 "send", "kirim", "kirimkan", "post", "posting", "publish", "publikasikan",
                 "unggah", "upload", "submit", "ajukan", "share", "bagikan", "balas", "reply",
-                "buat status", "update status", "tulis status", "komentar", "komen", "comment",
+                "buat status", "bikin status", "buatkan status", "update status", "tulis status",
+                "tuliskan status", "ganti status", "status baru", "post status", "upload status",
+                "komentar", "komen", "comment",
             ),
         ),
     )

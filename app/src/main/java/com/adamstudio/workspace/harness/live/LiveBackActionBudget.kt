@@ -203,7 +203,7 @@ class LiveBackActionBudget(
         executedCount = 0
         if (promoteToRootReturn) {
             activeMode = BackIntentMode.RETURN_TO_APP_ROOT
-            allowedCount = maxOf(ROOT_RETURN_MAX_STEPS, 8)
+            allowedCount = maxOf(ROOT_RETURN_MAX_STEPS, minOf(8, MAX_BACK_COUNT))
             if (targetHint.isNotBlank()) activeTargetHint = targetHint
         } else {
             allowedCount = maxOf(allowedCount, MIN_BACK_COUNT)

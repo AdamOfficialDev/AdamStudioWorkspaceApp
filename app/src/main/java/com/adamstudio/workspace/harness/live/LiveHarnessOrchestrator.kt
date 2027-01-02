@@ -725,7 +725,7 @@ internal class LiveHarnessOrchestrator(
                 val query = args.optString("query")
                 val direction = args.optString("direction", "down")
                 val amount = args.optString("amount", "medium")
-                val maxScrolls = args.optInt("max_scrolls", 12)
+                val maxScrolls = args.optInt("max_scrolls", 24)
                 val tapIfFound = args.optBoolean("tap_if_found", false)
                 val blockedDecision = if (tapIfFound && effectiveIntent.isNotEmpty()) {
                     val intentDec = LiveActionIntentGuard.evaluateTapIntent(targetLabel = query, userIntent = effectiveIntent)

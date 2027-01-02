@@ -302,7 +302,7 @@ object LiveToolRegistry {
                 LiveToolParamSpec("query", "STRING", "Teks atau kata kunci yang dicari di layar/komentar.", required = true),
                 LiveToolParamSpec("direction", "STRING", "Arah gulir sesuai sumbu container: down (default), up, left, atau right."),
                 LiveToolParamSpec("amount", "STRING", "Jarak gulir halus per langkah: small, medium (default), atau large."),
-                LiveToolParamSpec("max_scrolls", "INTEGER", "Maksimal jumlah guliran (1–30, default 12)."),
+                LiveToolParamSpec("max_scrolls", "INTEGER", "Maksimal jumlah guliran (1–50, default 24)."),
                 LiveToolParamSpec("tap_if_found", "BOOLEAN", "Jika true, langsung ketuk elemen tersebut setelah ditemukan (default false)."),
             ),
         ),
@@ -484,7 +484,7 @@ object LiveToolRegistry {
             description = "OTAK UTAMA KONTROL MULTI-LANGKAH ANDROID (Vision + Accessibility closed-loop): membaca gambar layar real-time terbaru DAN pohon elemen (termasuk status Switch/CheckBox checked=true/false) di setiap langkah, menggulir halus seperti manusia, otomatis mencoba ulang bila ada kendala sementara dan terus berlanjut hingga goal selesai, serta MEMVERIFIKASI tujuan akhir benar-benar tercapai di layar sebelum selesai (ok=true hanya jika completed=true). WAJIB dipakai untuk semua perintah majemuk atau kontrol aplikasi/Settings apa pun.",
             params = listOf(
                 LiveToolParamSpec("goal", "STRING", "Tujuan LENGKAP misi UI beserta semua angka/jam/AM-PM/nama/status ON-OFF/teks PERSIS sesuai permintaan pengguna.", required = true),
-                LiveToolParamSpec("max_steps", "INTEGER", "Batas langkah awal (1–32, default 16; otomatis diperpanjang selama ada progres nyata).", required = false),
+                LiveToolParamSpec("max_steps", "INTEGER", "Batas langkah awal (1–48, default 16; otomatis diperpanjang selama ada progres nyata).", required = false),
                 LiveToolParamSpec("start_app", "STRING", "Opsional: nama aplikasi awal yang langsung dibuka sebelum langkah 1.", required = false),
             ),
         ),

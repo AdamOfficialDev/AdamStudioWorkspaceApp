@@ -3834,7 +3834,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         query: String,
         direction: String = "down",
         amount: String = "medium",
-        maxScrolls: Int = 12,
+        maxScrolls: Int = 24,
         tapIfFound: Boolean = false,
     ): JSONObject {
         val cleanQuery = query.trim()
@@ -3843,7 +3843,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
         val cleanDir = direction.trim().lowercase().ifBlank { "down" }
         val cleanAmt = amount.trim().lowercase().ifBlank { "medium" }
-        val boundedMax = maxScrolls.coerceIn(1, 30)
+        val boundedMax = maxScrolls.coerceIn(1, 50)
 
         var prevDigest = ""
         var stagnantSteps = 0
@@ -3873,7 +3873,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 break
             }
 
-            val digest = nodes.joinToString("|") { n -> "${n.text}:${n.desc}:${n.yNorm}:${n.rect.top}:${n.checked}" }
+            val digest = nodes.joinToString("|") { n -> "${n.text}:${n.desc}:${n.xNorm}:${n.yNorm}:${n.rect.left}:${n.rect.top}:${n.checked}" }
             if (step > 0 && digest == prevDigest) {
                 stagnantSteps += 1
                 if (stagnantSteps >= 3) {

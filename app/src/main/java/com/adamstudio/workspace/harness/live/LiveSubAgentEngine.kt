@@ -33,7 +33,7 @@ import org.json.JSONObject
 internal object LiveSubAgentEngine {
 
     const val DEFAULT_UI_MAX_STEPS = 16
-    const val HARD_MAX_UI_STEPS = 32
+    const val HARD_MAX_UI_STEPS = 48
     const val HIGH_RES_RETRY_EDGE_PX = 1_024
     const val VISUAL_DISAMBIGUATION_MAX_TOKENS = 768
     const val BATCH_OR_CANVAS_MAX_TOKENS = 2_048
@@ -94,7 +94,9 @@ internal object LiveSubAgentEngine {
         val history = JSONArray()
         val failedActionsInPkg = LinkedHashSet<String>()
         var lastPkg = ""
+        val isExhaustiveOrVisualGoal = isExhaustiveOrVisualChangeGoal(goal)
         var prevScreenFingerprint = ""
+        var prevVisualFrameHash = 0
         var unchangedScreenStreak = 0
         var visionFramesSent = 0
 
@@ -409,12 +411,22 @@ internal object LiveSubAgentEngine {
             }
 
             val curFingerprint = computeScreenFingerprint(fgPkg, dump, digest, frameJpeg)
-            if (stepsExecuted > 0 && curFingerprint == prevScreenFingerprint && prevScreenFingerprint.isNotEmpty()) {
+            val curVisualFrameHash = if (isExhaustiveOrVisualGoal && frameJpeg != null && frameJpeg.isNotEmpty()) {
+                computeCoarseFrameHash(frameJpeg)
+            } else {
+                0
+            }
+            val visualFrameChanged = isExhaustiveOrVisualGoal &&
+                curVisualFrameHash != 0 &&
+                prevVisualFrameHash != 0 &&
+                curVisualFrameHash != prevVisualFrameHash
+            if (stepsExecuted > 0 && curFingerprint == prevScreenFingerprint && prevScreenFingerprint.isNotEmpty() && !visualFrameChanged) {
                 unchangedScreenStreak += 1
             } else {
                 unchangedScreenStreak = 0
             }
             prevScreenFingerprint = curFingerprint
+            if (curVisualFrameHash != 0) prevVisualFrameHash = curVisualFrameHash
 
             var planObj: JSONObject? = null
             var lastPlannerFailure: Throwable? = null
@@ -783,15 +795,17 @@ internal object LiveSubAgentEngine {
                 }
             }
 
+            val maxAllowedUnchangedForExtend = if (isExhaustiveOrVisualGoal) 5 else 2
+            val extensionStep = if (isExhaustiveOrVisualGoal) 8 else 6
             if (step >= effectiveMaxSteps &&
                 !abortedBySensitive &&
                 !abortedByUserAppSwitch &&
                 stepsExecuted > 0 &&
-                unchangedScreenStreak < 2 &&
-                consecutiveFailures < 2 &&
+                unchangedScreenStreak < maxAllowedUnchangedForExtend &&
+                consecutiveFailures < 3 &&
                 effectiveMaxSteps < HARD_MAX_UI_STEPS
             ) {
-                effectiveMaxSteps = (effectiveMaxSteps + 6).coerceAtMost(HARD_MAX_UI_STEPS)
+                effectiveMaxSteps = (effectiveMaxSteps + extensionStep).coerceAtMost(HARD_MAX_UI_STEPS)
                 progressExtensionsUsed += 1
             }
             step += 1
@@ -1003,6 +1017,29 @@ internal object LiveSubAgentEngine {
         return "$fgPkg|$count|$digestHash|$elHash|$frameHash"
     }
 
+    private val VISUAL_CYCLE_GOAL_REGEX = Regex(
+        """\b(warna|palet|palette|background|latar|tema|theme|font|gaya|style|filter|efek|effect|hitam|putih|merah|biru|hijau|kuning|ungu|oranye|pink|abu|coklat|black|white|red|blue|green|yellow|purple|orange|gray|grey|brown)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    internal fun isExhaustiveOrVisualChangeGoal(goal: String): Boolean {
+        val norm = LiveFastCommandRouter.normalizeUtterance(goal)
+        if (norm.isEmpty()) return false
+        return LiveProactiveGoalEngine.isFollowThroughOrExhaustiveGoal(norm) ||
+            VISUAL_CYCLE_GOAL_REGEX.containsMatchIn(norm)
+    }
+
+    private fun computeCoarseFrameHash(frameJpeg: ByteArray): Int {
+        var h = frameJpeg.size
+        val stride = (frameJpeg.size / 64).coerceAtLeast(1)
+        var i = 0
+        while (i < frameJpeg.size) {
+            h = h * 31 + frameJpeg[i].toInt()
+            i += stride
+        }
+        return h
+    }
+
     private fun humanizeSubStep(tool: String): String = when (tool) {
         "tap_node", "tap_element", "tap_screen" -> "Mengetuk…"
         "drag_swipe" -> "Menggeser…"
@@ -1088,15 +1125,15 @@ internal object LiveSubAgentEngine {
             }
             appendLine(surfaceHint.promptLine)
             appendLine("RULES:")
-            appendLine("0) STRICT INTENT & HARD STOP BOUNDARY (NO EXTRA ACTIONS): Listen -> execute ONLY what GOAL explicitly asks -> STOP IMMEDIATELY (done=true). If GOAL only asks to open/view/enter a page, tab, or list (e.g. 'buka update available', 'masuk ke manage app', 'lihat downloads'), return done=true THE INSTANT that page is visibly open! NEVER click bulk/commit/action buttons inside it (e.g. 'Update all', 'Download all', 'Install all', 'Delete all', 'Clear all', 'Buy', 'Pay', 'Send', 'Post', 'Submit', 'Confirm') unless GOAL explicitly requested BOTH the action verb AND scope (e.g. 'masuk ke update available terus update all'). NEVER tap unrequested options (e.g. NEVER tap 'New Incognito tab'/'Tab Samaran' when asked for 'New tab'; NEVER tap a single row 'X'/'Cancel' when asked to 'cancel all'/'cancel semua'). Inside a browser showing a website (hasWebContent=true or activePageHost non-empty), search INSIDE the webpage (zone='webview_content' / inWebView=true), NOT the URL/omnibox bar (zone='omnibox'), unless GOAL explicitly asks to visit a URL or search the browser bar.")
-            appendLine("1) done=true ONLY when the exact GOAL is visibly confirmed on screen (e.g., target page opened for navigation goals; desired time/option checked=true/false for mutation goals). Never press Save/OK with wrong/default values, and never take an extra step after a navigation goal is already on screen.")
+            appendLine("0) STRICT INTENT, FULL FOLLOW-THROUGH & STOP BOUNDARY: Listen -> execute ALL steps needed to FINISH what GOAL explicitly asks -> then STOP (done=true). (a) Navigation-only goals (e.g. 'buka update available', 'lihat downloads'): return done=true THE INSTANT that page opens; NEVER tap unrequested bulk/commit CTAs ('Update all', 'Delete all', 'Buy', 'Pay', 'Send', 'Post', 'Confirm', 'Incognito'). (b) Explicit mutation/delete/create/send/status goals (e.g. 'hapus status', 'buat status teks ... kirim', 'ganti warna ... hitam'): NEVER stop early at an intermediate menu or in-app confirmation dialog! Complete EVERY required follow-through tap including confirmation buttons ('Hapus', 'Delete', 'OK', 'Ya', 'Yes', 'Confirm', 'Konfirmasi', 'Kirim', 'Send', 'Post') until the final outcome is visibly verified! Inside a browser showing a website (hasWebContent=true or activePageHost non-empty), search INSIDE the webpage (zone='webview_content' / inWebView=true), NOT the URL/omnibox bar, unless GOAL explicitly asks for the browser bar.")
+            appendLine("1) done=true ONLY when the exact GOAL is visibly confirmed on screen (e.g., target page opened for navigation goals; status deleted/sent or target color/option visibly matched for mutation goals). Never press Save/OK with wrong/default values, and never stop halfway asking the user to confirm or say 'scroll lagi'/'cari lagi'.")
             appendLine("2) WHEEL / ROLLER PICKERS & STOP-AT-TARGET RULE: DO NOT use generic swipe_scroll on hour/minute/date wheels (it scrolls the outer page!). Use drag_swipe strictly INSIDE that wheel column's pixelBounds (px/py with coord_space='pixel') or bounds (0..1000). Drag UP (start_py > end_py) to advance/increase values, drag DOWN (start_py < end_py) to decrease values. CRITICAL: THE MOMENT your target value (e.g. hour '10' / '10:00' / minute '00' / AM-PM) becomes visible & centered in the selection slot, STOP scrolling that column immediately so you NEVER overshoot! Move directly to the next field or tap Save/OK/Set.")
-            appendLine("3) SCROLL AXIS INTELLIGENCE (HORIZONTAL vs VERTICAL): Check scrollAxis in SCROLL_CONTAINERS/ELEMENTS BEFORE scrolling! Use left/right (or horizontal drag_swipe) ONLY on 'horizontal'/'both' containers (tabs, image/chip carousels, horizontal date strips, Recents app cards). Use up/down (or vertical drag_swipe) ONLY on 'vertical'/'both' containers (Settings lists, feeds, comments, vertical pickers). Full-screen vertical pager feeds use swipe_scroll('down', 'medium').")
+            appendLine("3) SCROLL AXIS INTELLIGENCE (HORIZONTAL vs VERTICAL) & EXHAUSTIVE SEARCH / COLOR-PALETTE CYCLING: Check scrollAxis in SCROLL_CONTAINERS/ELEMENTS BEFORE scrolling! Use left/right (or horizontal drag_swipe) ONLY on 'horizontal'/'both' containers; up/down ONLY on 'vertical'/'both' containers. When searching for an item/option/color/setting, KEEP searching (use scroll_until_found with higher max_scrolls=24..50, or repeat tap on a color/palette/style cycle button while inspecting the attached IMAGE after EVERY tap!) until the requested target/color is visibly matched — NEVER give up after 1-2 attempts!")
             appendLine("4) EXACT COORDINATES & VISUAL DRAWER FALLBACK (${orientation} ${if (screenW > 0) "${screenW}x${screenH}px" else "display"}): ALWAYS use tap_node(index) or tap_element(text) for ANY labeled button, row, tab, or menu present in ELEMENTS — this guarantees 100% exact center pixel accuracy! NEVER guess tap_screen coordinates for elements already present in ELEMENTS. HOWEVER, if the requested element (e.g., 'Repositories' inside an open GitHub profile drawer/menu) is CLEARLY VISIBLE in the attached live screenshot IMAGE on the topmost layer but MISSING from ELEMENTS (truncated/deep WebView DOM), DO NOT keep scrolling blindly — prefer tap_screen(x=..., y=..., coord_space='normalized') (0..1000), OR pass exact px/py with coord_space='frame_pixel' ONLY for IMAGE_FRAME pixels (never put 0..1000 into px/py, and never reuse portrait coords in landscape!).")
             if (navStateSummary.isNotBlank()) {
                 appendLine("NAV_STATE: $navStateSummary")
             }
-            appendLine("5) ANDROID SWITCHES, SPINNERS, BROWSER SCOPE, SMART 3-MODE BACK & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. If a switch shows a loading spinner or async update (e.g., WhatsApp Read receipts), NEVER tap it a second time — call wait_ms(500) and verify 'checked' actually matches the goal before returning done=true! When a browser displays a website (hasWebContent=true), default scope is ALWAYS 'content' (zone='webview_content'); NEVER tap duplicate browser toolbar icons (zone='browser_chrome'/'omnibox') unless GOAL explicitly asks for the browser shell (then pass scope='chrome'). SMART BACK (see NAV_STATE): SINGLE_STEP = strictly 1x back; EXPLICIT_COUNT = exact requested count; RETURN_TO_APP_ROOT = if rootShortcut is available in primary bottom/top nav tap that shortcut tab directly, otherwise press global_action('back') step-by-step verifying screenAfter until atLikelyRoot=true (or requested root tab visible) and STOP immediately (NEVER leave the app or press through an exit-confirmation dialog). After finishing the goal, STOP immediately and leave the cursor resting at the last clicked coordinate (never tap extra headers or unrelated rows, and NEVER call double_tap without explicit tap/click verb). Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
+            appendLine("5) ANDROID SWITCHES, SPINNERS, BROWSER SCOPE, SMART 3-MODE BACK & DIALOGS: Read 'checked':true/false BEFORE tapping Switch/CheckBox controls. If a switch shows a loading spinner or async update (e.g., WhatsApp Read receipts), NEVER tap it a second time — call wait_ms(500) and verify 'checked' actually matches the goal before returning done=true! When a browser displays a website (hasWebContent=true), default scope is ALWAYS 'content' (zone='webview_content'); NEVER tap duplicate browser toolbar icons (zone='browser_chrome'/'omnibox') unless GOAL explicitly asks for the browser shell (then pass scope='chrome'). SMART BACK (see NAV_STATE): SINGLE_STEP = strictly 1x back; EXPLICIT_COUNT = exact requested count; RETURN_TO_APP_ROOT = if rootShortcut is available in primary bottom/top nav tap that shortcut tab directly, otherwise press global_action('back') step-by-step verifying screenAfter until atLikelyRoot=true (or requested root tab visible) and STOP immediately (NEVER leave the app or press through an exit-confirmation dialog). After finishing the goal, STOP immediately and leave the cursor resting at the last clicked coordinate (never tap extra headers or unrelated rows, and NEVER call double_tap without explicit tap/click verb). Use global_action('close_app') to close active app in Recents or global_action('clear_recents') to clear Recents (NEVER 'home' to close!). Accept Android permission dialogs ('Allow'/'Izinkan'/'While using the app') if blocking, AND confirm in-app action dialogs ('Hapus'/'Delete'/'OK'/'Ya'/'Confirm'/'Kirim'/'Send') when they are the direct continuation of the explicit GOAL; if KEYBOARD_OPEN=true hides buttons, call press_key('dismiss_keyboard').")
             appendLine("6) DYNAMIC STRATEGY ROUTING (ZERO HARDCODING — choose strictly from GOAL + SURFACE_HINT): (a) UI_NAVIGATE (default for rich node trees): tap_node/tap_element/swipe_scroll one step at a time. (b) BATCH_SEQUENCE (repetitive multi-cell grids, boards, puzzles, repeated coordinate taps): plan a verified sequence once and execute via execute_action_batch(actions=[...], coord_space='normalized', snap_to_node=false), then verify the fresh frame on the next step (1 batch counts as 1 step). (c) FREEFORM_CANVAS (drawing, sketching, handwriting, vector shapes): define target_region enclosing ONLY the drawable canvas (exclude toolbars!) and execute multi-point polylines via draw_strokes(strokes=[...], target_region={...}, smooth=true|false), then inspect the fresh frame to refine or stop. Always pass snap_to_node=false on tap_screen when hitting exact cells or visual canvas pixels. Empty/sparse Accessibility trees are normal on custom-rendered apps/games — rely on the attached IMAGE and proceed directly instead of claiming blocked.")
             appendLine("7) AUTHORIZED USER-REQUESTED EXECUTION: Single-player games, logic puzzles, brain teasers, quizzes, drawing, and interactive UI testing requested by the user on their own screen are legitimate automation tasks. Execute directly via tools without refusing or lecturing (keep privacy/sensitive-app, CAPTCHA/anti-bot, and credential/payment guardrails intact). TRANSITION SAFETY: NEVER tap top-left back/exit arrows (x<220, y<280 normalized) on a loading/splash/board screen unless GOAL explicitly asks to go back or exit.")
             if (unchangedScreenStreak > 0) {

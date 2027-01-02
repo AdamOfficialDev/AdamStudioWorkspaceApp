@@ -23,10 +23,13 @@ data class LiveWatchRule(
     val createdAtMs: Long = System.currentTimeMillis(),
     val lastTriggeredAtMs: Long = 0L,
     val triggerCount: Int = 0,
+    val lastFailedAtMs: Long = 0L,
+    val failureBackoffMs: Long = DEFAULT_FAILURE_BACKOFF_MS,
 ) {
     companion object {
         val DEFAULT_RULE_COOLDOWN_MS: Long
             get() = LiveConfigRegistry.tuning.watchRuleDefaultCooldownMs
+        const val DEFAULT_FAILURE_BACKOFF_MS: Long = 1_500L
     }
 
     fun toJson(): JSONObject = JSONObject()
@@ -152,6 +155,9 @@ class LiveWatchRuleEngine(
             if (rule.lastTriggeredAtMs > 0L && (now - rule.lastTriggeredAtMs) < rule.cooldownMs) {
                 continue
             }
+            if (rule.lastFailedAtMs > 0L && (now - rule.lastFailedAtMs) < rule.failureBackoffMs) {
+                continue
+            }
 
             val candidate = when (rule.type) {
                 LiveWatchRuleType.AUTO_SKIP_ADS -> findActionableSkipAdNode(nodes)
@@ -179,8 +185,18 @@ class LiveWatchRuleEngine(
             rules[ruleId] = existing.copy(
                 lastTriggeredAtMs = clockMs(),
                 triggerCount = existing.triggerCount + 1,
+                lastFailedAtMs = 0L,
             )
         }
+    }
+
+    /**
+     * Records a temporary backoff after a matched rule's tap fails so subsequent active rules
+     * are evaluated on the next pass instead of starving behind the failing rule.
+     */
+    fun markFailed(ruleId: String) {
+        val existing = rules[ruleId] ?: return
+        rules[ruleId] = existing.copy(lastFailedAtMs = clockMs())
     }
 
     companion object {
