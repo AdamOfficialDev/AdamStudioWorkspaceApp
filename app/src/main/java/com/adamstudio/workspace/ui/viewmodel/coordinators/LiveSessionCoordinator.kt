@@ -269,6 +269,8 @@ internal class LiveSessionCoordinator(
     @Volatile
     private var lastSentCalibrationKey = ""
     @Volatile
+    private var lastSentCapabilitiesKey = ""
+    @Volatile
     private var pendingRecoveryGoal: PendingRecoveryGoal? = null
     private val pendingDirectivesLock = Any()
     private val pendingDirectivesQueue = ArrayDeque<String>()
@@ -412,7 +414,10 @@ internal class LiveSessionCoordinator(
                 LiveNotificationBridge.incomingNotifications.collect { notif ->
                     val cur = _uiState.value
                     val ownPkg = host.application.packageName
-                    if (notif.packageName.equals(ownPkg, ignoreCase = true) || notif.isOngoing) {
+                    if (notif.packageName.equals(ownPkg, ignoreCase = true) ||
+                        notif.isOngoing ||
+                        LivePrivacyGuard.isSensitivePackage(notif.packageName)
+                    ) {
                         return@collect
                     }
                     if (cur.connectionState != LiveConnectionState.LIVE ||
@@ -427,15 +432,18 @@ internal class LiveSessionCoordinator(
                     }
                     lastProactiveNotifKey = notif.key
                     lastProactiveNotifAtMs = now
-                    val header = notif.title.ifBlank { notif.appLabel }
-                    val snippet = notif.text.ifBlank { "(tanpa teks)" }.take(140)
-                    appendSystemTranscript("Notifikasi masuk (${notif.appLabel}): $header — $snippet")
+                    val safeAppLabel = sanitizeNotifDirectiveField(notif.appLabel, 48)
+                    val header = sanitizeNotifDirectiveField(notif.title.ifBlank { notif.appLabel }, 80)
+                    val safeText = sanitizeNotifDirectiveField(notif.text, 180)
+                    val snippet = safeText.ifBlank { "(tanpa teks)" }.take(140)
+                    appendSystemTranscript("Notifikasi masuk ($safeAppLabel): $header — $snippet")
                     if (_uiState.value.interactionMode == LiveInteractionMode.OBROLAN &&
                         activeTransport.supportsTextInput &&
                         LiveModelCatalog.supportsTextInput(activeSessionConfig.modelId)
                     ) {
+                        val safeKey = sanitizeNotifDirectiveField(notif.key, 160)
                         activeTransport.sendTextMessage(
-                            "[INCOMING_NOTIFICATION] app=${notif.appLabel} title=${header.take(80)} text=${notif.text.take(180)} canReply=${notif.canReply} key=${notif.key}",
+                            "[INCOMING_NOTIFICATION] app=$safeAppLabel title=$header text=$safeText canReply=${notif.canReply} key=$safeKey",
                         )
                     }
                 }
@@ -445,6 +453,7 @@ internal class LiveSessionCoordinator(
                     syncAccessibilityStatus()
                     syncWatchRulesState()
                     syncCursorOverlayState()
+                    maybePushDynamicCapabilitiesUpdate()
                 }
             }
             launch {
@@ -941,6 +950,7 @@ internal class LiveSessionCoordinator(
     fun refreshLiveCapabilitiesStatus(): LiveCapabilitiesStatus {
         val status = LivePersonalSenseTools.inspectCapabilitiesStatus(host.application)
         _uiState.update { it.copy(capabilitiesStatus = status) }
+        maybePushDynamicCapabilitiesUpdate(status)
         return status
     }
 
@@ -958,9 +968,15 @@ internal class LiveSessionCoordinator(
         accessibilityActive: Boolean,
     ): String {
         fun flag(ok: Boolean): String = if (ok) "READY" else "OFF/NEEDS_PERMISSION"
+        val notifStatus = when {
+            !settings.liveNotificationAccessEnabled -> "OFF_BY_USER_SETTING"
+            caps.notificationListenerGranted -> "READY"
+            caps.notificationListenerDisconnected -> "ENABLED_BUT_DISCONNECTED_REBINDING"
+            else -> "OFF/NEEDS_PERMISSION"
+        }
         return buildString {
             append("- Accessibility Device Control: ").append(flag(settings.liveDeviceControlEnabled && accessibilityActive)).append('\n')
-            append("- Notification Listener: ").append(flag(settings.liveNotificationAccessEnabled && caps.notificationListenerGranted)).append('\n')
+            append("- Notification Listener: ").append(notifStatus).append('\n')
             append("- Proactive Notif Alerts: ").append(if (settings.liveProactiveNotifAlerts) "ON" else "OFF").append('\n')
             append("- Personal Senses Toggle: ").append(if (settings.livePersonalSensesEnabled) "ON" else "OFF")
                 .append(" [Contacts=").append(flag(caps.contactsGranted))
@@ -974,6 +990,30 @@ internal class LiveSessionCoordinator(
             append("- Sensitive Action Confirmation Gate: ").append(if (settings.liveConfirmSensitiveActions) "CONFIRM_REQUIRED" else "FAST_NON_FINANCIAL")
         }.trimEnd()
     }
+
+    internal fun maybePushDynamicCapabilitiesUpdate(
+        capsOverride: LiveCapabilitiesStatus? = null,
+    ): Boolean {
+        if (_uiState.value.connectionState != LiveConnectionState.LIVE) return false
+        val settings = host.settings.value
+        val caps = capsOverride ?: _uiState.value.capabilitiesStatus
+        val accActive = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.CONNECTED
+        val summary = buildCapabilitiesSummary(settings, caps, accActive)
+        if (summary == lastSentCapabilitiesKey) return false
+        val sent = sendOrQueueTransportDirective("[CAPABILITIES_UPDATE]\n$summary")
+        if (sent) {
+            lastSentCapabilitiesKey = summary
+        }
+        return sent
+    }
+
+    private fun sanitizeNotifDirectiveField(raw: String, maxLen: Int): String =
+        raw.replace('\r', ' ')
+            .replace('\n', ' ')
+            .replace('[', '(')
+            .replace(']', ')')
+            .trim()
+            .take(maxLen)
 
     fun switchToWebSocketAndReconnect() {
         val curSettings = host.settings.value
@@ -1214,6 +1254,7 @@ internal class LiveSessionCoordinator(
         val caps = refreshLiveCapabilitiesStatus()
         val accActive = LiveDeviceControlBridge.getAccessibilityStatus(host.application) == AccessibilityBridgeStatus.CONNECTED
         val capsSummary = buildCapabilitiesSummary(settings, caps, accActive)
+        lastSentCapabilitiesKey = capsSummary
         val memContext = if (settings.liveMemoryEnabled) jarvisMemoryStore.formatPromptContext(latestMemorySnapshot) else ""
         val workspaceTelemetry = if (settings.liveWorkspaceBridgeEnabled) {
             runCatching { workspaceTelemetryProvider?.invoke().orEmpty() }.getOrDefault("")
@@ -1544,6 +1585,7 @@ internal class LiveSessionCoordinator(
         webRtcFallbackSuggestedForSession = false
         lastAutoRecoveryExecutedKey = ""
         lastSentCalibrationKey = ""
+        lastSentCapabilitiesKey = ""
         pendingRecoveryGoal = null
         synchronized(pendingDirectivesLock) { pendingDirectivesQueue.clear() }
         autoRecoveryRunning.set(false)
@@ -2557,6 +2599,13 @@ internal class LiveSessionCoordinator(
                     }
                     val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
                     if (!ok) {
+                        com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                            feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                            event = "fast_path_fail",
+                            message = "Fast-path ${match.toolName} gagal (${elapsedMs}ms): ${errText.ifBlank { "unknown" }}",
+                            durationMs = elapsedMs,
+                            details = mapOf("tool" to match.toolName, "taskState" to taskStateVal),
+                        )
                         fastPathDeduplicator.clearTool(match.toolName)
                         duplexActionLedger.clearTool(match.toolName, match.targetKey)
                         if (isFastPathBack) backActionBudget.releaseOnFailure(fastPathBackCommandId)
@@ -2802,6 +2851,12 @@ internal class LiveSessionCoordinator(
                             return@withLock
                         }
                         if (!_uiState.value.deviceControlEnabled) {
+                            com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                event = "tool_blocked_setting",
+                                message = "Tool $canonicalIncoming ditolak: Mode Kontrol Perangkat dimatikan.",
+                                details = mapOf("tool" to canonicalIncoming),
+                            )
                             val disabled = JSONObject()
                                 .put("ok", false)
                                 .put("error", "Mode Kontrol Perangkat sedang dimatikan oleh pengguna.")
@@ -2980,6 +3035,12 @@ internal class LiveSessionCoordinator(
                                 return@withLock
                             }
                             if (approved == null) {
+                                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                    event = "tool_approval_timeout",
+                                    message = "Konfirmasi tool $canonicalTool habis waktu: ${approval.summary}",
+                                    details = mapOf("tool" to canonicalTool, "package" to activePkg),
+                                )
                                 val timedOut = JSONObject()
                                     .put("ok", false)
                                     .put("timedOut", true)
@@ -2990,6 +3051,12 @@ internal class LiveSessionCoordinator(
                                 return@withLock
                             }
                             if (!approved) {
+                                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                    event = "tool_approval_denied",
+                                    message = "Tool $canonicalTool ditolak oleh pengguna: ${approval.summary}",
+                                    details = mapOf("tool" to canonicalTool, "package" to activePkg),
+                                )
                                 val denied = JSONObject()
                                     .put("ok", false)
                                     .put("deniedByUser", true)
@@ -3072,6 +3139,12 @@ internal class LiveSessionCoordinator(
                                     suppressModelAudioForTurn = false
                                     activeTransport.setOutputAudioMuted(false)
                                 }
+                                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                    event = "tool_back_budget_blocked",
+                                    message = "Aksi back diblokir oleh anggaran langkah (${budget.used}/${budget.maxAllowed}, mode=${budget.mode.name}).",
+                                    details = mapOf("tool" to canonicalTool, "backMode" to budget.mode.name),
+                                )
                                 sendToolResponseWithRetry(call.id, call.name, resp, expectedGen = callGen)
                                 return@withLock
                             }
@@ -3120,17 +3193,30 @@ internal class LiveSessionCoordinator(
                                 ),
                             )
                         } else {
-                            com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
-                                feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
-                                event = "tool_exec_fail",
-                                message = "Tool $canonicalTool gagal (${toolLatencyMs}ms): ${errStr.ifBlank { blockReason.ifBlank { "unknown" } }}",
-                                durationMs = toolLatencyMs,
-                                details = mapOf(
-                                    "tool" to canonicalTool,
-                                    "blockedReason" to blockReason,
-                                    "taskState" to taskStateStr,
-                                ),
-                            )
+                            val failDetails = mapOf(
+                                "tool" to canonicalTool,
+                                "blockedReason" to blockReason,
+                                "taskState" to taskStateStr,
+                                "permissionMissing" to result.responseJson.optString("permissionMissing"),
+                                "listenerStatus" to result.responseJson.optString("listenerStatus"),
+                            ).filterValues { it.isNotBlank() }
+                            if (blockReason.isNotBlank()) {
+                                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                    event = "tool_exec_blocked",
+                                    message = "Tool $canonicalTool diblokir guard (${toolLatencyMs}ms): ${errStr.ifBlank { blockReason }}",
+                                    durationMs = toolLatencyMs,
+                                    details = failDetails,
+                                )
+                            } else {
+                                com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                                    feature = com.adamstudio.workspace.data.model.TrackerFeature.LIVE,
+                                    event = "tool_exec_fail",
+                                    message = "Tool $canonicalTool gagal (${toolLatencyMs}ms): ${errStr.ifBlank { "unknown" }}",
+                                    durationMs = toolLatencyMs,
+                                    details = failDetails,
+                                )
+                            }
                         }
                         if (isBackGlobalAction && !ok) {
                             backActionBudget.releaseOnFailure(cloudBackCommandId)
@@ -3336,11 +3422,17 @@ internal class LiveSessionCoordinator(
         "long_press" -> "Menahan layar…"
         "double_tap" -> "Ketuk dua kali…"
         "swipe_scroll", "drag_swipe" -> "Menggulir layar…"
+        "execute_action_batch" -> "Menjalankan rangkaian aksi…"
+        "draw_strokes" -> "Menggambar di layar…"
         "type_text" -> "Mengetik teks…"
         "press_key" -> "Menekan tombol…"
         "global_action" -> "Aksi sistem…"
         "open_app" -> "Membuka aplikasi…"
+        "list_apps" -> "Mencari daftar aplikasi…"
+        "open_url" -> "Membuka tautan…"
         "open_settings" -> "Membuka Pengaturan…"
+        "share_text" -> "Membuka menu berbagi…"
+        "highlight_screen_area" -> "Menyorot area layar…"
         "get_device_state" -> "Membaca status HP…"
         "media_control" -> "Mengatur media…"
         "adjust_volume" -> "Mengatur volume…"

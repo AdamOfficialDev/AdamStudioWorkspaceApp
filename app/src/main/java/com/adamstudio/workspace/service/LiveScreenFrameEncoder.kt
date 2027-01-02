@@ -226,22 +226,22 @@ object LiveScreenFrameEncoder {
         jpegQuality: Int,
         scratch: FrameScratch? = null,
     ): ByteArray? {
-        val plane = image.planes.firstOrNull() ?: return null
-        val buffer = plane.buffer ?: return null
-        val width = image.width
-        val height = image.height
-        if (width <= 0 || height <= 0) return null
-
-        val pixelStride = plane.pixelStride
-        val rowStride = plane.rowStride
-        if (pixelStride <= 0 || rowStride <= 0) return null
-
-        val rowPadding = rowStride - pixelStride * width
-        val paddedWidth = width + (rowPadding / pixelStride).coerceAtLeast(0)
-
         var ownPadded: Bitmap? = null
         var ownCropped: Bitmap? = null
         return try {
+            val plane = image.planes.firstOrNull() ?: return null
+            val buffer = plane.buffer ?: return null
+            val width = image.width
+            val height = image.height
+            if (width <= 0 || height <= 0) return null
+
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            if (pixelStride <= 0 || rowStride <= 0) return null
+
+            val rowPadding = rowStride - pixelStride * width
+            val paddedWidth = width + (rowPadding / pixelStride).coerceAtLeast(0)
+
             buffer.rewind()
             val paddedBitmap = if (scratch != null) {
                 scratch.ensurePadded(paddedWidth, height)
@@ -299,16 +299,20 @@ object LiveScreenFrameEncoder {
         image: Image,
         scratch: FrameScratch,
     ): ArgbFrame? {
-        val plane = image.planes.firstOrNull() ?: return null
-        val buffer = plane.buffer ?: return null
-        return extractArgbPixelsFromBuffer(
-            buffer = buffer,
-            width = image.width,
-            height = image.height,
-            pixelStride = plane.pixelStride,
-            rowStride = plane.rowStride,
-            scratch = scratch,
-        )
+        return try {
+            val plane = image.planes.firstOrNull() ?: return null
+            val buffer = plane.buffer ?: return null
+            extractArgbPixelsFromBuffer(
+                buffer = buffer,
+                width = image.width,
+                height = image.height,
+                pixelStride = plane.pixelStride,
+                rowStride = plane.rowStride,
+                scratch = scratch,
+            )
+        } catch (_: IllegalStateException) {
+            null
+        }
     }
 
     internal fun extractArgbPixelsFromBuffer(

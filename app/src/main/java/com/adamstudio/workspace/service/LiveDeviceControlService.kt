@@ -3893,8 +3893,10 @@ open class LiveDeviceControlService : AccessibilityService() {
                 tapRes = tapScreenNode(found)
             }
             val matchedText = found.text.ifBlank { found.desc.ifBlank { found.bestLabel } }
+            val tapOk = tapRes?.optBoolean("ok", false) == true
+            val overallOk = !tapIfFound || tapOk
             return JSONObject()
-                .put("ok", true)
+                .put("ok", overallOk)
                 .put("found", true)
                 .put("stoppedAtTarget", true)
                 .put("query", cleanQuery)
@@ -3913,8 +3915,11 @@ open class LiveDeviceControlService : AccessibilityService() {
                 .put("targetDistanceFromCenterNorm", abs(found.yNorm - 500) + abs(found.xNorm - 500))
                 .apply {
                     if (tapIfFound) {
-                        put("tapped", tapRes?.optBoolean("ok", false) == true)
+                        put("tapped", tapOk)
                         tapRes?.optString("method")?.takeIf { it.isNotBlank() }?.let { put("tapMethod", it) }
+                        if (!tapOk) {
+                            put("error", tapRes?.optString("error")?.ifBlank { null } ?: "Elemen ditemukan tetapi ketukan gagal.")
+                        }
                     }
                 }
         }

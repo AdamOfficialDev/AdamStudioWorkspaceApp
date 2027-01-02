@@ -1725,29 +1725,40 @@ internal class LiveHarnessOrchestrator(
     private fun handleGetNotifications(args: JSONObject): LiveActionExecutionResult {
         checkNotificationsToggle()?.let { return it }
         val ctx = runtime.context
-        if (ctx != null && !LiveNotificationBridge.isNotificationListenerEnabled(ctx) &&
-            LiveNotificationBridge.activeService == null &&
-            LiveNotificationBridge.getActiveNotifications(ctx, "", 1).isEmpty()
-        ) {
-            return LiveActionExecutionResult(
-                summaryLabel = "Butuh izin Notifikasi",
-                responseJson = JSONObject()
-                    .put("ok", false)
-                    .put("permissionMissing", "NOTIFICATION_LISTENER")
-                    .put("error", "Akses Notifikasi ('${LiveConfigRegistry.appName} · ${LiveConfigRegistry.assistantName} Notifikasi') belum diaktifkan di Android."),
-            )
-        }
         val filter = args.optString("package_filter")
         val limit = args.optInt("limit", LiveConfigRegistry.tuning.orchestratorNotifDefaultLimit)
             .coerceIn(1, LiveConfigRegistry.tuning.orchestratorNotifMaxLimit)
-        val items = LiveNotificationBridge.getActiveNotifications(ctx, filter, limit)
+        val cachedItems = LiveNotificationBridge.getActiveNotifications(ctx, filter, limit)
+        if (ctx != null && LiveNotificationBridge.activeService == null) {
+            val status = LiveNotificationBridge.ensureBoundStatus(ctx)
+            if (status == com.adamstudio.workspace.service.NotificationListenerStatus.DISABLED && cachedItems.isEmpty()) {
+                return LiveNotificationBridge.serviceNotConnectedResult("Butuh izin Notifikasi", ctx)
+            }
+            if (status == com.adamstudio.workspace.service.NotificationListenerStatus.ENABLED_BUT_DISCONNECTED && cachedItems.isEmpty()) {
+                return LiveNotificationBridge.serviceNotConnectedResult("Layanan notifikasi terputus", ctx)
+            }
+            if (status == com.adamstudio.workspace.service.NotificationListenerStatus.ENABLED_BUT_DISCONNECTED) {
+                val arr = JSONArray()
+                cachedItems.forEach { arr.put(it.toJson()) }
+                return LiveActionExecutionResult(
+                    summaryLabel = "${cachedItems.size} notifikasi (cache, menyambung ulang)",
+                    responseJson = JSONObject()
+                        .put("ok", true)
+                        .put("count", cachedItems.size)
+                        .put("listenerStatus", status.name)
+                        .put("listenerDisconnected", true)
+                        .put("rebindRequested", true)
+                        .put("notifications", arr),
+                )
+            }
+        }
         val arr = JSONArray()
-        items.forEach { arr.put(it.toJson()) }
+        cachedItems.forEach { arr.put(it.toJson()) }
         return LiveActionExecutionResult(
-            summaryLabel = "${items.size} notifikasi aktif",
+            summaryLabel = "${cachedItems.size} notifikasi aktif",
             responseJson = JSONObject()
                 .put("ok", true)
-                .put("count", items.size)
+                .put("count", cachedItems.size)
                 .put("notifications", arr),
         )
     }
@@ -1757,12 +1768,16 @@ internal class LiveHarnessOrchestrator(
         return LiveNotificationBridge.replyToNotification(
             key = args.optString("notification_key"),
             message = args.optString("message"),
+            context = runtime.context,
         )
     }
 
     private fun handleDismissNotification(args: JSONObject): LiveActionExecutionResult {
         checkNotificationsToggle()?.let { return it }
-        return LiveNotificationBridge.dismissNotification(args.optString("notification_key"))
+        return LiveNotificationBridge.dismissNotification(
+            keyOrAll = args.optString("notification_key"),
+            context = runtime.context,
+        )
     }
 
     private suspend inline fun withPersonalSensesCheck(

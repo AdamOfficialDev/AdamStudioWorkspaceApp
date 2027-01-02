@@ -889,6 +889,12 @@ internal fun AdamStudioRootScreen(
                     onToggleCameraLookEnabled = viewModel::setLiveCameraLookEnabled,
                     onTogglePersonalSensesEnabled = viewModel::setLivePersonalSensesEnabled,
                     onRequestNotificationAccessPermission = {
+                        val rebindSent = com.adamstudio.workspace.service.LiveNotificationBridge
+                            .requestRebindIfEnabled(context, force = true)
+                        viewModel.refreshLiveCapabilitiesStatus()
+                        if (rebindSent) {
+                            viewModel.showToast("Mencoba menyambung ulang Akses Notifikasi. Jika belum aktif, matikan lalu nyalakan lagi di Pengaturan.")
+                        }
                         runCatching {
                             jarvisSpecialSettingsLauncher.launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         }.onFailure {

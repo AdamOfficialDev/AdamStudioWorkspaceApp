@@ -15,12 +15,15 @@ import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.location.Geocoder
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.media.ImageReader
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.Settings
@@ -66,14 +69,15 @@ internal object LivePersonalSenseTools {
         val hasLocation = hasPerm(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ||
             hasPerm(ctx, Manifest.permission.ACCESS_FINE_LOCATION)
         val hasCamera = hasPerm(ctx, Manifest.permission.CAMERA)
-        val hasNotifListener = LiveNotificationBridge.isNotificationListenerEnabled(ctx)
+        val notifStatus = LiveNotificationBridge.ensureBoundStatus(ctx)
         val hasDnd = runCatching {
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.isNotificationPolicyAccessGranted == true
         }.getOrDefault(false)
         val hasWriteSettings = runCatching { Settings.System.canWrite(ctx) }.getOrDefault(false)
         return LiveCapabilitiesStatus(
-            notificationListenerGranted = hasNotifListener,
+            notificationListenerGranted = notifStatus == NotificationListenerStatus.CONNECTED,
+            notificationListenerDisconnected = notifStatus == NotificationListenerStatus.ENABLED_BUT_DISCONNECTED,
             contactsGranted = hasContacts,
             calendarGranted = hasCalendar,
             locationGranted = hasLocation,
@@ -116,7 +120,8 @@ internal object LivePersonalSenseTools {
         )
         val map = LinkedHashMap<String, ContactAcc>()
 
-        runCatching {
+        var lastQueryError: String? = null
+        val phoneQueryOk = runCatching {
             val uri = Uri.withAppendedPath(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI,
                 Uri.encode(query),
@@ -145,11 +150,13 @@ internal object LivePersonalSenseTools {
                     if (phone.isNotBlank()) acc.phones.add(phone)
                 }
             }
-        }
+            true
+        }.onFailure { lastQueryError = it.message }.getOrDefault(false)
 
         // Also check email contacts if phone filter didn't reach limit
+        var emailQueryOk = true
         if (map.size < safeLimit) {
-            runCatching {
+            emailQueryOk = runCatching {
                 val uri = Uri.withAppendedPath(
                     ContactsContract.CommonDataKinds.Email.CONTENT_FILTER_URI,
                     Uri.encode(query),
@@ -172,7 +179,17 @@ internal object LivePersonalSenseTools {
                         if (email.isNotBlank()) acc.emails.add(email)
                     }
                 }
-            }
+                true
+            }.onFailure { lastQueryError = it.message }.getOrDefault(false)
+        }
+
+        if (!phoneQueryOk && !emailQueryOk) {
+            return@withContext LiveActionExecutionResult(
+                summaryLabel = "Gagal membaca kontak",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("error", lastQueryError?.ifBlank { null } ?: "Penyedia kontak tidak merespons."),
+            )
         }
 
         val arr = JSONArray()
@@ -190,7 +207,12 @@ internal object LivePersonalSenseTools {
                 .put("ok", true)
                 .put("query", query)
                 .put("count", arr.length())
-                .put("contacts", arr),
+                .put("contacts", arr)
+                .apply {
+                    if (!phoneQueryOk || !emailQueryOk) {
+                        put("warning", "Sebagian indeks kontak gagal dibaca: ${lastQueryError.orEmpty()}")
+                    }
+                },
         )
     }
 
@@ -356,6 +378,8 @@ internal object LivePersonalSenseTools {
             add(LocationManager.NETWORK_PROVIDER)
             add(LocationManager.PASSIVE_PROVIDER)
         }
+        val nowMs = System.currentTimeMillis()
+        val staleThresholdMs = 10L * 60L * 1000L
         var best: Location? = null
         for (p in providers) {
             val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
@@ -364,11 +388,17 @@ internal object LivePersonalSenseTools {
                 best = loc
             }
         }
+        if (best == null || nowMs - best.time > staleThresholdMs) {
+            val fresh = requestFreshLocationFix(ctx, lm, providers)
+            if (fresh != null) {
+                best = fresh
+            }
+        }
         val loc = best ?: return@withContext LiveActionExecutionResult(
             summaryLabel = "Lokasi belum terbaca",
             responseJson = JSONObject()
                 .put("ok", false)
-                .put("error", "GPS/Lokasi belum memiliki posisi terakhir yang tersimpan. Pastikan GPS aktif."),
+                .put("error", "GPS/Lokasi belum berhasil mendapatkan posisi saat ini. Pastikan layanan Lokasi aktif dan coba di area terbuka."),
         )
         val addressText = runCatching {
             if (!Geocoder.isPresent()) return@runCatching ""
@@ -396,6 +426,52 @@ internal object LivePersonalSenseTools {
                 .put("provider", loc.provider.orEmpty())
                 .put("address", addressText),
         )
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun requestFreshLocationFix(
+        ctx: Context,
+        lm: LocationManager,
+        providers: List<String>,
+    ): Location? {
+        val activeProvider = providers.firstOrNull { p ->
+            p != LocationManager.PASSIVE_PROVIDER &&
+                runCatching { lm.isProviderEnabled(p) }.getOrDefault(false)
+        } ?: return null
+
+        return withTimeoutOrNull(4_500L) {
+            suspendCancellableCoroutine { cont ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val signal = CancellationSignal()
+                    cont.invokeOnCancellation { runCatching { signal.cancel() } }
+                    runCatching {
+                        lm.getCurrentLocation(
+                            activeProvider,
+                            signal,
+                            ContextCompat.getMainExecutor(ctx),
+                        ) { fix ->
+                            if (cont.isActive) cont.resume(fix)
+                        }
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                } else {
+                    val listener = object : LocationListener {
+                        override fun onLocationChanged(location: Location) {
+                            runCatching { lm.removeUpdates(this) }
+                            if (cont.isActive) cont.resume(location)
+                        }
+                    }
+                    cont.invokeOnCancellation { runCatching { lm.removeUpdates(listener) } }
+                    runCatching {
+                        @Suppress("DEPRECATION")
+                        lm.requestSingleUpdate(activeProvider, listener, Looper.getMainLooper())
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            }
+        }
     }
 
     fun navigateMaps(
@@ -485,6 +561,7 @@ internal object LivePersonalSenseTools {
 
         val savedPath = runCatching {
             val outDir = File(ctx.cacheDir, "jarvis_camera").apply { if (!exists()) mkdirs() }
+            pruneOldCameraFiles(outDir)
             val outFile = File(outDir, "look_${System.currentTimeMillis()}.jpg")
             outFile.writeBytes(jpegBytes)
             outFile.absolutePath
@@ -495,9 +572,13 @@ internal object LivePersonalSenseTools {
         }
         var visionAnalysis = ""
         var visionError = ""
-        if (settings != null && keyPoolManager != null) {
+        if (settings == null || keyPoolManager == null) {
+            visionError = "Konfigurasi API Gemini belum tersedia untuk menganalisis foto kamera."
+        } else {
             val keys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
-            if (keys.isNotEmpty()) {
+            if (keys.isEmpty()) {
+                visionError = "API key Gemini belum dikonfigurasi untuk menganalisis foto kamera."
+            } else {
                 val client = httpClient
                 if (client == null) {
                     visionError = "Shared OkHttpClient belum tersedia untuk analisis kamera."
@@ -540,25 +621,44 @@ internal object LivePersonalSenseTools {
         )
     }
 
+    private fun pruneOldCameraFiles(outDir: File) {
+        val now = System.currentTimeMillis()
+        val maxAgeMs = 10L * 60L * 1000L
+        val files = outDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        files.forEachIndexed { idx, file ->
+            if (idx >= 3 || now - file.lastModified() > maxAgeMs) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private suspend fun captureSingleJpeg(cm: CameraManager, cameraId: String): ByteArray? {
         val thread = HandlerThread("JarvisCameraLook").apply { start() }
         val handler = Handler(thread.looper)
+        val cameraLock = Any()
         var reader: ImageReader? = null
         var device: CameraDevice? = null
+        var closed = false
         return try {
             suspendCancellableCoroutine { cont ->
                 reader = ImageReader.newInstance(1280, 720, ImageFormat.JPEG, 2)
                 reader?.setOnImageAvailableListener({ r ->
-                    val img = runCatching { r.acquireLatestImage() }.getOrNull()
-                    if (img != null) {
-                        val bytes = runCatching {
-                            val buf = img.planes[0].buffer
+                    val bytes = synchronized(cameraLock) {
+                        if (closed) return@synchronized null
+                        val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@synchronized null
+                        try {
+                            val buf = img.planes.firstOrNull()?.buffer ?: return@synchronized null
                             ByteArray(buf.remaining()).also { buf.get(it) }
-                        }.getOrNull()
-                        img.close()
-                        if (cont.isActive) cont.resume(bytes)
+                        } catch (_: Throwable) {
+                            null
+                        } finally {
+                            runCatching { img.close() }
+                        }
                     }
+                    if (bytes != null && cont.isActive) cont.resume(bytes)
                 }, handler)
 
                 val stateCb = object : CameraDevice.StateCallback() {
@@ -620,8 +720,11 @@ internal object LivePersonalSenseTools {
                 }
             }
         } finally {
-            runCatching { device?.close() }
-            runCatching { reader?.close() }
+            synchronized(cameraLock) {
+                closed = true
+                runCatching { device?.close() }
+                runCatching { reader?.close() }
+            }
             runCatching { thread.quitSafely() }
         }
     }

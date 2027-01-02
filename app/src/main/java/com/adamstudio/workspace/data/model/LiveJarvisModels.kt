@@ -80,6 +80,7 @@ data class LiveNotificationSnapshot(
  */
 data class LiveCapabilitiesStatus(
     val notificationListenerGranted: Boolean = false,
+    val notificationListenerDisconnected: Boolean = false,
     val contactsGranted: Boolean = false,
     val calendarGranted: Boolean = false,
     val locationGranted: Boolean = false,

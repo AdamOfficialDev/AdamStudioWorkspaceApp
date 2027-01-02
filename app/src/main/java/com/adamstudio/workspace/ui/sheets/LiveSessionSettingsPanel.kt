@@ -1800,9 +1800,14 @@ internal fun LiveSessionSettingsPanel(
                 ) {
                     JarvisPermissionRow(
                         label = "Akses Notifikasi",
-                        detail = "Baca & balas cepat notifikasi WhatsApp / Telegram",
+                        detail = if (caps.notificationListenerDisconnected) {
+                            "Izin aktif, tetapi layanan terputus sistem — ketuk Sambungkan"
+                        } else {
+                            "Baca & balas cepat notifikasi WhatsApp / Telegram"
+                        },
                         granted = caps.notificationListenerGranted,
-                        buttonText = "Aktifkan",
+                        isDisconnected = caps.notificationListenerDisconnected,
+                        buttonText = if (caps.notificationListenerDisconnected) "Sambungkan" else "Aktifkan",
                         buttonTag = "live_perm_notif_button",
                         onRequest = onRequestNotificationAccessPermission,
                     )
@@ -2252,13 +2257,15 @@ private fun JarvisPermissionRow(
     buttonText: String,
     buttonTag: String,
     onRequest: () -> Unit,
+    isDisconnected: Boolean = false,
 ) {
     val colors = LocalStudioColors.current
-    val statusColor = if (granted) colors.emerald else colors.amber
+    val isReady = granted && !isDisconnected
+    val statusColor = if (isReady) colors.emerald else colors.amber
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = statusColor.copy(alpha = if (colors.isDark) 0.07f else 0.05f),
-        border = BorderStroke(0.9.dp, statusColor.copy(alpha = if (granted) 0.30f else 0.36f)),
+        border = BorderStroke(0.9.dp, statusColor.copy(alpha = if (isReady) 0.30f else 0.36f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -2285,9 +2292,13 @@ private fun JarvisPermissionRow(
                         color = colors.foreground,
                     )
                     JarvisHudBadge(
-                        text = if (granted) "Aktif" else "Perlu Izin",
+                        text = when {
+                            isReady -> "Aktif"
+                            isDisconnected -> "Terputus"
+                            else -> "Perlu Izin"
+                        },
                         accent = statusColor,
-                        filled = granted,
+                        filled = isReady,
                     )
                 }
                 Text(
@@ -2296,7 +2307,7 @@ private fun JarvisPermissionRow(
                     color = colors.mutedForeground,
                 )
             }
-            if (!granted) {
+            if (!isReady) {
                 StudioInteractiveSurface(
                     onClick = onRequest,
                     shape = RoundedCornerShape(9.dp),

@@ -210,10 +210,10 @@ object LiveToolRegistry {
             name = "open_settings",
             kind = LiveToolKind.APP_SWITCH,
             settleDelayMs = 450L,
-            description = "HANYA untuk Pengaturan SISTEM Android HP (wifi, bluetooth, display, sound, battery, apps, app_info, notifications, security, privacy, language, keyboard, developer, accessibility, location, airplane, date, storage, network, atau main). Jika pengguna meminta mengubah pengaturan setelah halaman dibuka, WAJIB lanjutkan dengan delegate_ui_mission. JANGAN dipakai saat pengguna sedang di dalam TikTok/WhatsApp/IG/YT dan bilang 'buka setting' untuk akun/aplikasi itu (pakai observe_screen / tap_node / tap_element).",
+            description = "HANYA untuk Pengaturan SISTEM Android HP (wifi, bluetooth, display, sound, battery, apps, app_info, notifications, notification_access, dnd, write_settings, security, privacy, language, keyboard, developer, accessibility, location, airplane, date, storage, network, atau main). Pakai page='notification_access' untuk membuka izin Akses Notifikasi (bukan 'notifications'). Jika pengguna meminta mengubah pengaturan setelah halaman dibuka, WAJIB lanjutkan dengan delegate_ui_mission. JANGAN dipakai saat pengguna sedang di dalam TikTok/WhatsApp/IG/YT dan bilang 'buka setting' untuk akun/aplikasi itu (pakai observe_screen / tap_node / tap_element).",
             params = listOf(
-                LiveToolParamSpec("page", "STRING", "Nama halaman pengaturan sistem Android (misal wifi, display, app_info, notifications, accessibility)."),
-                LiveToolParamSpec("package_name", "STRING", "Opsional: package aplikasi target khusus untuk page='app_info' (kosong = app aktif saat ini)."),
+                LiveToolParamSpec("page", "STRING", "Nama halaman pengaturan sistem Android (misal wifi, display, app_info, notifications, notification_access, dnd, write_settings, accessibility)."),
+                LiveToolParamSpec("package_name", "STRING", "Opsional: package aplikasi target khusus untuk page='app_info' atau 'write_settings' (kosong = app aktif/aplikasi ini)."),
                 LiveToolParamSpec("is_system_explicit", "BOOLEAN", "Set true HANYA jika pengguna secara eksplisit meminta Pengaturan HP/Android (bukan settings dalam aplikasi aktif)."),
             ),
         ),

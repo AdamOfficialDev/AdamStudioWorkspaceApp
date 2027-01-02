@@ -15,7 +15,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import com.adamstudio.workspace.R
 import com.adamstudio.workspace.data.local.LiveConfigRegistry
+import com.adamstudio.workspace.data.local.UniversalTracker
 import com.adamstudio.workspace.data.model.LiveNotificationSnapshot
+import com.adamstudio.workspace.data.model.TrackerFeature
+import com.adamstudio.workspace.harness.live.LivePrivacyGuard
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -25,6 +28,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+enum class NotificationListenerStatus {
+    DISABLED,
+    ENABLED_BUT_DISCONNECTED,
+    CONNECTED,
+}
 
 /**
  * In-process bridge for [LiveNotificationListenerService] so Comms Sentinel tools and
@@ -41,19 +51,32 @@ object LiveNotificationBridge {
     private val _incomingNotifications = MutableSharedFlow<LiveNotificationSnapshot>(extraBufferCapacity = 32)
     val incomingNotifications: SharedFlow<LiveNotificationSnapshot> = _incomingNotifications.asSharedFlow()
 
+    private const val MAX_SNAPSHOT_CACHE_SIZE = 120
+    private const val REBIND_COOLDOWN_MS = 2_000L
+    private val lastRebindAttemptMs = AtomicLong(0L)
+
+    @Volatile
+    internal var requestRebindRunner: ((ComponentName) -> Unit)? = null
+
     private val snapshotCache = ConcurrentHashMap<String, LiveNotificationSnapshot>()
 
     internal fun attach(service: LiveNotificationListenerService?) {
         activeService = service
         _isConnected.value = service != null
         if (service != null) {
+            lastRebindAttemptMs.set(0L)
             refreshCacheFromService(service)
         }
     }
 
     internal fun onPosted(sbn: StatusBarNotification, context: Context) {
         val snap = toSnapshot(sbn, context) ?: return
+        if (LivePrivacyGuard.isSensitivePackage(snap.packageName)) {
+            snapshotCache.remove(snap.key)
+            return
+        }
         snapshotCache[snap.key] = snap
+        trimSnapshotCacheIfNeeded()
         _incomingNotifications.tryEmit(snap)
     }
 
@@ -61,6 +84,15 @@ object LiveNotificationBridge {
         if (!key.isNullOrBlank()) {
             snapshotCache.remove(key)
         }
+    }
+
+    private fun trimSnapshotCacheIfNeeded() {
+        if (snapshotCache.size <= MAX_SNAPSHOT_CACHE_SIZE) return
+        val keysToDrop = snapshotCache.entries
+            .sortedBy { it.value.postedAt }
+            .take((snapshotCache.size - MAX_SNAPSHOT_CACHE_SIZE).coerceAtLeast(1))
+            .map { it.key }
+        keysToDrop.forEach { snapshotCache.remove(it) }
     }
 
     fun isNotificationListenerEnabled(context: Context): Boolean {
@@ -72,6 +104,58 @@ object LiveNotificationBridge {
             ).orEmpty()
             LiveDeviceControlBridge.matchesEnabledServicesString(enabled, expected)
         }.getOrDefault(false)
+    }
+
+    fun getListenerStatus(context: Context): NotificationListenerStatus = when {
+        activeService != null -> NotificationListenerStatus.CONNECTED
+        isNotificationListenerEnabled(context) -> NotificationListenerStatus.ENABLED_BUT_DISCONNECTED
+        else -> NotificationListenerStatus.DISABLED
+    }
+
+    fun requestRebindIfEnabled(context: Context, force: Boolean = false): Boolean {
+        if (activeService != null) return false
+        if (!isNotificationListenerEnabled(context)) return false
+        val now = System.currentTimeMillis()
+        val prev = lastRebindAttemptMs.get()
+        if (!force && prev > 0L && now - prev < REBIND_COOLDOWN_MS) {
+            return false
+        }
+        if (!lastRebindAttemptMs.compareAndSet(prev, now)) {
+            return false
+        }
+        val component = ComponentName(context.packageName, LiveNotificationListenerService::class.java.name)
+        val ok = runCatching {
+            val runner = requestRebindRunner
+            if (runner != null) {
+                runner(component)
+            } else {
+                NotificationListenerService.requestRebind(component)
+            }
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            UniversalTracker.shared.info(
+                feature = TrackerFeature.LIVE,
+                event = "notif_listener_rebind_requested",
+                message = "Meminta Android menyambung ulang layanan Akses Notifikasi.",
+                details = mapOf("force" to force.toString()),
+            )
+        } else {
+            UniversalTracker.shared.warn(
+                feature = TrackerFeature.LIVE,
+                event = "notif_listener_rebind_failed",
+                message = "Gagal meminta Android menyambung ulang layanan Akses Notifikasi.",
+            )
+        }
+        return ok
+    }
+
+    fun ensureBoundStatus(context: Context): NotificationListenerStatus {
+        val status = getListenerStatus(context)
+        if (status == NotificationListenerStatus.ENABLED_BUT_DISCONNECTED) {
+            requestRebindIfEnabled(context)
+        }
+        return status
     }
 
     fun buildNotificationListenerSettingsIntent(): Intent =
@@ -93,6 +177,7 @@ object LiveNotificationBridge {
         return snapshotCache.values
             .asSequence()
             .filter { ownPkg.isBlank() || !it.packageName.equals(ownPkg, ignoreCase = true) }
+            .filter { !LivePrivacyGuard.isSensitivePackage(it.packageName) }
             .filter {
                 filter.isEmpty() ||
                     it.packageName.lowercase().contains(filter) ||
@@ -104,7 +189,11 @@ object LiveNotificationBridge {
             .toList()
     }
 
-    fun replyToNotification(key: String, message: String): LiveActionExecutionResult {
+    fun replyToNotification(
+        key: String,
+        message: String,
+        context: Context? = null,
+    ): LiveActionExecutionResult {
         val cleanKey = key.trim()
         val cleanMsg = message.trim()
         if (cleanKey.isEmpty() || cleanMsg.isEmpty()) {
@@ -115,11 +204,14 @@ object LiveNotificationBridge {
                     .put("error", "Parameter notification_key dan message wajib diisi."),
             )
         }
-        val service = activeService ?: return serviceNotConnectedResult("Balas notifikasi gagal")
+        val service = activeService ?: return serviceNotConnectedResult("Balas notifikasi gagal", context)
         return service.sendInlineReply(cleanKey, cleanMsg)
     }
 
-    fun dismissNotification(keyOrAll: String): LiveActionExecutionResult {
+    fun dismissNotification(
+        keyOrAll: String,
+        context: Context? = null,
+    ): LiveActionExecutionResult {
         val target = keyOrAll.trim()
         if (target.isEmpty()) {
             return LiveActionExecutionResult(
@@ -129,7 +221,7 @@ object LiveNotificationBridge {
                     .put("error", "Isi notification_key atau 'all' untuk menghapus notifikasi."),
             )
         }
-        val service = activeService ?: return serviceNotConnectedResult("Hapus notifikasi gagal")
+        val service = activeService ?: return serviceNotConnectedResult("Hapus notifikasi gagal", context)
         return service.dismissByTarget(target)
     }
 
@@ -138,24 +230,55 @@ object LiveNotificationBridge {
         snapshots.forEach { snapshotCache[it.key] = it }
     }
 
+    internal fun resetTestingState() {
+        snapshotCache.clear()
+        lastRebindAttemptMs.set(0L)
+        requestRebindRunner = null
+        activeService = null
+        _isConnected.value = false
+    }
+
     internal fun emitIncomingForTesting(snapshot: LiveNotificationSnapshot) {
         snapshotCache[snapshot.key] = snapshot
+        trimSnapshotCacheIfNeeded()
         _incomingNotifications.tryEmit(snapshot)
     }
 
-    private fun serviceNotConnectedResult(label: String): LiveActionExecutionResult {
+    internal fun serviceNotConnectedResult(
+        label: String,
+        context: Context? = null,
+    ): LiveActionExecutionResult {
         val listenerLabel = runCatching {
-            activeService?.getString(R.string.live_notification_listener_label)
+            context?.getString(R.string.live_notification_listener_label)
         }.getOrNull().takeIf { !it.isNullOrBlank() }
             ?: "${LiveConfigRegistry.appName} · ${LiveConfigRegistry.assistantName} Notifikasi"
+        val status = context?.let { getListenerStatus(it) } ?: NotificationListenerStatus.DISABLED
+        val rebindRequested = if (status == NotificationListenerStatus.ENABLED_BUT_DISCONNECTED && context != null) {
+            requestRebindIfEnabled(context)
+        } else {
+            false
+        }
+        val errorMsg = if (status == NotificationListenerStatus.ENABLED_BUT_DISCONNECTED) {
+            "Izin Akses Notifikasi ('$listenerLabel') sudah aktif di Android, tetapi layanan sedang terputus oleh sistem. Aplikasi sedang mencoba menyambung ulang; coba lagi beberapa detik atau matikan-hidupkan ulang Akses Notifikasi di Pengaturan Android."
+        } else {
+            "Akses Notifikasi ('$listenerLabel') belum aktif. Aktifkan di Pengaturan Live -> Akses Notifikasi (atau open_settings page='notification_access')."
+        }
         return LiveActionExecutionResult(
-            summaryLabel = label,
+            summaryLabel = if (status == NotificationListenerStatus.ENABLED_BUT_DISCONNECTED) {
+                "Layanan notifikasi terputus"
+            } else {
+                label
+            },
             responseJson = JSONObject()
                 .put("ok", false)
-                .put(
-                    "error",
-                    "Akses Notifikasi ('$listenerLabel') belum aktif. Aktifkan di Pengaturan Live -> Akses Notifikasi.",
-                ),
+                .put("listenerStatus", status.name)
+                .put("rebindRequested", rebindRequested)
+                .apply {
+                    if (status == NotificationListenerStatus.DISABLED) {
+                        put("permissionMissing", "NOTIFICATION_LISTENER")
+                    }
+                }
+                .put("error", errorMsg),
         )
     }
 
@@ -167,10 +290,12 @@ object LiveNotificationBridge {
         val seen = HashSet<String>(active.size * 2)
         for (sbn in active) {
             val snap = toSnapshot(sbn, context) ?: continue
+            if (LivePrivacyGuard.isSensitivePackage(snap.packageName)) continue
             seen.add(snap.key)
             snapshotCache[snap.key] = snap
         }
         snapshotCache.keys.retainAll(seen)
+        trimSnapshotCacheIfNeeded()
     }
 
     internal fun toSnapshot(sbn: StatusBarNotification, context: Context): LiveNotificationSnapshot? {
@@ -230,16 +355,31 @@ class LiveNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         LiveNotificationBridge.attach(this)
+        UniversalTracker.shared.info(
+            feature = TrackerFeature.LIVE,
+            event = "notif_listener_connected",
+            message = "Layanan Akses Notifikasi terhubung dengan Android.",
+        )
     }
 
     override fun onListenerDisconnected() {
         LiveNotificationBridge.attach(null)
+        UniversalTracker.shared.warn(
+            feature = TrackerFeature.LIVE,
+            event = "notif_listener_disconnected",
+            message = "Layanan Akses Notifikasi terputus oleh sistem Android.",
+        )
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
         if (LiveNotificationBridge.activeService === this) {
             LiveNotificationBridge.attach(null)
+            UniversalTracker.shared.warn(
+                feature = TrackerFeature.LIVE,
+                event = "notif_listener_destroyed",
+                message = "Layanan Akses Notifikasi dihentikan oleh sistem.",
+            )
         }
         super.onDestroy()
     }
@@ -263,6 +403,15 @@ class LiveNotificationListenerService : NotificationListenerService() {
                     .put("ok", false)
                     .put("error", "Notifikasi '$targetKey' sudah ditutup atau tidak ditemukan."),
             )
+        if (LivePrivacyGuard.isSensitivePackage(sbn.packageName.orEmpty())) {
+            return LiveActionExecutionResult(
+                summaryLabel = "Balasan diblokir (privasi)",
+                responseJson = JSONObject()
+                    .put("ok", false)
+                    .put("blockedByPrivacy", true)
+                    .put("error", "Balas cepat untuk notifikasi aplikasi sensitif (${sbn.packageName}) diblokir demi privasi."),
+            )
+        }
         val notification = sbn.notification
             ?: return LiveActionExecutionResult(
                 summaryLabel = "Notifikasi kosong",
@@ -309,6 +458,7 @@ class LiveNotificationListenerService : NotificationListenerService() {
             var cleared = 0
             for (sbn in active) {
                 if (sbn.packageName.equals(packageName, ignoreCase = true)) continue
+                if (LivePrivacyGuard.isSensitivePackage(sbn.packageName.orEmpty())) continue
                 if (!sbn.isClearable || sbn.isOngoing) continue
                 runCatching {
                     cancelNotification(sbn.key)

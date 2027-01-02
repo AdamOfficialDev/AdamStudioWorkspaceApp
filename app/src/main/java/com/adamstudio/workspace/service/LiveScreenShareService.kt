@@ -13,6 +13,7 @@ import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -198,7 +199,10 @@ class LiveScreenShareService : Service() {
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
+    @Volatile
     private var imageReader: ImageReader? = null
+    private val imageReaderLock = Any()
+    private val captureGeneration = AtomicLong(0L)
     private var displayManager: DisplayManager? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
@@ -410,8 +414,11 @@ class LiveScreenShareService : Service() {
         val rawH = realMetrics.heightPx.coerceAtLeast(320)
         val densityDpi = realMetrics.densityDpi
         val scaled = LiveScreenFrameEncoder.calculateScaledSize(rawW, rawH, maxEdgePx)
-        val reader = createConfiguredImageReader(scaled.width, scaled.height, handler)
-        imageReader = reader
+        val expectedGen = captureGeneration.incrementAndGet()
+        val reader = createConfiguredImageReader(scaled.width, scaled.height, handler, expectedGen)
+        synchronized(imageReaderLock) {
+            imageReader = reader
+        }
         activeRawWidth = rawW
         activeRawHeight = rawH
         activeScaledWidth = scaled.width
@@ -463,140 +470,192 @@ class LiveScreenShareService : Service() {
         LiveScreenShareBridge.setSharingActive(true, "${scaled.width}×${scaled.height}")
     }
 
+    private data class PendingFrameDispatch(
+        val argbCallback: ((IntArray, Int, Int) -> Boolean)?,
+        val argbFrame: LiveScreenFrameEncoder.ArgbFrame?,
+        val jpegBytes: ByteArray?,
+        val signature: Long,
+        val sigChanged: Boolean,
+        val forced: Boolean,
+        val captureStartMs: Long,
+        val encodeMs: Long,
+        val nowMs: Long,
+    )
+
     private fun createConfiguredImageReader(
         width: Int,
         height: Int,
         handler: Handler,
+        expectedGen: Long,
     ): ImageReader {
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ r ->
-            val image = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+            handleImageAvailable(r, expectedGen)
+        }, handler)
+        return reader
+    }
+
+    /**
+     * Handles an [ImageReader] frame callback under [imageReaderLock] so concurrent teardown or
+     * rotation cannot close the [ImageReader] or recycle [frameScratch] while the buffer is read.
+     * Frame callbacks are dispatched strictly outside the lock to prevent deadlocks.
+     */
+    internal fun handleImageAvailable(reader: ImageReader, expectedGen: Long) {
+        val pendingDispatch = synchronized(imageReaderLock) {
+            if (imageReader !== reader || captureGeneration.get() != expectedGen) {
+                return
+            }
+            val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
             try {
                 if (LiveScreenShareBridge.isPrivacyPaused.value) {
-                    return@setOnImageAvailableListener
+                    return
                 }
-                val plane = image.planes.firstOrNull() ?: return@setOnImageAvailableListener
-                val buffer = plane.buffer ?: return@setOnImageAvailableListener
-                val captureStartMs = android.os.SystemClock.elapsedRealtime()
-                val now = System.currentTimeMillis()
-                val prevMs = lastFrameSentMs.get()
-                val forced = LiveScreenShareBridge.forceNextFrame.get()
-                val adaptive = LiveScreenFrameEncoder.computeAdaptiveIntervals(
-                    baseMinIntervalMs = minFrameIntervalMs,
-                    baseKeepaliveMs = keepaliveIntervalMs,
-                    consecutiveStaticFrames = consecutiveStaticFrames.get(),
-                    isLowBandwidth = LiveScreenShareBridge.isLowBandwidthMode.value,
-                )
-
-                // Fast pre-gate: avoid scanning pixel buffers when minIntervalMs has not elapsed yet.
-                if (!LiveScreenFrameEncoder.shouldCheckSignature(
-                        nowMs = now,
-                        lastSentMs = prevMs,
-                        minIntervalMs = adaptive.minIntervalMs,
-                        keepaliveMs = adaptive.keepaliveMs,
-                        forced = forced,
-                    )
-                ) {
-                    return@setOnImageAvailableListener
-                }
-
-                val signature = LiveScreenFrameEncoder.computeFrameSignature(
-                    buffer = buffer,
-                    width = image.width,
-                    height = image.height,
-                    rowStride = plane.rowStride,
-                    pixelStride = plane.pixelStride,
-                )
-                val hadSig = hasFrameSignature.get()
-                val sigChanged = !hadSig || signature != lastFrameSignature.get()
-
-                if (!LiveScreenFrameEncoder.shouldSendFrame(
-                        nowMs = now,
-                        lastSentMs = prevMs,
-                        minIntervalMs = adaptive.minIntervalMs,
-                        keepaliveMs = adaptive.keepaliveMs,
-                        forced = forced,
-                        signatureChanged = sigChanged,
-                    )
-                ) {
-                    return@setOnImageAvailableListener
-                }
-
-                val argbCallback = LiveScreenShareBridge.onFrameArgb
-                if (argbCallback != null) {
-                    val encodeStartMs = android.os.SystemClock.elapsedRealtime()
-                    val frame = LiveScreenFrameEncoder.extractArgbPixels(image, frameScratch)
-                    val encodeMs = (android.os.SystemClock.elapsedRealtime() - encodeStartMs).coerceAtLeast(0L)
-                    if (frame != null) {
-                        val cached = frameScratch.swapCaptureToCache(frame.width, frame.height) ?: frame
-                        lastArgbFrame = cached
-                        LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
-                        LiveScreenShareBridge.sharpFrameJpegProvider = ::snapshotSharpFrameJpeg
-                        val enqueued = argbCallback(cached.pixels, cached.width, cached.height)
-                        val captureMs = (android.os.SystemClock.elapsedRealtime() - captureStartMs).coerceAtLeast(0L)
-                        LiveScreenShareBridge.telemetry.recordFrameCapture(
-                            captureMs = captureMs,
-                            encodeMs = encodeMs,
-                            sent = shouldCommitFrameState(enqueued),
-                            nowMs = now,
-                        )
-                        if (shouldCommitFrameState(enqueued)) {
-                            if (forced) {
-                                LiveScreenShareBridge.forceNextFrame.set(false)
-                            }
-                            if (sigChanged || forced) {
-                                consecutiveStaticFrames.set(0)
-                            } else {
-                                consecutiveStaticFrames.incrementAndGet()
-                            }
-                            lastFrameSignature.set(signature)
-                            hasFrameSignature.set(true)
-                            lastFrameSentMs.set(now)
-                        } else {
-                            LiveScreenShareBridge.forceNextFrame.set(true)
-                        }
-                    }
-                    return@setOnImageAvailableListener
-                }
-
-                val encodeStartMs = android.os.SystemClock.elapsedRealtime()
-                val jpeg = LiveScreenFrameEncoder.encodeImageToJpeg(image, jpegQuality, frameScratch)
-                val encodeMs = (android.os.SystemClock.elapsedRealtime() - encodeStartMs).coerceAtLeast(0L)
-                if (jpeg != null && jpeg.isNotEmpty()) {
-                    lastEncodedJpeg = jpeg
-                    LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
-                    LiveScreenShareBridge.sharpFrameJpegProvider = ::snapshotSharpFrameJpeg
-                    val enqueued = LiveScreenShareBridge.onFrameEncoded?.invoke(jpeg) == true
-                    val captureMs = (android.os.SystemClock.elapsedRealtime() - captureStartMs).coerceAtLeast(0L)
-                    LiveScreenShareBridge.telemetry.recordFrameCapture(
-                        captureMs = captureMs,
-                        encodeMs = encodeMs,
-                        sent = shouldCommitFrameState(enqueued),
-                        nowMs = now,
-                    )
-                    if (shouldCommitFrameState(enqueued)) {
-                        if (forced) {
-                            LiveScreenShareBridge.forceNextFrame.set(false)
-                        }
-                        if (sigChanged || forced) {
-                            consecutiveStaticFrames.set(0)
-                        } else {
-                            consecutiveStaticFrames.incrementAndGet()
-                        }
-                        lastFrameSignature.set(signature)
-                        hasFrameSignature.set(true)
-                        lastFrameSentMs.set(now)
-                    } else {
-                        // Backpressure dropped this frame: keep forceNextFrame armed so the fresh screen
-                        // retries immediately once the WebSocket egress queue drains instead of waiting.
-                        LiveScreenShareBridge.forceNextFrame.set(true)
-                    }
-                }
+                processAcquiredImageLocked(image)
+            } catch (_: IllegalStateException) {
+                // Image or ImageReader was invalidated/closed concurrently before or during read.
+                null
             } finally {
                 runCatching { image.close() }
             }
-        }, handler)
-        return reader
+        } ?: return
+
+        if (captureGeneration.get() != expectedGen) return
+        dispatchCapturedFrame(pendingDispatch, expectedGen)
+    }
+
+    private fun processAcquiredImageLocked(image: Image): PendingFrameDispatch? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer ?: return null
+        val captureStartMs = android.os.SystemClock.elapsedRealtime()
+        val now = System.currentTimeMillis()
+        val prevMs = lastFrameSentMs.get()
+        val forced = LiveScreenShareBridge.forceNextFrame.get()
+        val adaptive = LiveScreenFrameEncoder.computeAdaptiveIntervals(
+            baseMinIntervalMs = minFrameIntervalMs,
+            baseKeepaliveMs = keepaliveIntervalMs,
+            consecutiveStaticFrames = consecutiveStaticFrames.get(),
+            isLowBandwidth = LiveScreenShareBridge.isLowBandwidthMode.value,
+        )
+
+        // Fast pre-gate: avoid scanning pixel buffers when minIntervalMs has not elapsed yet.
+        if (!LiveScreenFrameEncoder.shouldCheckSignature(
+                nowMs = now,
+                lastSentMs = prevMs,
+                minIntervalMs = adaptive.minIntervalMs,
+                keepaliveMs = adaptive.keepaliveMs,
+                forced = forced,
+            )
+        ) {
+            return null
+        }
+
+        val signature = LiveScreenFrameEncoder.computeFrameSignature(
+            buffer = buffer,
+            width = image.width,
+            height = image.height,
+            rowStride = plane.rowStride,
+            pixelStride = plane.pixelStride,
+        )
+        val hadSig = hasFrameSignature.get()
+        val sigChanged = !hadSig || signature != lastFrameSignature.get()
+
+        if (!LiveScreenFrameEncoder.shouldSendFrame(
+                nowMs = now,
+                lastSentMs = prevMs,
+                minIntervalMs = adaptive.minIntervalMs,
+                keepaliveMs = adaptive.keepaliveMs,
+                forced = forced,
+                signatureChanged = sigChanged,
+            )
+        ) {
+            return null
+        }
+
+        val argbCallback = LiveScreenShareBridge.onFrameArgb
+        if (argbCallback != null) {
+            val encodeStartMs = android.os.SystemClock.elapsedRealtime()
+            val frame = LiveScreenFrameEncoder.extractArgbPixels(image, frameScratch)
+            val encodeMs = (android.os.SystemClock.elapsedRealtime() - encodeStartMs).coerceAtLeast(0L)
+            if (frame == null) return null
+            val cached = frameScratch.swapCaptureToCache(frame.width, frame.height) ?: frame
+            lastArgbFrame = cached
+            LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
+            LiveScreenShareBridge.sharpFrameJpegProvider = ::snapshotSharpFrameJpeg
+            return PendingFrameDispatch(
+                argbCallback = argbCallback,
+                argbFrame = cached,
+                jpegBytes = null,
+                signature = signature,
+                sigChanged = sigChanged,
+                forced = forced,
+                captureStartMs = captureStartMs,
+                encodeMs = encodeMs,
+                nowMs = now,
+            )
+        }
+
+        val encodeStartMs = android.os.SystemClock.elapsedRealtime()
+        val jpeg = LiveScreenFrameEncoder.encodeImageToJpeg(image, jpegQuality, frameScratch)
+        val encodeMs = (android.os.SystemClock.elapsedRealtime() - encodeStartMs).coerceAtLeast(0L)
+        if (jpeg == null || jpeg.isEmpty()) return null
+        lastEncodedJpeg = jpeg
+        LiveScreenShareBridge.latestFrameJpegProvider = ::snapshotLatestFrameJpeg
+        LiveScreenShareBridge.sharpFrameJpegProvider = ::snapshotSharpFrameJpeg
+        return PendingFrameDispatch(
+            argbCallback = null,
+            argbFrame = null,
+            jpegBytes = jpeg,
+            signature = signature,
+            sigChanged = sigChanged,
+            forced = forced,
+            captureStartMs = captureStartMs,
+            encodeMs = encodeMs,
+            nowMs = now,
+        )
+    }
+
+    private fun dispatchCapturedFrame(pending: PendingFrameDispatch, expectedGen: Long) {
+        val enqueued = if (pending.argbFrame != null && pending.argbCallback != null) {
+            runCatching {
+                pending.argbCallback.invoke(
+                    pending.argbFrame.pixels,
+                    pending.argbFrame.width,
+                    pending.argbFrame.height,
+                )
+            }.getOrDefault(false)
+        } else if (pending.jpegBytes != null) {
+            runCatching {
+                LiveScreenShareBridge.onFrameEncoded?.invoke(pending.jpegBytes) == true
+            }.getOrDefault(false)
+        } else {
+            return
+        }
+
+        if (captureGeneration.get() != expectedGen) return
+        val captureMs = (android.os.SystemClock.elapsedRealtime() - pending.captureStartMs).coerceAtLeast(0L)
+        LiveScreenShareBridge.telemetry.recordFrameCapture(
+            captureMs = captureMs,
+            encodeMs = pending.encodeMs,
+            sent = shouldCommitFrameState(enqueued),
+            nowMs = pending.nowMs,
+        )
+        if (shouldCommitFrameState(enqueued)) {
+            if (pending.forced) {
+                LiveScreenShareBridge.forceNextFrame.set(false)
+            }
+            if (pending.sigChanged || pending.forced) {
+                consecutiveStaticFrames.set(0)
+            } else {
+                consecutiveStaticFrames.incrementAndGet()
+            }
+            lastFrameSignature.set(pending.signature)
+            hasFrameSignature.set(true)
+            lastFrameSentMs.set(pending.nowMs)
+        } else {
+            // Backpressure dropped this frame: keep forceNextFrame armed so the fresh screen
+            // retries immediately once the egress queue drains instead of waiting.
+            LiveScreenShareBridge.forceNextFrame.set(true)
+        }
     }
 
     /**
@@ -677,8 +736,9 @@ class LiveScreenShareService : Service() {
             return
         }
 
-        val oldReader = imageReader
-        val newReader = createConfiguredImageReader(scaled.width, scaled.height, handler)
+        val oldReader = synchronized(imageReaderLock) { imageReader }
+        val expectedGen = captureGeneration.get()
+        val newReader = createConfiguredImageReader(scaled.width, scaled.height, handler, expectedGen)
         val ok = runCatching {
             display.setSurface(newReader.surface)
             display.resize(scaled.width, scaled.height, densityDpi)
@@ -693,10 +753,24 @@ class LiveScreenShareService : Service() {
             return
         }
 
-        imageReader = newReader
-        runCatching {
-            oldReader?.setOnImageAvailableListener(null, null)
-            oldReader?.close()
+        val installed = synchronized(imageReaderLock) {
+            if (captureGeneration.get() != expectedGen || virtualDisplay !== display) {
+                false
+            } else {
+                imageReader = newReader
+                runCatching {
+                    oldReader?.setOnImageAvailableListener(null, null)
+                    oldReader?.close()
+                }
+                true
+            }
+        }
+        if (!installed) {
+            runCatching {
+                newReader.setOnImageAvailableListener(null, null)
+                newReader.close()
+            }
+            return
         }
         activeRawWidth = rawW
         activeRawHeight = rawH
@@ -723,26 +797,30 @@ class LiveScreenShareService : Service() {
         return Triple(real.widthPx.coerceAtLeast(320), real.heightPx.coerceAtLeast(320), real.densityDpi)
     }
 
-    private fun teardownCapture() {
+    internal fun teardownCapture() {
         LiveScreenShareBridge.onImmediateFrameRequested = null
+        captureGeneration.incrementAndGet()
         captureHandler?.removeCallbacks(captureHeartbeatRunnable)
         runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         displayManager = null
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
-        runCatching {
-            imageReader?.setOnImageAvailableListener(null, null)
-            imageReader?.close()
+        synchronized(imageReaderLock) {
+            val readerToClose = imageReader
+            imageReader = null
+            runCatching {
+                readerToClose?.setOnImageAvailableListener(null, null)
+                readerToClose?.close()
+            }
+            frameScratch.release()
+            lastEncodedJpeg = null
+            lastArgbFrame = null
         }
-        imageReader = null
         runCatching {
             mediaProjection?.unregisterCallback(projectionCallback)
             mediaProjection?.stop()
         }
         mediaProjection = null
-        frameScratch.release()
-        lastEncodedJpeg = null
-        lastArgbFrame = null
         LiveScreenShareBridge.latestFrameJpegProvider = null
         LiveScreenShareBridge.sharpFrameJpegProvider = null
         activeRawWidth = 0

@@ -40,17 +40,22 @@ internal object LiveDeviceSystemTools {
                     .put("ok", false)
                     .put(
                         "error",
-                        "Halaman '$pageRaw' tidak didukung. Gunakan: main, wifi, bluetooth, display, sound, battery, apps, app_info, notifications, security, privacy, accessibility, location, airplane, date, storage, network, language, keyboard, atau developer.",
+                        "Halaman '$pageRaw' tidak didukung. Gunakan: main, wifi, bluetooth, display, sound, battery, apps, app_info, notifications, notification_access, dnd, write_settings, security, privacy, accessibility, location, airplane, date, storage, network, language, keyboard, atau developer.",
                     ),
             )
         val intent = Intent(action).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
-                val targetPkg = packageNameRaw.trim().ifBlank {
-                    LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty()
+            if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS || action == Settings.ACTION_MANAGE_WRITE_SETTINGS) {
+                val rawPkg = packageNameRaw.trim().ifBlank {
+                    if (action == Settings.ACTION_MANAGE_WRITE_SETTINGS) {
+                        ctx.packageName
+                    } else {
+                        LiveDeviceControlBridge.activeService?.getCurrentForegroundPackage().orEmpty()
+                    }
                 }
-                if (targetPkg.isNotBlank()) {
-                    data = Uri.parse("package:$targetPkg")
+                val validPkg = rawPkg.takeIf { it.matches(PACKAGE_NAME_REGEX) }
+                if (validPkg != null) {
+                    data = Uri.fromParts("package", validPkg, null)
                 }
             }
         }
@@ -122,7 +127,8 @@ internal object LiveDeviceSystemTools {
         }
         val ctx = context ?: return missingContext("Gagal membuka telepon")
         // Safety rule: ALWAYS use ACTION_DIAL (opens dialer for user confirmation), never silent ACTION_CALL.
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$sanitized")).apply {
+        // Use Uri.fromParts so USSD codes containing '#' (e.g. *123#) are not truncated as URL fragments.
+        val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", sanitized, null)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val launchResult = LiveBalGuard.launchActivitySafely(ctx, intent, "dialer")
@@ -239,6 +245,8 @@ internal object LiveDeviceSystemTools {
         val ctx = context ?: return missingContext("Status perangkat gagal")
         val json = JSONObject().put("ok", true)
 
+        val partialErrors = org.json.JSONArray()
+
         runCatching {
             val batteryIntent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -252,7 +260,7 @@ internal object LiveDeviceSystemTools {
                 status == BatteryManager.BATTERY_STATUS_CHARGING ||
                     status == BatteryManager.BATTERY_STATUS_FULL,
             )
-        }
+        }.onFailure { partialErrors.put("battery") }
 
         runCatching {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -266,7 +274,7 @@ internal object LiveDeviceSystemTools {
                 else -> "connected"
             }
             json.put("network", netType)
-        }
+        }.onFailure { partialErrors.put("network") }
 
         runCatching {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -283,13 +291,16 @@ internal object LiveDeviceSystemTools {
                     },
                 )
             }
-        }
+        }.onFailure { partialErrors.put("audio") }
 
         runCatching {
             val brightness = Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
             json.put("brightnessPercent", ((brightness / 255f) * 100f).roundToInt().coerceIn(0, 100))
-        }
+        }.onFailure { partialErrors.put("brightness") }
 
+        if (partialErrors.length() > 0) {
+            json.put("partialErrors", partialErrors)
+        }
         json.put("accessibilityActive", LiveDeviceControlBridge.activeService != null)
         json.put("keyboardOpen", LiveDeviceControlBridge.activeService?.isKeyboardOpen() == true)
         json.put("androidSdk", Build.VERSION.SDK_INT)
@@ -443,7 +454,15 @@ internal object LiveDeviceSystemTools {
                     responseJson = JSONObject()
                         .put("ok", true)
                         .put("text", content.take(500))
-                        .put("isEmpty", content.isEmpty()),
+                        .put("isEmpty", content.isEmpty())
+                        .apply {
+                            if (content.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                put(
+                                    "note",
+                                    "Clipboard kosong atau disembunyikan Android 10+ karena aplikasi tidak sedang fokus di layar depan.",
+                                )
+                            }
+                        },
                 )
             }
             "write", "set", "copy" -> {
@@ -490,26 +509,52 @@ internal object LiveDeviceSystemTools {
 
         return when (mode) {
             "normal", "ring", "suara" -> {
+                var err: Throwable? = null
                 val ok = runCatching {
                     if (hasDndPolicy) {
                         nm?.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
                     }
                     am.ringerMode = AudioManager.RINGER_MODE_NORMAL
                     true
-                }.getOrDefault(false)
+                }.onFailure { err = it }.getOrDefault(false)
                 LiveActionExecutionResult(
                     summaryLabel = if (ok) "Mode dering: Normal" else "Gagal atur dering",
-                    responseJson = JSONObject().put("ok", ok).put("mode", "normal"),
+                    responseJson = JSONObject()
+                        .put("ok", ok)
+                        .put("mode", "normal")
+                        .apply {
+                            if (!ok) {
+                                if (!hasDndPolicy && err is SecurityException) {
+                                    put("permissionMissing", "ACCESS_NOTIFICATION_POLICY")
+                                    put("error", "Keluar dari mode silent/DND butuh izin Akses Jangan Ganggu di Pengaturan Live (open_settings page='dnd').")
+                                } else {
+                                    put("error", err?.message?.ifBlank { null } ?: "Sistem menolak mengubah mode dering ke normal.")
+                                }
+                            }
+                        },
                 )
             }
             "vibrate", "getar" -> {
+                var err: Throwable? = null
                 val ok = runCatching {
                     am.ringerMode = AudioManager.RINGER_MODE_VIBRATE
                     true
-                }.getOrDefault(false)
+                }.onFailure { err = it }.getOrDefault(false)
                 LiveActionExecutionResult(
                     summaryLabel = if (ok) "Mode dering: Getar" else "Gagal atur getar",
-                    responseJson = JSONObject().put("ok", ok).put("mode", "vibrate"),
+                    responseJson = JSONObject()
+                        .put("ok", ok)
+                        .put("mode", "vibrate")
+                        .apply {
+                            if (!ok) {
+                                if (!hasDndPolicy && err is SecurityException) {
+                                    put("permissionMissing", "ACCESS_NOTIFICATION_POLICY")
+                                    put("error", "Mengubah dari mode silent/DND ke getar butuh izin Akses Jangan Ganggu (open_settings page='dnd').")
+                                } else {
+                                    put("error", err?.message?.ifBlank { null } ?: "Sistem menolak mengubah mode dering ke getar.")
+                                }
+                            }
+                        },
                 )
             }
             "silent", "senyap", "mute" -> {
@@ -719,6 +764,12 @@ internal object LiveDeviceSystemTools {
             } else {
                 Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
             }
+            "notification_access", "notification_listener", "akses_notifikasi", "notif_access", "baca_notifikasi" ->
+                Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+            "dnd", "jangan_ganggu", "do_not_disturb", "notification_policy" ->
+                Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
+            "write_settings", "modify_settings", "ubah_pengaturan" ->
+                Settings.ACTION_MANAGE_WRITE_SETTINGS
             "security", "keamanan" -> Settings.ACTION_SECURITY_SETTINGS
             "privacy", "privasi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 Settings.ACTION_PRIVACY_SETTINGS
@@ -744,4 +795,6 @@ internal object LiveDeviceSystemTools {
         val valid = cleaned.matches(Regex("""^\+?[0-9*#]{3,20}$"""))
         return if (valid) cleaned else null
     }
+
+    private val PACKAGE_NAME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")
 }
