@@ -972,7 +972,7 @@ internal class LiveHarnessOrchestrator(
                 snapshot = runtime.snapshotProvider?.invoke(LiveDeviceActionExecutor.POST_ACTION_MAX_ELEMENTS)
             } else {
                 var waitedMs = 0L
-                val pollStepMs = 30L
+                val pollStepMs = 12L
                 val useLightSig = runtime.snapshotProvider == null &&
                     descriptor.kind != LiveToolKind.APP_SWITCH &&
                     shouldTrackUiEffect
@@ -1623,14 +1623,14 @@ internal class LiveHarnessOrchestrator(
             }
             val alreadyVerified = openRes.responseJson.optBoolean("verified", false)
             if (svc == null) {
-                if (!alreadyVerified) runtime.settleDelayFn(450L)
+                if (!alreadyVerified) runtime.settleDelayFn(240L)
             } else {
-                val maxLaunchWait = if (alreadyVerified) 240L else 480L
+                val maxLaunchWait = if (alreadyVerified) 120L else 260L
                 var waitedMs = 0L
                 while (waitedMs < maxLaunchWait) {
                     runCatching { svc.dumpScreenElements(65) }
                     if (findSearchInputNodeIndex(svc, scope = scope, query = query) != null) break
-                    val chunk = minOf(60L, maxLaunchWait - waitedMs)
+                    val chunk = minOf(24L, maxLaunchWait - waitedMs)
                     runtime.settleDelayFn(chunk)
                     waitedMs += chunk
                 }
@@ -1657,9 +1657,9 @@ internal class LiveHarnessOrchestrator(
             }
             if (tapSearch?.optBoolean("ok", false) == true) {
                 var waitedMs = 0L
-                while (waitedMs < 420L) {
-                    runtime.settleDelayFn(60L)
-                    waitedMs += 60L
+                while (waitedMs < 240L) {
+                    runtime.settleDelayFn(24L)
+                    waitedMs += 24L
                     runCatching { activeSvc.dumpScreenElements(65) }
                     targetEditIndex = findSearchInputNodeIndex(activeSvc, scope = scope, query = query)
                     if (targetEditIndex != null) break
@@ -1698,9 +1698,9 @@ internal class LiveHarnessOrchestrator(
         }
         if (submit) {
             var waitedMs = 0L
-            while (waitedMs < 300L) {
-                runtime.settleDelayFn(60L)
-                waitedMs += 60L
+            while (waitedMs < 180L) {
+                runtime.settleDelayFn(24L)
+                waitedMs += 24L
                 val afterDump = runCatching { activeSvc.dumpScreenElements(65) }.getOrNull()
                 if (afterDump != null && afterDump.optBoolean("ok", false)) {
                     val postSig = computeSignatureFromSnapshot(compactSnapshot(afterDump))

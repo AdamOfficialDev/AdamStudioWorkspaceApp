@@ -177,7 +177,7 @@ object LiveScreenShareBridge {
             telemetry.currentFrameSeq() <= afterSeq &&
             (System.nanoTime() / 1_000_000L) < deadlineMs
         ) {
-            kotlinx.coroutines.delay(12L)
+            kotlinx.coroutines.delay(8L)
         }
         if (requireFreshAfterSeq && afterSeq >= 0L && telemetry.currentFrameSeq() <= afterSeq) {
             return null

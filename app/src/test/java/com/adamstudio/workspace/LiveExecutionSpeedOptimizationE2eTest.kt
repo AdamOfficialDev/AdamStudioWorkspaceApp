@@ -96,7 +96,7 @@ class LiveExecutionSpeedOptimizationE2eTest {
         assertEquals(1, frameRequests)
         assertEquals("com.whatsapp", verifiedRes.result.responseJson.getJSONObject("screenAfter").getString("package"))
 
-        // 2. Unverified open_app -> exits after first 50ms poll once foreground package changes.
+        // 2. Unverified open_app -> exits after first 12ms poll once foreground package changes.
         fgPkg = "com.android.launcher"
         delays.clear()
         val adaptiveOrch = LiveHarnessOrchestrator(
@@ -124,7 +124,7 @@ class LiveExecutionSpeedOptimizationE2eTest {
 
         val unverifiedRes = adaptiveOrch.executeStep("open_app", """{"app_name":"Instagram"}""")
         assertTrue(unverifiedRes.result.responseJson.optBoolean("ok"))
-        assertEquals(30L, delays.sum())
+        assertEquals(12L, delays.sum())
         assertEquals("com.instagram.android", unverifiedRes.result.responseJson.getJSONObject("screenAfter").getString("package"))
     }
 
@@ -178,10 +178,10 @@ class LiveExecutionSpeedOptimizationE2eTest {
         val changedRes = orch.executeStep("tap_node", """{"index":0}""")
         assertTrue(changedRes.result.responseJson.optBoolean("ok"))
         assertTrue(changedRes.result.responseJson.optBoolean("actionEffectDetected"))
-        assertEquals(30L, delays.sum())
+        assertEquals(12L, delays.sum())
         assertEquals("Should reuse candidate dump without calling dumpScreenElements twice", 1, dumpCalls.get())
 
-        // No-change path waits up to tightened 180ms ceiling and truthfully sets actionEffectDetected=false.
+        // No-change path waits up to tightened 90ms ceiling and truthfully sets actionEffectDetected=false.
         delays.clear()
         val staticSvc = object : LiveDeviceControlService() {
             override fun getCurrentForegroundPackage(): String = "com.example.app"
@@ -220,7 +220,7 @@ class LiveExecutionSpeedOptimizationE2eTest {
         assertTrue(staticRes.result.responseJson.optBoolean("ok"))
         assertFalse(staticRes.result.responseJson.optBoolean("actionEffectDetected"))
         assertEquals(LiveToolRegistry.settleDelayFor("tap_node"), delays.sum())
-        assertEquals(180L, delays.sum())
+        assertEquals(90L, delays.sum())
     }
 
     @Test
@@ -398,7 +398,7 @@ class LiveExecutionSpeedOptimizationE2eTest {
 
         val res = orch.executeStep("delegate_ui_mission", """{"goal":"Buka aplikasi Clock","max_steps":4}""")
         assertTrue(res.result.responseJson.optBoolean("ok"))
-        assertEquals(25L, delays.sum())
+        assertEquals(12L, delays.sum())
 
         val payload = requireNotNull(capturedPayload)
         val genConfig = payload.getJSONObject("generationConfig")

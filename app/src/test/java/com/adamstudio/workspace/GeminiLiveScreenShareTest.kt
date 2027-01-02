@@ -429,17 +429,17 @@ class GeminiLiveScreenShareTest {
         // 9. Mutating open_url triggers settle delay + immediate frame + screenAfter injection
         val urlRes = executor.execute("open_url", """{"url":"https://example.com"}""")
         assertTrue(urlRes.responseJson.getBoolean("ok"))
-        assertEquals(450L, settled.last())
+        assertEquals(240L, settled.last())
         assertEquals(2, frameRequests)
         assertTrue(urlRes.responseJson.has("screenAfter"))
         assertEquals("com.android.chrome", urlRes.responseJson.getJSONObject("screenAfter").getString("package"))
         assertEquals("real_display_0_1000", urlRes.responseJson.getJSONObject("screenAfter").getString("coordinateSpace"))
 
         // 10. Settle delay mapping check
-        assertEquals(450L, LiveDeviceActionExecutor.settleDelayForAction("open_app"))
-        assertEquals(180L, LiveDeviceActionExecutor.settleDelayForAction("tap_node"))
-        assertEquals(240L, LiveDeviceActionExecutor.settleDelayForAction("swipe_scroll"))
-        assertEquals(260L, LiveDeviceActionExecutor.settleDelayForAction("global_action"))
+        assertEquals(240L, LiveDeviceActionExecutor.settleDelayForAction("open_app"))
+        assertEquals(90L, LiveDeviceActionExecutor.settleDelayForAction("tap_node"))
+        assertEquals(130L, LiveDeviceActionExecutor.settleDelayForAction("swipe_scroll"))
+        assertEquals(140L, LiveDeviceActionExecutor.settleDelayForAction("global_action"))
         assertEquals(0L, LiveDeviceActionExecutor.settleDelayForAction("observe_screen"))
         assertEquals(0L, LiveDeviceActionExecutor.settleDelayForAction("get_device_state"))
     }
@@ -967,7 +967,7 @@ class GeminiLiveScreenShareTest {
 
         val openTikTok = orchestrator.executeStep("open_app", """{"app_name":"TikTok"}""")
         assertTrue(openTikTok.result.responseJson.getBoolean("ok"))
-        assertEquals(450L, delays.last())
+        assertEquals(240L, delays.last())
         assertEquals(2, frames)
         assertEquals("com.zhiliaoapp.musically", openTikTok.result.responseJson.getJSONObject("screenAfter").getString("package"))
     }

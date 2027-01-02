@@ -37,8 +37,8 @@ internal object LiveSubAgentEngine {
     const val HIGH_RES_RETRY_EDGE_PX = 1_024
     const val VISUAL_DISAMBIGUATION_MAX_TOKENS = 768
     const val BATCH_OR_CANVAS_MAX_TOKENS = 2_048
-    internal const val FRESH_FRAME_WAIT_TIMEOUT_MS = 220L
-    internal const val APP_TRANSITION_FRAME_WAIT_TIMEOUT_MS = 500L
+    internal const val FRESH_FRAME_WAIT_TIMEOUT_MS = 110L
+    internal const val APP_TRANSITION_FRAME_WAIT_TIMEOUT_MS = 280L
     private const val MAX_PLANNER_ATTEMPTS_PER_STEP = 3
 
     private val UI_NAVIGATOR_ALLOWED_TOOLS = setOf(
@@ -163,7 +163,7 @@ internal object LiveSubAgentEngine {
                     // in foreground (avoids duplicating open_app's own up-to-3.5s launch poll).
                     var waitedLaunchMs = 0L
                     val maxLaunchWaitMs = 1_800L
-                    val launchPollMs = 120L
+                    val launchPollMs = 40L
                     while (waitedLaunchMs < maxLaunchWaitMs) {
                         currentCoroutineContext().ensureActive()
                         val nowPkg = runCatching { runtime.foregroundPackageProvider?.invoke().orEmpty() }.getOrDefault("")
@@ -712,14 +712,14 @@ internal object LiveSubAgentEngine {
             val openAlreadyVerified = plannedTool == "open_app" &&
                 stepRes.responseJson.optBoolean("verified", false)
             val maxSettleMs = when {
-                openAlreadyVerified -> 90L
-                plannedTool == "open_app" -> 260L
-                plannedTool == "global_action" -> 140L
-                plannedTool == "execute_action_batch" || plannedTool == "draw_strokes" -> 220L
-                plannedTool == "swipe_scroll" || plannedTool == "scroll_until_found" || plannedTool == "drag_swipe" -> 130L
-                else -> 100L
+                openAlreadyVerified -> 45L
+                plannedTool == "open_app" -> 150L
+                plannedTool == "global_action" -> 80L
+                plannedTool == "execute_action_batch" || plannedTool == "draw_strokes" -> 130L
+                plannedTool == "swipe_scroll" || plannedTool == "scroll_until_found" || plannedTool == "drag_swipe" -> 80L
+                else -> 60L
             }
-            val pollSliceMs = 25L
+            val pollSliceMs = 12L
             runtime.requestImmediateFrame()
             var waitedMs = 0L
             while (waitedMs < maxSettleMs) {
@@ -778,7 +778,7 @@ internal object LiveSubAgentEngine {
                     if (probe != null && probe.isNotEmpty() && preActionFrameHash != 0 && probe.contentHashCode() != preActionFrameHash) {
                         break
                     }
-                } else if (waitedMs >= 80L) {
+                } else if (waitedMs >= 40L) {
                     break
                 }
             }

@@ -111,7 +111,7 @@ internal open class LiveDeviceActionExecutor(
             uiPlannerWithImage = uiPlannerWithImage,
             latestFrameJpegProvider = latestFrameJpegProvider ?: {
                 LiveScreenShareBridge.captureLatestFrameJpeg()
-                    ?: kotlinx.coroutines.withTimeoutOrNull(1_100L) {
+                    ?: kotlinx.coroutines.withTimeoutOrNull(600L) {
                         LiveDeviceControlBridge.activeService?.captureScreenshotJpeg(
                             maxEdgePx = com.adamstudio.workspace.data.model.LiveModelCatalog.DEFAULT_MAX_FRAME_EDGE_PX,
                             jpegQuality = 62,
@@ -119,7 +119,7 @@ internal open class LiveDeviceActionExecutor(
                     }
             },
             retryHighResFrameProvider = retryHighResFrameProvider ?: { maxEdgePx ->
-                kotlinx.coroutines.withTimeoutOrNull(1_300L) {
+                kotlinx.coroutines.withTimeoutOrNull(700L) {
                     LiveDeviceControlBridge.activeService?.captureHighResRetryJpeg(maxEdgePx = maxEdgePx)
                 } ?: LiveScreenShareBridge.captureLatestFrameJpeg()
             },
@@ -133,7 +133,7 @@ internal open class LiveDeviceActionExecutor(
                         maxEdgePx = maxEdgePx,
                         jpegQuality = jpegQuality,
                         requireFreshAfterSeq = afterSeq >= 0L,
-                    ) ?: kotlinx.coroutines.withTimeoutOrNull(750L) {
+                    ) ?: kotlinx.coroutines.withTimeoutOrNull(500L) {
                         LiveDeviceControlBridge.activeService?.captureScreenshotJpeg(
                             maxEdgePx = maxEdgePx,
                             jpegQuality = jpegQuality.coerceIn(60, 92),
@@ -258,7 +258,7 @@ internal open class LiveDeviceActionExecutor(
                         .put("taskState", "COMPLETED"),
                 )
             }
-            if (i < attempts - 1) settleDelayFn(100L)
+            if (i < attempts - 1) settleDelayFn(30L)
         }
         val ownPkg = context?.packageName.orEmpty()
         val launcherPkgs = getLauncherPackagesCached(context)
@@ -461,7 +461,7 @@ internal open class LiveDeviceActionExecutor(
                 verificationUnavailable = true
             } else {
                 val launcherPkgs = getLauncherPackagesCached(ctx)
-                val maxAttempts = 35 // up to ~3.5s adaptive polling for heavier games; exits immediately once app opens
+                val maxAttempts = 70 // up to ~2.1s adaptive polling with 30ms ticks; exits immediately once app opens
                 var trampolineGraceLeft = 4
                 for (attempt in 0 until maxAttempts) {
                     afterPkg = svc.getCurrentForegroundPackage().orEmpty()
@@ -498,7 +498,7 @@ internal open class LiveDeviceActionExecutor(
                         }
                     }
                     if (attempt < maxAttempts - 1) {
-                        settleDelayFn(100L)
+                        settleDelayFn(30L)
                     }
                 }
                 if (afterPkg.isBlank()) {

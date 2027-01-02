@@ -25,7 +25,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "tap_node",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 180L,
+            settleDelayMs = 90L,
             description = "Mengetuk elemen secara presisi di titik tengah piksel aslinya memakai nomor index dari observe_screen atau screenAfter terakhir. Langsung eksekusi tanpa konfirmasi. Dilarang untuk membuka/pindah aplikasi (pakai open_app).",
             params = listOf(
                 LiveToolParamSpec("index", "INTEGER", "Nomor index elemen dari snapshot layar terakhir.", required = true),
@@ -35,7 +35,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "tap_element",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 180L,
+            settleDelayMs = 90L,
             description = "Mengetuk tombol/elemen dengan pencocokan cerdas dwibahasa terhadap teks, contentDescription, hint, dan viewId. Saat browser menampilkan halaman web, default otomatis mengarah ke isi website (scope='content'), BUKAN toolbar browser (set scope='chrome' hanya jika pengguna eksplisit meminta kontrol/setting/tab browser).",
             params = listOf(
                 LiveToolParamSpec("text", "STRING", "Label, deskripsi, atau kata kunci elemen (ID/EN).", required = true),
@@ -45,7 +45,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "tap_screen",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 180L,
+            settleDelayMs = 90L,
             description = "DILARANG dipakai untuk tombol/menu/baris yang ada di observe_screen atau screenAfter (selalu gunakan tap_node(index) atau tap_element(text) agar titik tengah piksel 100% tepat!). Gunakan tap_screen HANYA sebagai pilihan terakhir untuk area kanvas/visual murni tanpa node Aksesibilitas — mendukung koordinat per-piksel asli (px/py atau coord_space='pixel'/'frame_pixel') maupun 0–1000 (x/y). Otomatis dilindungi Content-First scope saat di browser.",
             params = listOf(
                 LiveToolParamSpec("x", "NUMBER", "Koordinat X kiri-ke-kanan (0–1000 bila normalized, atau piksel jika coord_space='pixel'/'frame_pixel')."),
@@ -60,7 +60,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "long_press",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 200L,
+            settleDelayMs = 110L,
             description = "Menekan dan menahan elemen atau koordinat layar (menu konteks, seleksi pesan, atau icon). Berikan salah satu: index, text, px+py, atau x+y.",
             params = listOf(
                 LiveToolParamSpec("index", "INTEGER", "Nomor index elemen dari observe_screen."),
@@ -76,7 +76,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "double_tap",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 180L,
+            settleDelayMs = 90L,
             description = "Mengetuk dua kali koordinat layar terkalibrasi (misalnya like video atau zoom), mendukung px/py per-piksel maupun x/y 0–1000.",
             params = listOf(
                 LiveToolParamSpec("x", "NUMBER", "Koordinat X (0–1000 atau piksel sesuai coord_space)."),
@@ -89,7 +89,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "swipe_scroll",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 240L,
+            settleDelayMs = 130L,
             description = "Menggulir atau menggeser layar secara adaptif sesuai struktur container aktif: daftar biasa digeser halus dengan jeda tahan agar tidak overshoot; feed/pager vertikal layar penuh otomatis memakai swipe cepat tanpa tahan (zero end-hold) dan jarak cukup agar benar-benar berpindah ke item/video berikutnya. Sesuaikan direction dengan scrollAxis ('horizontal' -> left/right; 'vertical' -> up/down).",
             params = listOf(
                 LiveToolParamSpec("direction", "STRING", "Salah satu: down, up, left, right.", required = true),
@@ -99,7 +99,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "drag_swipe",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 240L,
+            settleDelayMs = 130L,
             description = "Menggeser jari presisi dari titik awal ke titik akhir untuk slider, wheel/roller picker jam & menit, drawer, atau carousel — mendukung koordinat per-piksel (start_px/start_py/end_px/end_py atau coord_space='pixel'/'frame_pixel') serta 0–1000.",
             params = listOf(
                 LiveToolParamSpec("start_x", "NUMBER", "X awal (0–1000 atau piksel sesuai coord_space)."),
@@ -117,7 +117,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "execute_action_batch",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 220L,
+            settleDelayMs = 120L,
             description = "Menjalankan rangkaian aksi berurutan dalam satu panggilan (tap, double_tap, long_press, drag, wait) untuk interaksi berulang, pengisian grid/puzzle, atau urutan koordinat presisi (maks 80 aksi per batch). Default snap_to_node=false agar akurat pada custom view/board. Otomatis berhenti aman jika layar sensitif muncul, pengguna berpindah aplikasi, atau orientasi berubah.",
             params = listOf(
                 LiveToolParamSpec("actions_json", "STRING", "JSON array aksi, contoh: [{\"type\":\"tap\",\"x\":200,\"y\":350},{\"type\":\"wait\",\"ms\":120},{\"type\":\"drag\",\"start_x\":200,\"start_y\":400,\"end_x\":600,\"end_y\":400}].", required = true),
@@ -129,7 +129,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "draw_strokes",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 220L,
+            settleDelayMs = 120L,
             description = "Menggambar satu atau lebih garis/kurva multi-titik (polyline/Bezier) secara mulus pada area kanvas/gambar/tulis tangan tanpa snap ke node. Mendukung target_region agar koordinat stroke 0–1000 terkunci di dalam batas kanvas (tidak keluar ke toolbar) serta chunking otomatis aman OS dan pembatalan jika layar sensitif/pindah aplikasi/orientasi berubah.",
             params = listOf(
                 LiveToolParamSpec("strokes_json", "STRING", "JSON array stroke: tiap stroke berupa array titik [[x,y],[x,y],...] atau objek {\"points\":[[x,y],...],\"duration_ms\":450}. Maks 48 stroke, 256 titik/stroke.", required = true),
@@ -143,7 +143,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "type_text",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 180L,
+            settleDelayMs = 90L,
             description = "Mengetik teks ke kolom input aktif atau target_index dari observe_screen. Untuk pencarian baru atau mengganti isi lama, selalu set clear_existing=true agar placeholder/teks lama tidak ikut terbawa. Otomatis fallback ke clipboard paste jika setText ditolak.",
             params = listOf(
                 LiveToolParamSpec("text", "STRING", "Teks yang ingin diketik.", required = true),
@@ -155,7 +155,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "press_key",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 180L,
+            settleDelayMs = 90L,
             description = "Menekan tombol keyboard/editing: enter, search, go, done, send, backspace, dismiss_keyboard, copy, paste, cut, atau select_all.",
             params = listOf(
                 LiveToolParamSpec("key", "STRING", "Nama tombol.", required = true),
@@ -164,7 +164,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "global_action",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 260L,
+            settleDelayMs = 140L,
             description = "Menjalankan aksi sistem Android asli: back (WAJIB TEPAT 1X per perintah pengguna kecuali pengguna eksplisit menyebut angka seperti 'dua kali'/'2x' — DILARANG spam back!), home, recents, close_app (menutup aplikasi aktif via Recents swipe-dismiss, BUKAN sekadar tombol home), clear_recents (menutup semua aplikasi di Recents / Hapus semua), notifications, quick_settings, split_screen, power_dialog, lock_screen, atau take_screenshot.",
             params = listOf(
                 LiveToolParamSpec("action", "STRING", "Nama aksi sistem (termasuk close_app dan clear_recents).", required = true),
@@ -181,7 +181,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "open_app",
             kind = LiveToolKind.APP_SWITCH,
-            settleDelayMs = 450L,
+            settleDelayMs = 240L,
             description = "Gunakan saat pengguna HANYA meminta membuka atau pindah ke aplikasi lain (WhatsApp/WA, Instagram/IG, TikTok/TT, YouTube/YT, Chrome, Kamera, dll.). Jika pengguna meminta membuka aplikasi LALU melakukan aksi di dalamnya (buat/set alarm, isi form, pilih menu, dll.), JANGAN berhenti di open_app — panggil delegate_ui_mission(goal=..., start_app=..., max_steps=16). JANGAN dipakai untuk 'buka setting/pengaturan' saat pengguna sedang di dalam aplikasi pihak ketiga (itu pengaturan in-app — gunakan observe_screen / tap_node / tap_element), kecuali eksplisit Pengaturan HP/Android (set is_system_explicit=true).",
             params = listOf(
                 LiveToolParamSpec("app_name", "STRING", "Nama aplikasi, singkatan umum (WA/IG/YT/TT), atau package name.", required = true),
@@ -199,7 +199,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "open_url",
             kind = LiveToolKind.APP_SWITCH,
-            settleDelayMs = 450L,
+            settleDelayMs = 240L,
             description = "Membuka tautan http/https di browser atau aplikasi terkait. Opsional: isi browser='current' agar terbuka di browser aktif, atau nama browser tertentu.",
             params = listOf(
                 LiveToolParamSpec("url", "STRING", "URL lengkap dengan http:// atau https://.", required = true),
@@ -209,7 +209,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "open_settings",
             kind = LiveToolKind.APP_SWITCH,
-            settleDelayMs = 450L,
+            settleDelayMs = 240L,
             description = "HANYA untuk Pengaturan SISTEM Android HP (wifi, bluetooth, display, sound, battery, apps, app_info, notifications, notification_access, dnd, write_settings, security, privacy, language, keyboard, developer, accessibility, location, airplane, date, storage, network, atau main). Pakai page='notification_access' untuk membuka izin Akses Notifikasi (bukan 'notifications'). Jika pengguna meminta mengubah pengaturan setelah halaman dibuka, WAJIB lanjutkan dengan delegate_ui_mission. JANGAN dipakai saat pengguna sedang di dalam TikTok/WhatsApp/IG/YT dan bilang 'buka setting' untuk akun/aplikasi itu (pakai observe_screen / tap_node / tap_element).",
             params = listOf(
                 LiveToolParamSpec("page", "STRING", "Nama halaman pengaturan sistem Android (misal wifi, display, app_info, notifications, notification_access, dnd, write_settings, accessibility)."),
@@ -296,7 +296,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "scroll_until_found",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 200L,
+            settleDelayMs = 110L,
             description = "Menggulir layar secara halus & bertahap sesuai sumbu container (vertical up/down atau horizontal left/right) sambil memindai elemen di setiap langkah, lalu BERHENTI SEGERA begitu target (misal jam '10:00' atau nama opsi) ditemukan di layar tanpa melewati/overshoot.",
             params = listOf(
                 LiveToolParamSpec("query", "STRING", "Teks atau kata kunci yang dicari di layar/komentar.", required = true),
@@ -309,7 +309,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "wait_and_tap",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 180L,
+            settleDelayMs = 90L,
             description = "Menunggu hingga elemen target (misalnya tombol tutup popup atau hasil loading) benar-benar muncul dan aktif, lalu langsung mengetuknya. Untuk permintaan skip iklan yang mungkin berlangsung lama atau berulang, utamakan watch_screen_rule(rule_type='auto_skip_ads', one_shot=false).",
             params = listOf(
                 LiveToolParamSpec("query", "STRING", "Label atau kata kunci elemen yang ditunggu (misal 'skip ad', 'lewati iklan', 'tutup').", required = true),
@@ -370,7 +370,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "open_quick_panel",
             kind = LiveToolKind.APP_SWITCH,
-            settleDelayMs = 360L,
+            settleDelayMs = 200L,
             description = "Membuka panel cepat mengambang Android (Settings Panel): wifi, internet, volume, atau nfc.",
             params = listOf(
                 LiveToolParamSpec("panel", "STRING", "Panel cepat: wifi, internet, volume, atau nfc.", required = true),
@@ -387,7 +387,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "search_in_app",
             kind = LiveToolKind.UI_MUTATION,
-            settleDelayMs = 220L,
+            settleDelayMs = 120L,
             description = "Alur otomatis satu langkah untuk menemukan kotak pencarian (Search), mengetik kata kunci bersih, dan menekan Cari/Enter. Di dalam browser yang sedang menampilkan halaman web (hasWebContent=true / activePageHost terisi), mode 'auto' & 'in_page' otomatis menarget kolom pencarian DI DALAM WEBSITE (bukan URL bar/omnibox). Gunakan scope='browser_url' hanya jika pengguna meminta membuka URL/mencari dari address bar browser.",
             params = listOf(
                 LiveToolParamSpec("app_name", "STRING", "Opsional: nama aplikasi yang dibuka dulu sebelum mencari (kosong = cari di layar aktif)."),
@@ -461,7 +461,7 @@ object LiveToolRegistry {
         LiveToolDescriptor(
             name = "navigate_maps",
             kind = LiveToolKind.APP_SWITCH,
-            settleDelayMs = 450L,
+            settleDelayMs = 240L,
             description = "Memulai navigasi Google Maps langsung ke tujuan (driving, walking, bicycling, atau two_wheeler/motor).",
             params = listOf(
                 LiveToolParamSpec("destination", "STRING", "Alamat atau nama tempat tujuan.", required = true),

@@ -1239,8 +1239,8 @@ open class LiveDeviceControlService : AccessibilityService() {
         beforeCheckedState: Boolean?,
     ): Boolean {
         val isToggle = isAsyncToggleTarget(clickedNode, snapshot)
-        val totalWaitMs = if (isToggle) 360L else 280L
-        val sliceMs = 70L
+        val totalWaitMs = if (isToggle) 220L else 160L
+        val sliceMs = 25L
         var waited = 0L
         while (waited < totalWaitMs) {
             if (waited > 0L) {
@@ -2304,7 +2304,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     else -> null
                 }
                 cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
-                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = false, actionLabel = "")
                 val actionOk = firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 if (actionOk) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
@@ -2452,7 +2452,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                 else -> findSingleDescendantCheckableState(firstClickable)
             }
             cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
-            cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
+            cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = false, actionLabel = "")
             val actionOk = firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             if (actionOk) {
                 cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
@@ -2784,7 +2784,7 @@ open class LiveDeviceControlService : AccessibilityService() {
                     else -> null
                 }
                 cursorOverlayController?.pulseActionWake(LiveDeviceControlBridge.liveSessionActive.value, actionLabel = "")
-                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = true, actionLabel = "")
+                cursorOverlayController?.moveToAndAwait(cx.toFloat(), cy.toFloat(), awaitArrival = false, actionLabel = "")
                 if (firstClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     cursorOverlayController?.triggerTapRipple(cx.toFloat(), cy.toFloat(), doubleTap = false, actionLabel = "Ketuk")
                     val (lx, ly) = LiveDisplayGeometry.pixelToNormalizedRounded(cx, cy, screenW, screenH)
@@ -5872,7 +5872,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         if (com.adamstudio.workspace.harness.live.LivePrivacyGuard.isSensitivePackage(fgPkg)) {
             return null
         }
-        return kotlinx.coroutines.withTimeoutOrNull(1_100L) {
+        return kotlinx.coroutines.withTimeoutOrNull(600L) {
             suspendCancellableCoroutine { cont ->
             runCatching {
                 takeScreenshot(
@@ -5950,7 +5950,7 @@ open class LiveDeviceControlService : AccessibilityService() {
         }
         // Only retry once after a cancel if the screen signature did NOT change (prevents accidental double-tap
         // when the OS already delivered ACTION_DOWN during a redraw/navigation transition or async spinner).
-        delay(140L)
+        delay(70L)
         val afterSig = captureQuickScreenSignature()
         if (beforeSig.isNotEmpty() && afterSig.isNotEmpty() && afterSig != beforeSig) {
             return true
