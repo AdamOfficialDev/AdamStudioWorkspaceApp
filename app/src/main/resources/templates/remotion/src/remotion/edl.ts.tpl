@@ -1685,11 +1685,14 @@ export function resolveSegmentAudioWindow(
   totalContentFrames: number,
 ): ResolvedSegmentAudioWindow {
   const safeFps = Math.max(1, fps || 30);
+  const rate = Math.max(0.1, Number.isFinite(item.playbackRate) ? item.playbackRate : 1);
   const rawPre = Math.max(0, Math.min(2.0, item.segment.audioPreRollSec ?? 0));
   const rawPost = Math.max(0, Math.min(2.0, item.segment.audioPostRollSec ?? 0));
   const requestedPreF = Math.round(rawPre * safeFps);
-  const maxAvailablePreF = Math.min(item.fromFrame, item.trimBeforeFrames);
+  const maxAvailablePreSourceOut = Math.floor(item.trimBeforeFrames / rate);
+  const maxAvailablePreF = Math.min(item.fromFrame, maxAvailablePreSourceOut);
   const preRollFrames = Math.max(0, Math.min(requestedPreF, maxAvailablePreF));
+  const preRollSourceFrames = Math.round(preRollFrames * rate);
   const requestedPostF = Math.round(rawPost * safeFps);
   const segEnd = item.fromFrame + item.durationInFrames;
   const maxAvailablePostF = Math.max(0, totalContentFrames - segEnd);
@@ -1697,7 +1700,7 @@ export function resolveSegmentAudioWindow(
   return {
     fromFrame: item.fromFrame - preRollFrames,
     durationInFrames: Math.max(1, item.durationInFrames + preRollFrames + postRollFrames),
-    trimBeforeFrames: Math.max(0, item.trimBeforeFrames - preRollFrames),
+    trimBeforeFrames: Math.max(0, item.trimBeforeFrames - preRollSourceFrames),
     preRollFrames,
     postRollFrames,
   };
@@ -1899,6 +1902,55 @@ export function resolveEdlSegmentSourceTimeSec(
   }
   const safeLocal = Math.max(0, Number.isFinite(localFrame) ? localFrame : 0);
   return trimBeforeSec + (safeLocal / safeFps) * item.playbackRate;
+}
+
+export interface EdlSpeedRampAudioSlice {
+  fromFrame: number;
+  durationInFrames: number;
+  trimBeforeFrames: number;
+  playbackRate: number;
+}
+
+/**
+ * Slices a dynamic speed-ramp segment into short piecewise-constant playbackRate windows
+ * so `<Audio>` tracks the ramp curve instead of playing flat at average speed.
+ */
+export function resolveEdlSpeedRampAudioSlices(
+  item: ResolvedEdlSegment,
+  fps: number,
+  sliceDurationSec = 0.4,
+): EdlSpeedRampAudioSlice[] {
+  const safeFps = Math.max(1, fps || 30);
+  const totalF = Math.max(1, Math.round(item.durationInFrames));
+  if (!isDynamicSpeedRampSegment(item.segment) || totalF <= 12) {
+    return [
+      {
+        fromFrame: item.fromFrame,
+        durationInFrames: totalF,
+        trimBeforeFrames: Math.max(0, item.trimBeforeFrames),
+        playbackRate: Math.max(0.25, Math.min(4.0, item.playbackRate || 1)),
+      },
+    ];
+  }
+  const stepF = Math.max(8, Math.round(safeFps * Math.max(0.2, sliceDurationSec)));
+  const slices: EdlSpeedRampAudioSlice[] = [];
+  for (let startLocal = 0; startLocal < totalF; startLocal += stepF) {
+    const endLocal = Math.min(totalF, startLocal + stepF);
+    const durF = Math.max(1, endLocal - startLocal);
+    const srcStart = resolveEdlSegmentSourceFrameOffset(item, startLocal, safeFps);
+    const srcEnd =
+      endLocal >= totalF
+        ? resolveEdlSegmentSourceFrameOffset(item, totalF - 1, safeFps) + Math.max(0.25, resolveEdlSegmentPlaybackRateAtFrame(item, totalF - 1))
+        : resolveEdlSegmentSourceFrameOffset(item, endLocal, safeFps);
+    const effRate = Math.max(0.25, Math.min(4.0, (srcEnd - srcStart) / durF));
+    slices.push({
+      fromFrame: item.fromFrame + startLocal,
+      durationInFrames: durF,
+      trimBeforeFrames: Math.max(0, item.trimBeforeFrames + srcStart),
+      playbackRate: effRate,
+    });
+  }
+  return slices;
 }
 
 /**

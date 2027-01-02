@@ -510,17 +510,16 @@ object RemotionAudioGenerator {
 
         val rng = RemotionDspSynth.NoiseRng(1337u)
         val padLp = RemotionDspSynth.BiquadFilter(sampleRate)
-        padLp.configure(
-            "lp",
-            when (cleanStyle) {
-                "lofi-chill", "ambient-pad" -> 1450.0
-                "investigative-tension", "dark-synthwave" -> 1650.0
-                "acoustic-warm" -> 2400.0
-                "epic-trailer", "cinematic-rise" -> 2200.0
-                else -> 3100.0
-            },
-            0.75,
-        )
+        val padLpR = RemotionDspSynth.BiquadFilter(sampleRate)
+        val padCutoffHz = when (cleanStyle) {
+            "lofi-chill", "ambient-pad" -> 1450.0
+            "investigative-tension", "dark-synthwave" -> 1650.0
+            "acoustic-warm" -> 2400.0
+            "epic-trailer", "cinematic-rise" -> 2200.0
+            else -> 3100.0
+        }
+        padLp.configure("lp", padCutoffHz, 0.75)
+        padLpR.configure("lp", padCutoffHz, 0.75)
         val hatHp = RemotionDspSynth.BiquadFilter(sampleRate)
         hatHp.configure("hp", 5200.0, 0.8)
         val reverb = RemotionDspSynth.StereoReverb(
@@ -589,7 +588,7 @@ object RemotionAudioGenerator {
                 else -> 0.38
             } * sectionLift
             padL = padLp.process(padL / normDiv) * padMix
-            padR = (padR / normDiv) * padMix * 0.96
+            padR = padLpR.process(padR / normDiv) * padMix * 0.96
 
             // Anchored bassline groove following chord root
             val beatIdx = (t / beatSec).toInt()

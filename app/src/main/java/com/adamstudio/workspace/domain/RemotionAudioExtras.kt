@@ -71,6 +71,7 @@ internal object RemotionAudioExtras {
         val bp = RemotionDspSynth.BiquadFilter(sampleRate)
         val lp = RemotionDspSynth.BiquadFilter(sampleRate)
         val hp = RemotionDspSynth.BiquadFilter(sampleRate)
+        val hpR = RemotionDspSynth.BiquadFilter(sampleRate)
         var phase = 0.0
         var phase2 = 0.0
 
@@ -252,6 +253,7 @@ internal object RemotionAudioExtras {
             }
             "steam-hiss" -> {
                 hp.configure("hp", 2100.0, 0.8)
+                hpR.configure("hp", 2100.0, 0.8)
                 for (i in 0 until total) {
                     val t = i.toDouble() / sampleRate
                     val norm = t / durationSec
@@ -259,7 +261,7 @@ internal object RemotionAudioExtras {
                     val raw = hp.process(rng.pink() * 0.9 + rng.white() * 0.45)
                     val shimmer = 0.82 + 0.18 * sin(2.0 * PI * 7.0 * t)
                     left[i] = raw * shimmer * env * (0.9 + 0.1 * (1.0 - norm)) * 0.78
-                    right[i] = hp.process(rng.white() * 0.5) * env * 0.72
+                    right[i] = hpR.process(rng.white() * 0.5) * env * 0.72
                 }
             }
             "hydraulic-whoosh" -> {

@@ -35,6 +35,8 @@ export interface StoryboardSceneSpec {
   transition?: 'fade' | 'slide' | 'wipe';
   sfxPath?: string;
   customKey?: string;
+  /** Optional built-in cutaway demo preset (only rendered when explicitly requested). */
+  cutawayPreset?: 'washing-machine';
 }
 
 export interface StoryboardEngineProps {
@@ -58,7 +60,7 @@ const StoryboardDefaultCard: React.FC<{
   const cardBg = textColor === '#f8fafc' ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)';
   const yShift = interpolate(enter, [0, 1], [34, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
 
-  if (scene.kind === 'cutaway') {
+  if (scene.kind === 'cutaway' && scene.cutawayPreset === 'washing-machine') {
     return (
       <AbsoluteFill>
         <WashingMachineExplainerDemo
@@ -67,6 +69,106 @@ const StoryboardDefaultCard: React.FC<{
           title={scene.title}
           subtitle={scene.subtitle ?? scene.eyebrow}
         />
+      </AbsoluteFill>
+    );
+  }
+
+  if (scene.kind === 'cutaway') {
+    const items = (scene.bullets && scene.bullets.length > 0 ? scene.bullets : ['Komponen Inti', 'Aliran Energi', 'Output Sistem']).slice(0, 4);
+    return (
+      <AbsoluteFill
+        style={{
+          backgroundColor: backgroundHex,
+          fontFamily: DEFAULT_VIDEO_FONT_FAMILY,
+          padding: '84px 72px',
+          boxSizing: 'border-box',
+          justifyContent: 'center',
+          gap: 28,
+        }}
+      >
+        <div
+          style={{
+            opacity: Math.min(1, enter),
+            transform: `translateY(${yShift.toFixed(1)}px)`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 18,
+          }}
+        >
+          {scene.eyebrow ? (
+            <span
+              style={{
+                display: 'inline-block',
+                alignSelf: 'flex-start',
+                padding: '8px 18px',
+                borderRadius: 999,
+                backgroundColor: accentHex,
+                color: getReadableTextColor(accentHex, '#05070d', '#ffffff'),
+                fontSize: 22,
+                fontWeight: 900,
+                letterSpacing: '0.08em',
+              }}
+            >
+              {scene.eyebrow}
+            </span>
+          ) : null}
+          <div style={{ color: textColor, fontSize: 56, fontWeight: 900, lineHeight: 1.08 }}>
+            {scene.title}
+          </div>
+          {scene.subtitle ? (
+            <div style={{ color: textColor, opacity: 0.78, fontSize: 30, lineHeight: 1.35 }}>
+              {scene.subtitle}
+            </div>
+          ) : null}
+          <div
+            style={{
+              marginTop: 12,
+              padding: 32,
+              borderRadius: 24,
+              backgroundColor: cardBg,
+              border: `2px solid ${accentHex}`,
+              display: 'grid',
+              gridTemplateColumns: items.length > 2 ? '1fr 1fr' : '1fr',
+              gap: 18,
+            }}
+          >
+            {items.map((label, idx) => (
+              <div
+                key={idx}
+                style={{
+                  padding: '20px 22px',
+                  borderRadius: 16,
+                  border: `1.5px solid ${accentHex}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 14,
+                  color: textColor,
+                  fontSize: 26,
+                  fontWeight: 700,
+                }}
+              >
+                <span
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 999,
+                    backgroundColor: accentHex,
+                    color: getReadableTextColor(accentHex, '#05070d', '#ffffff'),
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 20,
+                    fontWeight: 900,
+                    flexShrink: 0,
+                  }}
+                >
+                  {idx + 1}
+                </span>
+                <span>{label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
       </AbsoluteFill>
     );
   }
@@ -240,11 +342,27 @@ export const StoryboardEngine: React.FC<StoryboardEngineProps> = ({
                 ) : (
                   <StoryboardDefaultCard scene={scene} accentHex={accent} backgroundHex={bg} />
                 )}
-                {!muted && sfxVolume > 0.01 && scene.sfxPath?.trim() ? (
-                  <Sequence from={0} durationInFrames={Math.min(durF, Math.round(safeFps * 1.4))}>
-                    <Audio src={staticFile(scene.sfxPath.trim())} volume={Math.max(0, Math.min(1, sfxVolume * 0.85))} />
-                  </Sequence>
-                ) : null}
+                {!muted && sfxVolume > 0.01 && scene.sfxPath?.trim() ? (() => {
+                  const sfxDurF = Math.max(4, Math.min(durF, Math.round(safeFps * 1.4)));
+                  const baseSfxVol = Math.max(0, Math.min(1, sfxVolume * 0.85));
+                  return (
+                    <Sequence from={0} durationInFrames={sfxDurF}>
+                      <Audio
+                        src={staticFile(scene.sfxPath.trim())}
+                        volume={(f) => {
+                          const fadeIn = interpolate(f, [0, 2], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+                          const fadeOut = interpolate(
+                            f,
+                            [Math.max(2, sfxDurF - 4), Math.max(3, sfxDurF)],
+                            [1, 0],
+                            { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                          );
+                          return baseSfxVol * fadeIn * fadeOut;
+                        }}
+                      />
+                    </Sequence>
+                  );
+                })() : null}
               </TransitionSeries.Sequence>
               {transitionNode}
             </React.Fragment>

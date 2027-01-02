@@ -137,7 +137,7 @@ Aturan ini **prioritas tinggi** khusus untuk proyek video baru (workspace belum 
 | `@remotion/lottie` | `4.0.450` | Komponen `<Lottie>` untuk stiker animasi |
 | `lottie-web` | `^5.12.2` | Peer engine `@remotion/lottie` |
 | `roughjs` | `^4.6.6` | Anotasi hand-drawn (`circle`, `ellipse`, `underline`, `box`, `highlight`, `arrow`) |
-| `lucide-react` | `^0.475.0` | Ikon UI & 8 preset stiker vektor offline |
+| `lucide-react` | `^0.475.0` | Ikon UI web player (`App.tsx`, `ClipSelectorPanel.tsx`); 8 preset stiker di `GenreOverlays.tsx` memakai SVG inline ekspresif offline |
 | `clsx` | `^2.1.1` | Helper class |
 | `tailwind-merge` | `^3.0.1` | Helper merge Tailwind |
 | `react` / `react-dom` | `^18.3.1` | Runtime React |
@@ -155,10 +155,10 @@ Aturan ini **prioritas tinggi** khusus untuk proyek video baru (workspace belum 
 }
 ```
 
-**Starter Audio Bawaan**:
-- `public/audio/bgm-pulse.wav` (6.0s `tech-pulse` loop)
-- `public/audio/sfx-whoosh.wav`
-- `public/audio/sfx-pop.wav`
+**Starter Audio Bawaan (58 WAV stereo)**:
+- `public/audio/bgm-*.wav` (12 BGM loop stereo, default bundle `12.0s` `22.05 kHz`)
+- `public/audio/sfx-*.wav` (42 SFX stereo: 27 inti + 7 komedi + 8 mekanik/explainer)
+- `public/audio/amb-*.wav` (4 layer ambience/room tone: `studio-air`, `warm-room`, `soft-rain`, `mechanical-bed`)
 
 ### Tier 2 — Paket On-Demand (Pasang Hanya Jika Benar-Benar Dipakai)
 - `@remotion/rive` (animasi vektor interaktif)
@@ -194,7 +194,7 @@ Daftar exact `LOCKED_REANIMATE_SHELL_PATHS` (case-insensitive):
 | `src/remotion/layout.ts` | Sumber kebenaran tunggal metrik viewport responsif (`standard` vs `social`), slot caption, & Unified Audio HUD Footer |
 | `src/remotion/director.ts` | 4 preset Director Profile + **16 `STYLE_ARCHETYPES`** dengan 4-Dial metadata + `buildAutoStyleBrief` + **7 gaya caption** (`edu-pill`, `meme-pop`, `news-bar`, `cinematic-minimal`, `podcast-highlight`, `poster-editorial`, `saas-mixed`) + **6 backdrop solid** (`dotted-grid`, `broadcast-strip`, `comic-hatch`, `editorial-hairline`, `paper-grain`, `spotlight-v`) + **7 `surfaceTheme`** (termasuk `paper` & `noir-spotlight`), `fitTextToWidth`, dan `buildCameraTransform` |
 | `src/remotion/fonts.ts` | Loader `@remotion/google-fonts` aman offline (`getGenreFontFamily` + pairing italic serif `getSerifItalicFontFamily()` berbasis `PlayfairDisplay`) |
-| `src/remotion/audioCatalog.ts` | Katalog 39 aset audio siap pakai di `public/audio/` (12 BGM loop + 27 SFX) |
+| `src/remotion/audioCatalog.ts` | Katalog 58 aset audio stereo siap pakai di `public/audio/` (12 BGM loop + 42 SFX + 4 ambience) |
 | `src/remotion/edl.ts` | Kontrak Edit Decision List (EDL JSON), `DEFAULT_EDL`, resolver timeline, reframe keyframes, kamera, cutaway `visual-metaphor`/`ui-mockup`, serta `depth-poster` (`backdropShape`, `secondaryItalicSerif`) |
 | `src/remotion/MotionCutaways.tsx` | Layer cutaway (`steps`, `stat`, `compare`, `quote`, `bar-chart`, **`visual-metaphor`** dengan `onError` → siluet vektor editorial fallback + `steppedFps`, **`ui-mockup`** 5 varian: `prompt-box`/`poll`/`rating`/`mini-timeline`/`cta-follow`, `custom`), `KineticTitleOverlay`, `BeatEffectOverlay`, `VideoEffectOverlay`, `IntroHookOverlay`, `OutroCtaOverlay`, dan `DottedCanvasBackdrop` (6 pola solid) |
 | `src/remotion/GenreOverlays.tsx` | `RoughAnnotationOverlay` (`roughjs` + `evolvePath`) dan `LottieOrPresetStickerOverlay` (`@remotion/lottie` / 8 preset vektor offline) |
@@ -486,7 +486,7 @@ Helper: `getActiveEdlClip`, `getEdlSegmentTimeline`, `getEdlTotalFrames`, `compu
 - Menggunakan `<OffthreadVideo trimBefore={...} durationInFrames={...} playbackRate={...} />` (**jangan** pakai prop usang `startFrom`/`endAt`).
 - Media path diselesaikan oleh `resolveEdlMediaSrc()`: URL `http(s):`/`data:`/`/` dipakai langsung; selain itu strip prefix `public/` lalu panggil `staticFile(...)`.
 - Bila `useProxy === true` dan `seg.proxyPath` ada, preview memakai proxy 480px. Render final selalu memaksa `useProxy: false`.
-- Jika Lottie remote (`sticker.src`) gagal di-fetch, otomatis fallback ke `preset` offline (`PRESET_META` + ikon `lucide-react`) tanpa menggantung `delayRender`.
+- Jika Lottie remote (`sticker.src`) gagal di-fetch, otomatis fallback ke `preset` offline (`PRESET_META` + 8 stiker vektor SVG inline ekspresif di `GenreOverlays.tsx`) tanpa menggantung `delayRender`.
 - Catatan khusus `MainVideo.tsx`: dalam mode `EdlClipMainVideo`, `ClipCompositor` dipanggil dengan `showHud={false}` dan BGM diducking lebih halus (`rawBgmVol * profile.bgmDuckFactor * 0.5`).
 
 ---
@@ -516,8 +516,9 @@ Helper: `getActiveEdlClip`, `getEdlSegmentTimeline`, `getEdlTotalFrames`, `compu
 
 1. **Dilarang membuat video bisu** (kecuali user eksplisit meminta tanpa suara).
 2. **Pembuatan Aset Audio (`generate_remotion_audio`)**:
-   - `kind: "bgm"`, `style: "tech-pulse" | "cinematic-rise" | "lofi-chill" | "upbeat-pop"`, `durationSec: 2..30` (default `8.0`).
-   - `kind: "sfx"`, `style: "whoosh" | "pop" | "chime" | "bass-drop" | "tick"`, `durationSec: 0.25..2.0` (default `0.55`).
+   - `kind: "bgm"`, 12 `style` (`tech-pulse`, `cinematic-rise`, `lofi-chill`, `upbeat-pop`, `comedy-quirky`, `investigative-tension`, `motivation-piano-drive`, `corporate-clean`, `dark-synthwave`, `acoustic-warm`, `epic-trailer`, `ambient-pad`), `durationSec: 2..32` (default `16.0`; starter bundle `12.0s`).
+   - `kind: "sfx"`, 42 `style` (27 inti + 7 komedi: `sad-trombone`, `slide-whistle`, `boing`, `crowd-laugh`, `crickets`, `slap`, `awkward-silence` + 8 mekanik: `motor-hum`, `gear-click`, `water-flow`, `bubble-pop`, `solenoid-click`, `steam-hiss`, `hydraulic-whoosh`, `electric-spark`), `durationSec: 0.14..1.6` (default `0.55`).
+   - `kind: "ambience"`, 4 `style` (`studio-air`, `warm-room`, `soft-rain`, `mechanical-bed`), `durationSec: 2..30` (default `12.0`).
    - `kind: "voiceover"`, `text: "..."`, `voiceName: "Kore" | "Puck" | "Charon" | "Fenrir" | "Aoede" | "Zephyr"`, opsional `deliveryStyle` (`speechMetadata.style`), opsional `speechRate` (`0.65..1.6`), `generateCaptionsTs: true`, `fps: 30` → naskah panjang dipecah otomatis tanpa pemotongan, tag inline (`<short pause>`, `<laugh>`, dll.) dibersihkan dari captions, VM sync langsung dijalankan untuk alignment `faster-whisper` (`captionAlignment: "whisper-aligned"` atau fallback jujur + `captionAlignmentWarning`). Pada render chunked H.264 (`DaytonaRemotionOps.kt` & `vite.config.ts`), jika seluruh chunk sudah memiliki stream audio (`ALL_CHUNKS_HAVE_AUDIO=1` / `allHaveAudio === true`), audio digabung langsung dari chunk (`-c:v copy -c:a aac -b:a 192k`); pass audio kontinu (`audio.m4a`) dijalankan sebagai fallback bila ada chunk tanpa audio.
 3. **SFX `@remotion/sfx` (CC0) vs Fallback Lokal**:
    - Ekspor terverifikasi `@remotion/sfx`: `whoosh`, `whip`, `pageTurn`, `mouseClick`, `uiSwitch`, `shutterModern`, `shutterOld`, `ding`, `bruh`, `vineBoom` (memuat WAV dari CDN `https://remotion.media`).
@@ -559,7 +560,7 @@ Karena server/VM merender Chromium headless tanpa GPU fisik:
 3. **`transcribe(remotePath=..., model="small"|"tiny"|"base"|"medium"|"large-v3-turbo", proofreadWithAi=true, censorProfanity=true, startSec=..., endSec=..., writeCaptionsTs=true)`**: Timestamp per-kata via `faster-whisper` (`int8` CPU) + koreksi audio Gemini. Dengan `censorProfanity=true` (default), Gemini mendeteksi kata kasar secara kontekstual (tanpa daftar kaku) dan tetap mentranskripkan/menerjemahkan kata tersebut sambil menyensor sebagian **1–2 huruf tengah dengan `*`** (`gob*ok` / `go**ok`). Opsional `language`, `initialPrompt`, `shiftByStartSec`, `targetCaptionsPath`.
    - **Kejujuran**: Jika Whisper gagal dipasang/dijalankan, laporkan jujur penyebabnya — **DILARANG mengarang timestamp kata palsu**.
 4. **Kurasi Klip**: Pilih 1–5 kandidat momen terbaik + `hookScore` + `hookReason` + `genreProfile` + `layoutMode` (tanya 1× bila ambigu).
-5. **`cut_clip(...)`**: Potong & normalisasi ke CFR `30fps` (`yuv420p`, `faststart`, anti-desync VFR) di `public/clips/<out>.mp4` (`normalizeLoudness=true`, `targetLufs=-14`). Gunakan `segments=[{startSec, endSec}, ...]` untuk jump-cut, atau `startSec`+`endSec`+`trimSilences=true`. Opsional `makeProxy=true` untuk proxy preview 480px (`<out>_proxy.mp4`), serta preset **`lutPreset`** (12 3D LUT `.cube` + `lutIntensity` 0–1), **`audioFx`**, **`videoFilterPreset`**, dan **`lookPreset`**.
+5. **`cut_clip(...)`**: Potong & normalisasi ke CFR `30fps` (`yuv420p`, `faststart`, anti-desync VFR) di `public/clips/<out>.mp4` (`normalizeLoudness=true`, `targetLufs=-14`). Gunakan `segments=[{startSec, endSec}, ...]` untuk jump-cut, atau `startSec`+`endSec`+`trimSilences=true`. Opsional `makeProxy=true` untuk proxy preview 480px (`<out>_proxy.mp4`), serta preset **`lutPreset`** (24 3D LUT `.cube` + `lutIntensity` 0–1), **`audioFx`**, **`videoFilterPreset`**, dan **`lookPreset`**.
 6. **(Opsional) Smart Framing, Beat Analysis & Subject Isolation**:
    - Jalankan `detect_scenes(remotePath=...)` (`PySceneDetect`, fallback FFmpeg `select`).
    - Opsional `analyze_audio_beats(remotePath=...)` → `beatMarkersSec`, BPM, dan kontur RMS untuk `beatEffects[]` / cut selaras beat.

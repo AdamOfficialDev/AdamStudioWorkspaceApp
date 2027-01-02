@@ -159,7 +159,16 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
                           bgmDrops: props.bgmDrops,
                           volumeKeyframes: props.bgmVolumeKeyframes,
                         })
-                      : bgmVol * seg.volumeScale;
+                      : resolveDynamicBgmVolumeAtFrame({
+                          frame: globalF,
+                          fps,
+                          baseVolume: bgmVol * seg.volumeScale,
+                          duckFactor: 1,
+                          captions: [],
+                          enabled: false,
+                          bgmDrops: props.bgmDrops,
+                          volumeKeyframes: props.bgmVolumeKeyframes,
+                        });
                   const segFadeIn = interpolate(f, [0, seg.fadeInFrames], [0, 1], {
                     extrapolateLeft: 'clamp',
                     extrapolateRight: 'clamp',
@@ -697,16 +706,26 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
             <Audio
               src={staticFile(effectiveAmbience.src.trim())}
               loop={effectiveAmbience.loop !== false}
-              volume={(f) =>
-                resolveAmbienceGainAtFrame({
+              volume={(f) => {
+                const captionTimeMs = resolveEdlCaptionTimeMs(
+                  timeline,
+                  f,
+                  fps,
+                  clip.captionTimebase,
+                );
+                const isSpeechActive = effectiveCaptions.some(
+                  (c) => captionTimeMs >= c.startMs - 100 && captionTimeMs <= c.endMs + 150,
+                );
+                return resolveAmbienceGainAtFrame({
                   frame: f,
                   durationInFrames,
                   fps,
                   track: effectiveAmbience,
                   muted: Boolean(props.muted),
                   masterScale: 1,
-                })
-              }
+                  isSpeechActive,
+                });
+              }}
             />
           </Sequence>
         );

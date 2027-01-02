@@ -44,6 +44,7 @@ import {
   resolveEdlReframeObjectFit,
   resolveEdlSegmentSourceFrameOffset,
   resolveEdlSegmentSourceTimeSec,
+  resolveEdlSpeedRampAudioSlices,
   resolveEdlVideoEffectsState,
   resolveEdlWideShotFaces,
   resolveEdlWideShotLayout,
@@ -565,7 +566,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               !useGrid3 && (segWideLayout === 'grid-2' || segWideLayout === 'grid-3') && segWideFaces.length >= 2;
             const useBrandedContain = !useGrid3 && !useGrid2 && (segWideLayout === 'contain' || segObjectFit === 'contain');
             const effectiveTrimBefore = outgoingHoldTrimBefore ?? targetItem.trimBeforeFrames;
-            const effectivePlaybackRate = isOutgoingHold ? 1 : targetItem.playbackRate;
+            const effectivePlaybackRate = targetItem.playbackRate;
             const effectiveVol = isOutgoingHold ? 0 : targetSegVol;
             const renderVideoTile = (
               face: EdlFaceBox,
@@ -884,31 +885,39 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 </Sequence>
               );
             }
+            const rampAudioSlices =
+              segHasSpeedRamp && keepRampAudio && !muted && !seg.muted && !videoFxState.isFrozen
+                ? resolveEdlSpeedRampAudioSlices(item, fps)
+                : [];
             const rampAudioNode =
-              segHasSpeedRamp && keepRampAudio && !muted && !seg.muted && !videoFxState.isFrozen ? (
-                <Sequence
-                  key={`${segKey}-ramp-audio`}
-                  from={item.fromFrame}
-                  durationInFrames={item.durationInFrames}
-                  premountFor={Math.round(fps * 0.5)}
-                >
-                  <Audio
-                    src={srcUrl}
-                    trimBefore={item.trimBeforeFrames}
-                    playbackRate={item.playbackRate}
-                    volume={(f) => {
-                      const baseVol = Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
-                      const fadeIn = interpolate(f, [0, 3], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-                      const fadeOut = interpolate(
-                        f,
-                        [Math.max(1, item.durationInFrames - 4), item.durationInFrames],
-                        [1, 0],
-                        { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
-                      );
-                      return baseVol * fadeIn * fadeOut;
-                    }}
-                  />
-                </Sequence>
+              rampAudioSlices.length > 0 ? (
+                <React.Fragment key={`${segKey}-ramp-audio`}>
+                  {rampAudioSlices.map((slice, sIdx) => (
+                    <Sequence
+                      key={`${segKey}-ramp-audio-${sIdx}`}
+                      from={slice.fromFrame}
+                      durationInFrames={slice.durationInFrames}
+                      premountFor={Math.round(fps * 0.5)}
+                    >
+                      <Audio
+                        src={srcUrl}
+                        trimBefore={slice.trimBeforeFrames}
+                        playbackRate={slice.playbackRate}
+                        volume={(f) => {
+                          const baseVol = Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
+                          const fadeIn = interpolate(f, [0, 2], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+                          const fadeOut = interpolate(
+                            f,
+                            [Math.max(1, slice.durationInFrames - 2), slice.durationInFrames],
+                            [1, 0],
+                            { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                          );
+                          return baseVol * fadeIn * fadeOut;
+                        }}
+                      />
+                    </Sequence>
+                  ))}
+                </React.Fragment>
               ) : null;
             return (
               <React.Fragment key={segKey}>

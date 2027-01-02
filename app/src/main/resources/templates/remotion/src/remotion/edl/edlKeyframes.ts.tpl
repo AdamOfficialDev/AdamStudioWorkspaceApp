@@ -20,6 +20,8 @@ export interface EdlPropertyKeyframe {
 }
 
 export interface EdlKeyframeTracks {
+  /** Optional explicit unit for x/y tracks. When omitted, inferred once per track so animation never jumps across 1.5. */
+  unit?: 'normalized' | 'px';
   x?: readonly EdlPropertyKeyframe[];
   y?: readonly EdlPropertyKeyframe[];
   scale?: readonly EdlPropertyKeyframe[];
@@ -164,10 +166,29 @@ export function evaluateKeyframeTrackAtSec(
   return defaultValue;
 }
 
+function resolvePositionTrackScale(
+  track: readonly EdlPropertyKeyframe[] | undefined,
+  explicitUnit: 'normalized' | 'px' | undefined,
+  safeUnit: number,
+): number {
+  if (explicitUnit === 'px') return 1;
+  if (explicitUnit === 'normalized') return safeUnit;
+  if (!Array.isArray(track) || track.length === 0) return safeUnit;
+  let maxAbs = 0;
+  for (let i = 0; i < track.length; i += 1) {
+    const v = track[i]?.value;
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      const a = Math.abs(v);
+      if (a > maxAbs) maxAbs = a;
+    }
+  }
+  return maxAbs <= 1.5 ? safeUnit : 1;
+}
+
 /**
  * Evaluates all per-property camera keyframe tracks at `timeSec`.
- * `x` and `y` are expressed as normalized offsets relative to `baseUnit` (e.g. -0.1..0.1)
- * or pixels when magnitude > 1.5 (auto-scaled smoothly for both conventions).
+ * `x` and `y` unit is determined once per track (explicit `tracks.unit` or max keyframe magnitude <= 1.5),
+ * preventing any sudden jump when pixel animations cross 1.5.
  */
 export function evaluateCameraKeyframesAtSec(
   tracks: EdlKeyframeTracks | undefined,
@@ -206,8 +227,10 @@ export function evaluateCameraKeyframesAtSec(
   const rawX = evaluateKeyframeTrackAtSec(tracks.x, timeSec, 0);
   const rawY = evaluateKeyframeTrackAtSec(tracks.y, timeSec, 0);
   const safeUnit = Math.max(100, baseUnit || 1080);
-  const offsetX = Math.abs(rawX) <= 1.5 ? rawX * safeUnit : rawX;
-  const offsetY = Math.abs(rawY) <= 1.5 ? rawY * safeUnit : rawY;
+  const xScale = resolvePositionTrackScale(tracks.x, tracks.unit, safeUnit);
+  const yScale = resolvePositionTrackScale(tracks.y, tracks.unit, safeUnit);
+  const offsetX = rawX * xScale;
+  const offsetY = rawY * yScale;
   const scale = Math.max(0.25, Math.min(4, evaluateKeyframeTrackAtSec(tracks.scale, timeSec, 1)));
   const rotateDeg = evaluateKeyframeTrackAtSec(tracks.rotate, timeSec, 0);
   const opacity = Math.max(0, Math.min(1, evaluateKeyframeTrackAtSec(tracks.opacity, timeSec, 1)));

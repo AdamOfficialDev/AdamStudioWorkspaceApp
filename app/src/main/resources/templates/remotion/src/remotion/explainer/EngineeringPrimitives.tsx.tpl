@@ -136,6 +136,32 @@ export interface RotatingAssemblyProps {
   teeth?: number;
   direction?: 1 | -1;
   phaseOffsetDeg?: number;
+  /** Optional pre-integrated cumulative angle in degrees (prevents jumps on RPM/direction changes). */
+  angleDeg?: number;
+}
+
+/**
+ * Deterministically integrates angular velocity (deg/s) from frame 0..`frame`
+ * using midpoint sampling so random-access Remotion rendering never teleports
+ * when RPM ramps or rotation direction reverses.
+ */
+export function computeIntegratedRotationDeg(
+  frame: number,
+  fps: number,
+  sampleVelocityDegPerSec: (frameIdx: number) => number,
+  phaseOffsetDeg = 0,
+): number {
+  const safeFps = Math.max(1, fps || 30);
+  const clampedFrame = Math.max(0, Math.floor(Number.isFinite(frame) ? frame : 0));
+  const dt = 1 / safeFps;
+  let angle = phaseOffsetDeg;
+  for (let i = 0; i < clampedFrame; i += 1) {
+    const vMid = sampleVelocityDegPerSec(i + 0.5);
+    if (Number.isFinite(vMid)) {
+      angle += vMid * dt;
+    }
+  }
+  return angle;
 }
 
 /**
@@ -152,12 +178,15 @@ export const RotatingAssembly: React.FC<RotatingAssemblyProps> = ({
   teeth = 12,
   direction = 1,
   phaseOffsetDeg = 0,
+  angleDeg,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const timeSec = frame / Math.max(1, fps);
   const degPerSec = (rpm / 60) * 360 * direction;
-  const angle = phaseOffsetDeg + timeSec * degPerSec;
+  const angle = typeof angleDeg === 'number' && Number.isFinite(angleDeg)
+    ? angleDeg
+    : phaseOffsetDeg + timeSec * degPerSec;
 
   if (kind === 'piston') {
     const stroke = Math.sin((angle * Math.PI) / 180) * radius * 0.52;
@@ -517,6 +546,23 @@ export const WashingMachineExplainerDemo: React.FC<WashingMachineExplainerDemoPr
     extrapolateRight: 'clamp',
   });
 
+  const sampleDrumVelDegPerSec = (fIdx: number): number => {
+    const p = Math.max(0, Math.min(1, fIdx / Math.max(1, safeDur - 1)));
+    if (p < 0.35) return 0;
+    if (p < 0.72) {
+      // Smooth reciprocating wash agitation (zero-crossing sinusoid, never jumps)
+      const rampIn = interpolate(p, [0.35, 0.42], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+      const washWave = Math.sin(((fIdx - safeDur * 0.35) / Math.max(12, fps * 1.5)) * Math.PI);
+      const washRpm = 58 * 0.25 * rampIn * washWave;
+      return (washRpm / 60) * 360;
+    }
+    const spinRamp = interpolate(p, [0.72, 0.84], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+    const spinRpm = (58 + (1200 - 58) * spinRamp) * 0.25;
+    return (Math.min(260, spinRpm) / 60) * 360;
+  };
+  const drumAngleDeg = computeIntegratedRotationDeg(frame, fps, sampleDrumVelDegPerSec, 0);
+  const pulleyAngleDeg = computeIntegratedRotationDeg(frame, fps, (fIdx) => sampleDrumVelDegPerSec(fIdx) * 1.4, 0);
+
   const stageLabel = isSpin
     ? '4. Spin Kering (1200 RPM)'
     : isWash
@@ -549,7 +595,7 @@ export const WashingMachineExplainerDemo: React.FC<WashingMachineExplainerDemoPr
           rpm={rpm > 0 ? Math.min(260, rpm * 0.25) : 0}
           color="#1e293b"
           accentColor={accentHex}
-          direction={Math.floor(frame / 45) % 2 === 0 || isSpin ? 1 : -1}
+          angleDeg={drumAngleDeg}
         />
 
         {/* Motor pulley at bottom */}
@@ -561,6 +607,7 @@ export const WashingMachineExplainerDemo: React.FC<WashingMachineExplainerDemoPr
           rpm={rpm > 0 ? Math.min(360, rpm * 0.4) : 0}
           color="#0f172a"
           accentColor={accentHex}
+          angleDeg={pulleyAngleDeg}
         />
         <line x1={502} y1={806} x2={440} y2={680} stroke="#f8fafc" strokeWidth={5} />
         <line x1={578} y1={806} x2={640} y2={680} stroke="#f8fafc" strokeWidth={5} />

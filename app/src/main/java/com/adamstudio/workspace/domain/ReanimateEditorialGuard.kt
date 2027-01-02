@@ -622,17 +622,50 @@ object ReanimateEditorialGuard {
         return result
     }
 
-    private val GRADIENT_CALL_RX = Regex("""(?:linear|radial)-gradient\(([^)]+)\)""", RegexOption.IGNORE_CASE)
-    private val HEX_STOP_RX = Regex("""#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b""")
+    private val GRADIENT_START_RX = Regex("""(?:linear|radial)-gradient\(""", RegexOption.IGNORE_CASE)
+    private val COLOR_STOP_RX = Regex(
+        """#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b|rgba?\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})(?:\s*,\s*[0-9.]+)?\s*\)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun extractGradientBodies(source: String): List<String> {
+        val bodies = mutableListOf<String>()
+        for (match in GRADIENT_START_RX.findAll(source)) {
+            val openEnd = match.range.last + 1
+            var depth = 1
+            var i = openEnd
+            while (i < source.length && depth > 0) {
+                when (source[i]) {
+                    '(' -> depth++
+                    ')' -> depth--
+                }
+                i++
+            }
+            if (depth == 0) {
+                bodies.add(source.substring(openEnd, i - 1))
+            }
+        }
+        return bodies
+    }
+
+    private fun stopToNormalizedHex(match: MatchResult): String {
+        val raw = match.value.lowercase(Locale.US)
+        if (raw.startsWith("#")) return raw
+        val r = match.groupValues[1].toIntOrNull()?.coerceIn(0, 255) ?: 0
+        val g = match.groupValues[2].toIntOrNull()?.coerceIn(0, 255) ?: 0
+        val b = match.groupValues[3].toIntOrNull()?.coerceIn(0, 255) ?: 0
+        return String.format(Locale.US, "#%02x%02x%02x", r, g, b)
+    }
 
     internal fun auditGradientStrings(source: String): List<String> {
         val issues = mutableListOf<String>()
-        for (match in GRADIENT_CALL_RX.findAll(source)) {
-            val body = match.groupValues.getOrNull(1).orEmpty()
-            val stops = HEX_STOP_RX.findAll(body).map { it.value.lowercase(Locale.US) }.toList()
+        for (body in extractGradientBodies(source)) {
+            val stopMatches = COLOR_STOP_RX.findAll(body).toList()
+            val stops = stopMatches.map(::stopToNormalizedHex)
+            val labels = stopMatches.map { it.value.lowercase(Locale.US) }
             if (stops.size >= 3) {
                 issues.add(
-                    "Gradient memakai ${stops.size} stop warna (${stops.take(4).joinToString(" -> ")}). Patuhi batas maksimal 2 stop kontras tinggi (tanpa gradasi pelangi 3+ warna).",
+                    "Gradient memakai ${stops.size} stop warna (${labels.take(4).joinToString(" -> ")}). Patuhi batas maksimal 2 stop kontras tinggi (tanpa gradasi pelangi 3+ warna).",
                 )
             } else if (stops.size == 2) {
                 val l1 = hexRelativeLuminance(stops[0])
@@ -641,7 +674,7 @@ object ReanimateEditorialGuard {
                 val delta = kotlin.math.abs(l1 - l2)
                 if (contrast < 3.0 && delta < 0.22) {
                     issues.add(
-                        "Gradient '${stops[0]} -> ${stops[1]}' berkontras rendah (${String.format(Locale.US, "%.2f", contrast)}:1). Hindari gradasi gelap-ke-gelap/kusam; pakai warna solid atau 2 stop kontras tinggi.",
+                        "Gradient '${labels[0]} -> ${labels[1]}' berkontras rendah (${String.format(Locale.US, "%.2f", contrast)}:1). Hindari gradasi gelap-ke-gelap/kusam; pakai warna solid atau 2 stop kontras tinggi.",
                     )
                 }
             }

@@ -13,8 +13,8 @@ export const buildSharedLiquidGlassStyle = (
   overflow: 'hidden',
   borderRadius,
   backgroundImage: isLight
-    ? 'linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(236, 236, 236, 0.72) 48%, rgba(218, 218, 218, 0.84) 100%)'
-    : 'linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(220, 220, 220, 0.08) 42%, rgba(16, 16, 16, 0.72) 100%)',
+    ? 'linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(218, 218, 218, 0.84) 100%)'
+    : 'linear-gradient(135deg, rgba(255, 255, 255, 0.24) 0%, rgba(16, 16, 16, 0.74) 100%)',
   border: isLight
     ? '1.5px solid rgba(20, 20, 20, 0.2)'
     : '1.5px solid rgba(255, 255, 255, 0.34)',
