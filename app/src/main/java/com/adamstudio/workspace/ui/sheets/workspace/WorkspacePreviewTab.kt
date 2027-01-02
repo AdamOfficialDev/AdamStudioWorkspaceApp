@@ -1003,6 +1003,11 @@ private fun getDaytonaPreviewHttpClient(context: Context): OkHttpClient {
             .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
+            .addInterceptor(
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.createHttpInterceptor(
+                    com.adamstudio.workspace.data.model.TrackerFeature.HOSTING
+                )
+            )
             .build()
             .also { cachedDaytonaPreviewHttpClient = it }
     }

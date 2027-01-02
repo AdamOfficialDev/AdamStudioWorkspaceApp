@@ -40,6 +40,7 @@ data class TrackerEvent(
     val details: Map<String, String> = emptyMap(),
     val stackTrace: String? = null,
     val rawPreview: String? = null,
+    val requestId: String? = null,
 )
 
 @Serializable
@@ -69,6 +70,14 @@ data class TrackerLastCrash(
 )
 
 @Serializable
+data class TrackerMetaState(
+    val unreadIssueCount: Int = 0,
+    val hasUnviewedCrash: Boolean = false,
+    val droppedEventsCount: Long = 0L,
+    val lastProcessedExitTimestampMs: Long = 0L,
+)
+
+@Serializable
 data class TrackerSummary(
     val totalEvents: Int = 0,
     val infoCount: Int = 0,
@@ -77,6 +86,7 @@ data class TrackerSummary(
     val fatalCount: Int = 0,
     val unknownEventCount: Int = 0,
     val unreadIssueCount: Int = 0,
+    val droppedEventsCount: Long = 0L,
     val byFeature: Map<String, Int> = emptyMap(),
 )
 
@@ -94,4 +104,5 @@ data class TrackerSnapshot(
     val summary: TrackerSummary = TrackerSummary(),
     val lastCrash: TrackerLastCrash? = null,
     val diskSizeBytes: Long = 0L,
+    val hasUnviewedCrash: Boolean = false,
 )

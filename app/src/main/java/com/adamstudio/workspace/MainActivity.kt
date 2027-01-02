@@ -89,6 +89,12 @@ class MainActivity : FragmentActivity() {
                 result.onSuccess {
                     viewModel.showToast("File berhasil disimpan")
                 }.onFailure { err ->
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+                        event = "saf_export_fail",
+                        message = err.message ?: "Gagal menyimpan file export",
+                        throwable = err,
+                    )
                     viewModel.showToast(err.message ?: "Gagal menyimpan file")
                 }
             }
@@ -117,6 +123,11 @@ class MainActivity : FragmentActivity() {
                 }
             }
             val raw = readResult.getOrElse { err ->
+                com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+                    feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+                    event = "saf_import_fail",
+                    message = err.message ?: "Gagal membaca file impor",
+                )
                 viewModel.showToast(err.message ?: "Gagal membaca file terpilih")
                 return@launch
             }

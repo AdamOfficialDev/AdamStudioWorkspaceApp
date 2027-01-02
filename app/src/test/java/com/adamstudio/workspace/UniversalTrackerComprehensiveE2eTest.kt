@@ -146,7 +146,6 @@ class UniversalTrackerComprehensiveE2eTest {
             tracker.recordUncaughtCrashSync("main", IllegalStateException("Crash before clear"))
             tracker.clear()
             tracker.flushSyncForTesting()
-            Thread.sleep(150L)
 
             val reloaded = UniversalTracker(storageDir = dir, maxMemoryEvents = 200)
             assertEquals("Deleted logs must not resurrect", 0, reloaded.snapshot.value.events.size)
@@ -154,6 +153,7 @@ class UniversalTrackerComprehensiveE2eTest {
             assertFalse(File(dir, UniversalTracker.EVENTS_FILE_NAME).exists())
             assertFalse(File(dir, UniversalTracker.EVENTS_BACKUP_FILE_NAME).exists())
             assertFalse(File(dir, UniversalTracker.CRASH_FILE_NAME).exists())
+            assertFalse(File(dir, UniversalTracker.META_FILE_NAME).exists())
         } finally {
             dir.deleteRecursively()
         }
@@ -304,12 +304,12 @@ class UniversalTrackerComprehensiveE2eTest {
 
         val wsClient = GeminiLiveClient(OkHttpClient())
         wsClient.handleRawPayload(
-            """{"type":"interaction.go_away","time_left":"12s"}""",
+            """{"type":"interaction.requires_reconnection","time_left":"12s"}""",
             LiveProtocolMode.LIVE_INTERACTIONS,
             NoOpLiveCallbacks(),
         )
         wsClient.handleRawPayload(
-            """{"type":"interaction.error","message":"bad key $secretKey"}""",
+            """{"type":"error","message":"bad key $secretKey"}""",
             LiveProtocolMode.LIVE_INTERACTIONS,
             NoOpLiveCallbacks(),
         )
@@ -361,7 +361,8 @@ class UniversalTrackerComprehensiveE2eTest {
         assertTrue(names.contains("webrtc_create_interaction_fail"))
         assertTrue(names.contains("webrtc_server_error"))
         assertTrue(names.contains("key_cooldown"))
-        assertTrue(names.contains("ws_server_error") || names.contains("ws_go_away") || names.contains("unk_ws_event"))
+        assertTrue("Expected ws_server_error in $names", names.contains("ws_server_error"))
+        assertTrue("Expected ws_go_away in $names", names.contains("ws_go_away"))
 
         val serialized = json.encodeToString(events)
         assertFalse("Full API key must never appear anywhere in tracker events", serialized.contains(secretKey))

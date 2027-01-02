@@ -794,7 +794,11 @@ open class GeminiLiveWebRtcClient(
                     event = "unk_webrtc_event",
                     message = "Event WebRTC tidak dikenal: $unknownType",
                     details = mapOf("eventType" to unknownType),
-                    rawPreview = GeminiLiveWebRtcProtocol.redactSecrets(rawJson.take(500), activeApiKey, activeAuthToken),
+                    rawPreview = com.adamstudio.workspace.data.local.UniversalTrackerRedactor.redactExternalSecrets(
+                        rawJson,
+                        listOf(activeApiKey, activeAuthToken),
+                        maxChars = 500,
+                    ),
                 )
             },
         )

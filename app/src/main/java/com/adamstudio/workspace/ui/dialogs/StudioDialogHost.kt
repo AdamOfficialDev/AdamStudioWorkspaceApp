@@ -74,6 +74,8 @@ internal fun StudioDialogHost(
             onImportBackup = onPickBackupJsonForRestore,
             onClearAllConversations = viewModel::clearAllConversations,
             onOpenUniversalTracker = { viewModel.openDialog(StudioDialog.UniversalTracker) },
+            trackerUnreadIssueCount = universalTrackerSnapshot.summary.unreadIssueCount,
+            trackerHasUnviewedCrash = universalTrackerSnapshot.hasUnviewedCrash,
             onShowToast = viewModel::showToast,
             onDismiss = { viewModel.openDialog(null) },
         )
@@ -165,21 +167,37 @@ internal fun StudioDialogHost(
             onDismiss = { viewModel.openDialog(null) },
         )
 
-        StudioDialog.UniversalTracker -> UniversalTrackerDialog(
-            snapshot = universalTrackerSnapshot,
-            onMarkViewed = viewModel::markUniversalTrackerViewed,
-            onExportJson = {
-                scope.launch {
-                    val reportJson = withContext(Dispatchers.IO) { viewModel.exportUniversalTrackerJson() }
-                    onExportBytes("adam-studio-tracker.json", reportJson.toByteArray(StandardCharsets.UTF_8))
-                }
-            },
-            onBuildSummaryText = viewModel::exportUniversalTrackerSummary,
-            onWriteShareFile = viewModel::writeUniversalTrackerShareFile,
-            onClearLogs = viewModel::clearUniversalTrackerLogs,
-            onShowToast = viewModel::showToast,
-            onDismiss = { viewModel.openDialog(null) },
-        )
+        StudioDialog.UniversalTracker -> {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            UniversalTrackerDialog(
+                snapshot = universalTrackerSnapshot,
+                onMarkViewed = viewModel::markUniversalTrackerViewed,
+                onExportJson = {
+                    scope.launch {
+                        val reportJson = withContext(Dispatchers.IO) { viewModel.exportUniversalTrackerJson() }
+                        onExportBytes("adam-studio-tracker.json", reportJson.toByteArray(StandardCharsets.UTF_8))
+                    }
+                },
+                onBuildSummaryText = viewModel::exportUniversalTrackerSummary,
+                onWriteShareFile = viewModel::writeUniversalTrackerShareFile,
+                onShareReportAsync = {
+                    scope.launch {
+                        val file = withContext(Dispatchers.IO) { viewModel.writeUniversalTrackerShareFile() }
+                        shareTrackerReportFile(context, file, viewModel::showToast)
+                    }
+                },
+                onCopySummaryAsync = {
+                    scope.launch {
+                        val summary = withContext(Dispatchers.IO) { viewModel.exportUniversalTrackerSummary() }
+                        copyTextToClipboard(context, "Adam Studio Tracker", summary)
+                        viewModel.showToast("Ringkasan tracker disalin.")
+                    }
+                },
+                onClearLogs = viewModel::clearUniversalTrackerLogs,
+                onShowToast = viewModel::showToast,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+        }
 
         is StudioDialog.ImagePreview -> ImagePreviewDialog(
             dataBase64 = activeDialog.dataBase64,

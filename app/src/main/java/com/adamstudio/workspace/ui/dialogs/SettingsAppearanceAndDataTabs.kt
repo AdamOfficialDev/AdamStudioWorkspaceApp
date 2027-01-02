@@ -217,6 +217,8 @@ internal fun SettingsDataTab(
     onImportBackup: () -> Unit,
     onRequestClearAll: () -> Unit,
     onOpenUniversalTracker: () -> Unit = {},
+    trackerUnreadIssueCount: Int = 0,
+    trackerHasUnviewedCrash: Boolean = false,
     onShowToast: (String) -> Unit,
 ) {
     val colors = LocalStudioColors.current
@@ -377,11 +379,38 @@ internal fun SettingsDataTab(
                         color = colors.foreground,
                     )
                     Text(
-                        text = "Lihat, filter, download (.json), atau bagikan log error",
+                        text = if (trackerHasUnviewedCrash) {
+                            "Crash terdeteksi pada sesi sebelumnya — ketuk untuk melihat"
+                        } else {
+                            "Lihat, filter, download (.json), atau bagikan log error"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = 11.sp,
-                        color = colors.mutedForeground,
+                        color = if (trackerHasUnviewedCrash) colors.destructive else colors.mutedForeground,
                     )
+                }
+                if (trackerUnreadIssueCount > 0 || trackerHasUnviewedCrash) {
+                    val badgeColor = if (trackerHasUnviewedCrash) colors.destructive else colors.amber
+                    val badgeText = when {
+                        trackerHasUnviewedCrash -> "CRASH"
+                        trackerUnreadIssueCount > 99 -> "99+"
+                        else -> trackerUnreadIssueCount.toString()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .background(badgeColor.copy(alpha = 0.2f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("settings_tracker_unread_badge"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor,
+                        )
+                    }
                 }
             }
         }

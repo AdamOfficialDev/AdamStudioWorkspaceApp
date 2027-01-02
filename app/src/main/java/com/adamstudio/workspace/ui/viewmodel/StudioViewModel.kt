@@ -549,6 +549,10 @@ class StudioViewModel(
     private lateinit var chatStreamCoordinator: ChatStreamCoordinator
     private lateinit var workspaceArtifactCoordinator: WorkspaceArtifactCoordinator
 
+    private val trackerErrorListener: (com.adamstudio.workspace.data.model.TrackerEvent) -> Unit = { ev ->
+        showToast("Tracker: ${ev.feature.label}/${ev.event} — lihat log")
+    }
+
     init {
         chatStreamCoordinator = ChatStreamCoordinator(
             host = coordinatorHost,
@@ -616,9 +620,7 @@ class StudioViewModel(
         viewModelScope.launch {
             activeSessionKey.collect { syncActiveSessionUiState() }
         }
-        container.universalTracker.onErrorNotified = { ev ->
-            showToast("Tracker: ${ev.feature.label}/${ev.event} — lihat log")
-        }
+        container.universalTracker.onErrorNotified = trackerErrorListener
     }
 
     val isRecordingAudio: StateFlow<Boolean> get() = mediaCoordinator.isRecordingAudio
@@ -715,6 +717,7 @@ class StudioViewModel(
         AgentForegroundService.stopStreamHandler = null
         stopAllStreaming()
         mcpConnectorCoordinator.cancelPendingApprovals()
+        container.universalTracker.clearErrorListenerIfSame(trackerErrorListener)
         liveSessionCoordinator.release()
         mediaCoordinator.release()
     }

@@ -70,6 +70,8 @@ fun SettingsDialog(
     onImportBackup: () -> Unit,
     onClearAllConversations: () -> Unit,
     onOpenUniversalTracker: () -> Unit = {},
+    trackerUnreadIssueCount: Int = 0,
+    trackerHasUnviewedCrash: Boolean = false,
     onShowToast: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -82,13 +84,18 @@ fun SettingsDialog(
     var includeSecretsInBackup by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
 
-    val settingsTabs = remember {
+    val dataLabel = when {
+        trackerHasUnviewedCrash -> "Data!"
+        trackerUnreadIssueCount > 0 -> "Data·"
+        else -> "Data"
+    }
+    val settingsTabs = remember(dataLabel) {
         listOf(
             StudioTabItem(0, "Koneksi", Icons.Filled.Key, testTag = "settings_tab_0"),
             StudioTabItem(1, "Memori", Icons.Filled.Layers, testTag = "settings_tab_1"),
             StudioTabItem(2, "Persona", Icons.Filled.Tune, testTag = "settings_tab_2"),
             StudioTabItem(3, "Tema", Icons.Filled.Palette, testTag = "settings_tab_3"),
-            StudioTabItem(4, "Data", Icons.Filled.Storage, testTag = "settings_tab_4"),
+            StudioTabItem(4, dataLabel, Icons.Filled.Storage, testTag = "settings_tab_4"),
         )
     }
 
@@ -174,6 +181,8 @@ fun SettingsDialog(
                         onImportBackup = onImportBackup,
                         onRequestClearAll = { confirmClearAll = true },
                         onOpenUniversalTracker = onOpenUniversalTracker,
+                        trackerUnreadIssueCount = trackerUnreadIssueCount,
+                        trackerHasUnviewedCrash = trackerHasUnviewedCrash,
                         onShowToast = onShowToast,
                     )
                 }

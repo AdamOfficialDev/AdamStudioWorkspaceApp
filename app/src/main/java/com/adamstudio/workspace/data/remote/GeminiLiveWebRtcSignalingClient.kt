@@ -51,6 +51,7 @@ open class GeminiLiveWebRtcSignalingClient(
         val request = Request.Builder()
             .url(url)
             .addHeader("x-goog-api-key", apiKey.trim())
+            .tag(com.adamstudio.workspace.data.local.UniversalTracker.SkipHttpErrorLogTag::class.java, com.adamstudio.workspace.data.local.UniversalTracker.SkipHttpErrorLogTag)
             .post(payload.toRequestBody(jsonMediaType))
             .build()
 
@@ -69,6 +70,7 @@ open class GeminiLiveWebRtcSignalingClient(
         val request = Request.Builder()
             .url(url)
             .addHeader("x-goog-api-key", apiKey.trim())
+            .tag(com.adamstudio.workspace.data.local.UniversalTracker.SkipHttpErrorLogTag::class.java, com.adamstudio.workspace.data.local.UniversalTracker.SkipHttpErrorLogTag)
             .post("{}".toRequestBody(jsonMediaType))
             .build()
 
@@ -94,6 +96,7 @@ open class GeminiLiveWebRtcSignalingClient(
 
         val request = Request.Builder()
             .url(url)
+            .tag(com.adamstudio.workspace.data.local.UniversalTracker.SkipHttpErrorLogTag::class.java, com.adamstudio.workspace.data.local.UniversalTracker.SkipHttpErrorLogTag)
             .post(payload.toRequestBody(jsonMediaType))
             .build()
 

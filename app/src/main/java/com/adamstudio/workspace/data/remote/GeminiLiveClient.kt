@@ -196,7 +196,11 @@ open class GeminiLiveClient(
                             event = "unk_ws_event",
                             message = "Event WS tidak dikenal: $unknownType",
                             details = mapOf("eventType" to unknownType),
-                            rawPreview = GeminiLiveProtocol.redactApiKey(rawJson.take(500), activeApiKey),
+                            rawPreview = com.adamstudio.workspace.data.local.UniversalTrackerRedactor.redactExternalSecrets(
+                                rawJson,
+                                listOf(activeApiKey),
+                                maxChars = 500,
+                            ),
                         )
                     },
                 )

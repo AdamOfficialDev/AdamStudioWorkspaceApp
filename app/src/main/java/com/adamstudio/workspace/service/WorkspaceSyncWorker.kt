@@ -63,7 +63,13 @@ class WorkspaceSyncWorker(
                 }
             }
             Result.success()
-        }.getOrElse {
+        }.getOrElse { err ->
+            com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+                event = "sync_worker_fail",
+                message = err.message ?: "WorkspaceSyncWorker gagal menjalankan sinkronisasi.",
+                throwable = err,
+            )
             Result.retry()
         }
     }

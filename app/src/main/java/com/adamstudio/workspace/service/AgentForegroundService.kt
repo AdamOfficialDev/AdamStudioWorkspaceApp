@@ -69,6 +69,11 @@ class AgentForegroundService : Service() {
                     lastNotifTitle = title
                     lastNotifDetail = detail
                 } else {
+                    com.adamstudio.workspace.data.local.UniversalTracker.shared.error(
+                        feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+                        event = "fgs_start_fail",
+                        message = "AgentForegroundService gagal masuk foreground mode.",
+                    )
                     clearActiveState()
                     stopSelf()
                 }
@@ -78,6 +83,12 @@ class AgentForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        com.adamstudio.workspace.data.local.UniversalTracker.shared.warn(
+            feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
+            event = "fgs_timeout",
+            message = "AgentForegroundService mencapai batas waktu sistem (type=$fgsType).",
+            details = mapOf("fgsType" to fgsType.toString()),
+        )
         runCatching { stopStreamHandler?.invoke() }
         stopForegroundCompat()
         stopSelf(startId)

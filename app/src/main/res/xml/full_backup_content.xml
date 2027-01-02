@@ -3,4 +3,5 @@
     <exclude domain="sharedpref" path="adam_studio_tink_prefs.xml" />
     <exclude domain="sharedpref" path="adam_studio_prefs.xml" />
     <exclude domain="file" path="datastore/adam_studio_prefs.preferences_pb" />
+    <exclude domain="file" path="universal_tracker/" />
 </full-backup-content>
