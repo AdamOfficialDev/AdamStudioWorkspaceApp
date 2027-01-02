@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -133,7 +134,7 @@ fun SidebarContent(
     val haptic = LocalHapticFeedback.current
     var renamingConv by remember { mutableStateOf<Conversation?>(null) }
     var renameText by remember { mutableStateOf("") }
-    // List-first default: keep telemetry bento collapsed so many more sessions fit above the fold
+    // List-first default: keep telemetry bento collapsed so more sessions fit above the fold
     var telemetryExpanded by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     val collapsedBuckets = remember { mutableStateMapOf<String, Boolean>() }
@@ -141,47 +142,78 @@ fun SidebarContent(
 
     val readyKeys = keyPoolSummary?.ready ?: activeKeyCount
     val totalKeys = keyPoolSummary?.total ?: activeKeyCount
+    val matchingCount = remember(groups) { groups.sumOf { it.items.size } }
 
     Column(
         modifier = modifier
             .fillMaxHeight()
             .background(colors.card)
             .drawBehind {
+                // Soft top-left studio ambient glow
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            colors.primary.copy(alpha = if (colors.isDark) 0.08f else 0.05f),
+                            colors.primary.copy(alpha = if (colors.isDark) 0.11f else 0.06f),
                             Color.Transparent,
                         ),
-                        center = Offset(size.width * 0.2f, 0f),
-                        radius = size.width * 0.85f,
+                        center = Offset(size.width * 0.18f, 0f),
+                        radius = size.width * 0.90f,
                     ),
-                    radius = size.width * 0.85f,
-                    center = Offset(size.width * 0.2f, 0f),
+                    radius = size.width * 0.90f,
+                    center = Offset(size.width * 0.18f, 0f),
+                )
+                // Subtle bottom-right emerald wash
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            colors.emerald.copy(alpha = if (colors.isDark) 0.05f else 0.03f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.92f, size.height * 0.96f),
+                        radius = size.width * 0.65f,
+                    ),
+                    radius = size.width * 0.65f,
+                    center = Offset(size.width * 0.92f, size.height * 0.96f),
+                )
+                // Crisp trailing hairline separator against main canvas
+                drawLine(
+                    color = colors.border.copy(alpha = if (colors.isDark) 0.46f else 0.65f),
+                    start = Offset(size.width - 0.5f, 0f),
+                    end = Offset(size.width - 0.5f, size.height),
+                    strokeWidth = 1f,
                 )
             }
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Streamlined Brand Header Row
+        // Elevated Brand Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
                     start = density.listPaddingH,
                     end = 4.dp,
-                    top = (density.listPaddingV - 2.dp).coerceAtLeast(6.dp),
-                    bottom = 4.dp,
+                    top = (density.listPaddingV - 1.dp).coerceAtLeast(8.dp),
+                    bottom = 6.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                AdamStudioBrandMark(size = 34.dp, cornerRadius = 11.dp, showGlow = false)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.10f))
+                        .border(0.75.dp, colors.primary.copy(alpha = 0.28f), RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AdamStudioBrandMark(size = 32.dp, cornerRadius = 10.dp, showGlow = false)
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -198,7 +230,7 @@ fun SidebarContent(
                         Surface(
                             shape = RoundedCornerShape(5.dp),
                             color = colors.primary.copy(alpha = 0.14f),
-                            border = BorderStroke(0.75.dp, colors.primary.copy(alpha = 0.32f)),
+                            border = BorderStroke(0.75.dp, colors.primary.copy(alpha = 0.34f)),
                         ) {
                             Text(
                                 text = "STUDIO",
@@ -206,19 +238,47 @@ fun SidebarContent(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.6.sp,
+                                letterSpacing = 0.7.sp,
                                 color = colors.primary,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
                             )
                         }
                     }
-                    Text(
-                        text = "${telemetrySummary.totalSessions} sesi · ${telemetrySummary.totalMessages} pesan",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.5.sp,
-                        color = colors.mutedForeground,
-                        maxLines = 1,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${telemetrySummary.totalSessions} sesi · ${telemetrySummary.totalMessages} pesan",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
+                            color = colors.mutedForeground,
+                            maxLines = 1,
+                        )
+                        if (activeStreamingConvIds.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.emerald.copy(alpha = 0.14f),
+                                border = BorderStroke(0.65.dp, colors.emerald.copy(alpha = 0.34f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                                ) {
+                                    PulsingStatusDot(color = colors.emerald, active = true, size = 4.5.dp)
+                                    Text(
+                                        text = "${activeStreamingConvIds.size} aktif",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.emerald,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -252,7 +312,7 @@ fun SidebarContent(
             }
         }
 
-        // Primary Action Row: [+ Sesi Baru] + [Impor] + [Command]
+        // Primary Action Deck: [+ Sesi Baru] + [Impor] + [Perintah Cepat]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -272,30 +332,15 @@ fun SidebarContent(
             )
             val newChatShape = RoundedCornerShape(12.dp)
             val newChatGradientEnd = remember(colors.primary, colors.violet) {
-                lerp(colors.primary, colors.violet, 0.22f)
+                lerp(colors.primary, colors.violet, 0.28f)
             }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .minimumInteractiveComponentSize()
+                    .heightIn(min = 48.dp)
                     .scale(newChatScale)
-                    .height(40.dp)
                     .clip(newChatShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(colors.primary, newChatGradientEnd),
-                        ),
-                    )
-                    .border(
-                        width = 0.85.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = if (colors.isDark) 0.30f else 0.55f),
-                                colors.primary.copy(alpha = 0.45f),
-                            ),
-                        ),
-                        shape = newChatShape,
-                    )
                     .clickable(
                         interactionSource = newChatInteraction,
                         indication = null,
@@ -306,24 +351,55 @@ fun SidebarContent(
                     .testTag("sidebar_new_chat_button"),
                 contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(newChatShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(colors.primary, newChatGradientEnd),
+                            ),
+                        )
+                        .border(
+                            width = 0.9.dp,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = if (colors.isDark) 0.34f else 0.58f),
+                                    colors.primary.copy(alpha = 0.45f),
+                                ),
+                            ),
+                            shape = newChatShape,
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = stringResource(R.string.action_new_chat),
-                        tint = colors.primaryForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Sesi Baru",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.primaryForeground,
-                        maxLines = 1,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(colors.primaryForeground.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = stringResource(R.string.action_new_chat),
+                                tint = colors.primaryForeground,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Text(
+                            text = "Sesi Baru",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primaryForeground,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 
@@ -343,30 +419,30 @@ fun SidebarContent(
             )
         }
 
-        Spacer(Modifier.height(if (isCompact) 6.dp else 8.dp))
+        Spacer(Modifier.height(if (isCompact) 7.dp else 9.dp))
 
-        // Focus-Reactive Tonal Search Bar
+        // Focus-Reactive Search Capsule with live match badge
         val searchBorder by animateColorAsState(
             targetValue = when {
-                searchFocused || searchQuery.isNotEmpty() -> colors.primary.copy(alpha = 0.62f)
-                else -> colors.border.copy(alpha = 0.36f)
+                searchFocused || searchQuery.isNotEmpty() -> colors.primary.copy(alpha = 0.66f)
+                else -> colors.border.copy(alpha = 0.42f)
             },
             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
             label = "sidebar_search_border",
         )
         Surface(
-            shape = RoundedCornerShape(11.dp),
-            color = colors.background.copy(alpha = if (colors.isDark) 0.78f else 0.88f),
+            shape = RoundedCornerShape(12.dp),
+            color = colors.background.copy(alpha = if (colors.isDark) 0.80f else 0.90f),
             border = BorderStroke(0.9.dp, searchBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = density.listPaddingH)
-                .height(if (isCompact) 38.dp else 40.dp),
+                .height(if (isCompact) 39.dp else 42.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 11.dp, end = 2.dp),
+                    .padding(start = 12.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -400,40 +476,56 @@ fun SidebarContent(
                 }
                 AnimatedVisibility(
                     visible = searchQuery.isNotEmpty(),
-                    enter = fadeIn() + scaleIn(initialScale = 0.7f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.7f),
+                    enter = fadeIn() + scaleIn(initialScale = 0.72f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.72f),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(CircleShape)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSearchChange("")
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(20.dp)
-                                .background(colors.secondary, CircleShape),
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(colors.primary.copy(alpha = 0.14f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "$matchingCount",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.primary,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSearchChange("")
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Bersihkan pencarian",
-                                tint = colors.mutedForeground,
-                                modifier = Modifier.size(12.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .background(colors.secondary, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Bersihkan pencarian",
+                                    tint = colors.mutedForeground,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(if (isCompact) 2.dp else 3.dp))
+        Spacer(Modifier.height(if (isCompact) 2.dp else 4.dp))
 
-        // Crisp Tonal Filter Pills with subtle right-edge scroll fade & tightened vertical rhythm
+        // Mode-Tinted Filter Pills with embedded count chip & right-edge scroll fade
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -444,7 +536,7 @@ fun SidebarContent(
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = density.listPaddingH, vertical = 0.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SidebarFilter.entries.forEach { filter ->
@@ -457,14 +549,28 @@ fun SidebarContent(
                         SidebarFilter.GITHUB -> telemetrySummary.githubCount
                         SidebarFilter.CANVAS -> telemetrySummary.canvasCount
                     }
+                    val filterAccent = when (filter) {
+                        SidebarFilter.EMERGENT -> colors.emerald
+                        SidebarFilter.REANIMATE -> colors.violet
+                        SidebarFilter.HARNESS, SidebarFilter.PINNED -> colors.amber
+                        else -> colors.primary
+                    }
                     val selected = activeFilter == filter
                     val pillBg by animateColorAsState(
-                        targetValue = if (selected) colors.primary.copy(alpha = 0.16f) else Color.Transparent,
+                        targetValue = if (selected) {
+                            filterAccent.copy(alpha = if (colors.isDark) 0.17f else 0.12f)
+                        } else {
+                            colors.secondary.copy(alpha = if (colors.isDark) 0.28f else 0.44f)
+                        },
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "filter_bg",
                     )
                     val pillBorder by animateColorAsState(
-                        targetValue = if (selected) colors.primary.copy(alpha = 0.36f) else Color.Transparent,
+                        targetValue = if (selected) {
+                            filterAccent.copy(alpha = 0.44f)
+                        } else {
+                            colors.border.copy(alpha = if (colors.isDark) 0.20f else 0.30f)
+                        },
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "filter_border",
                     )
@@ -496,27 +602,40 @@ fun SidebarContent(
                                 .border(0.75.dp, pillBorder, RoundedCornerShape(50))
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Text(
                                 text = filter.label,
                                 style = MaterialTheme.typography.labelMedium,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) colors.primary else colors.mutedForeground,
+                                color = if (selected) filterAccent else colors.mutedForeground,
                                 maxLines = 1,
                                 softWrap = false,
                             )
                             if (count > 0) {
-                                Text(
-                                    text = "$count",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (selected) colors.primary.copy(alpha = 0.9f) else colors.mutedForeground.copy(alpha = 0.65f),
-                                    maxLines = 1,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (selected) {
+                                                filterAccent.copy(alpha = 0.18f)
+                                            } else {
+                                                colors.background.copy(alpha = if (colors.isDark) 0.55f else 0.72f)
+                                            },
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = "$count",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) filterAccent else colors.mutedForeground.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -525,9 +644,9 @@ fun SidebarContent(
             }
         }
 
-        HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
+        HorizontalDivider(color = colors.border.copy(alpha = 0.36f))
 
-        // Grouped Session List (maximized vertical space)
+        // Grouped Session List
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -542,35 +661,81 @@ fun SidebarContent(
                 top = 8.dp,
                 bottom = 12.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 1.dp else 2.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 2.dp else 3.dp),
         ) {
             if (groups.isEmpty()) {
                 item {
+                    val isFiltered = searchQuery.isNotBlank() || activeFilter != SidebarFilter.ALL
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 44.dp, horizontal = 16.dp),
+                            .padding(vertical = 42.dp, horizontal = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .background(colors.secondary.copy(alpha = 0.7f), CircleShape),
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondary.copy(alpha = 0.45f))
+                                .border(0.8.dp, colors.border.copy(alpha = 0.45f), CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = if (searchQuery.isNotBlank()) Icons.Filled.Search else Icons.Filled.ChatBubbleOutline,
+                                imageVector = if (isFiltered) Icons.Filled.Search else Icons.Filled.ChatBubbleOutline,
                                 contentDescription = null,
-                                tint = colors.mutedForeground,
-                                modifier = Modifier.size(18.dp),
+                                tint = colors.primary.copy(alpha = 0.78f),
+                                modifier = Modifier.size(21.dp),
                             )
                         }
-                        Text(
-                            text = if (searchQuery.isNotBlank()) "Tidak ada sesi yang cocok." else "Belum ada riwayat sesi.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedForeground,
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = if (isFiltered) "Tidak ada sesi yang cocok" else "Belum ada riwayat sesi",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.foreground.copy(alpha = 0.90f),
+                            )
+                            Text(
+                                text = if (isFiltered) {
+                                    "Ubah kata kunci atau kembalikan filter ke Semua."
+                                } else {
+                                    "Mulai percakapan baru untuk membangun proyek."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 11.5.sp,
+                                color = colors.mutedForeground,
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = colors.primary.copy(alpha = 0.14f),
+                            border = BorderStroke(0.8.dp, colors.primary.copy(alpha = 0.34f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (isFiltered) {
+                                        onSearchChange("")
+                                        onFilterChange(SidebarFilter.ALL)
+                                    } else {
+                                        onNewChat()
+                                    }
+                                },
+                        ) {
+                            Text(
+                                text = if (isFiltered) "Reset Filter" else "Mulai Sesi Baru",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
                     }
                 }
             } else {
@@ -585,16 +750,17 @@ fun SidebarContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { collapsedBuckets[group.bucket.name] = !isCollapsed }
-                                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
+                                .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.KeyboardArrowDown,
                                 contentDescription = null,
-                                tint = colors.mutedForeground.copy(alpha = 0.7f),
+                                tint = colors.mutedForeground.copy(alpha = 0.72f),
                                 modifier = Modifier
                                     .size(13.dp)
                                     .rotate(chevronRot),
@@ -602,19 +768,31 @@ fun SidebarContent(
                             Text(
                                 text = group.bucket.label.uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp,
-                                color = colors.mutedForeground.copy(alpha = 0.8f),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "${group.items.size}",
-                                style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.sp,
-                                color = colors.mutedForeground.copy(alpha = 0.65f),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.9.sp,
+                                color = colors.mutedForeground.copy(alpha = 0.82f),
                             )
+                            HorizontalDivider(
+                                modifier = Modifier.weight(1f),
+                                color = colors.border.copy(alpha = if (colors.isDark) 0.24f else 0.36f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.secondary.copy(alpha = 0.55f))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = "${group.items.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.mutedForeground.copy(alpha = 0.85f),
+                                )
+                            }
                         }
                     }
                     if (!isCollapsed) {
@@ -639,7 +817,7 @@ fun SidebarContent(
             }
         }
 
-        // Collapsible Telemetry Bento Dock (collapsed by default to maximize list space)
+        // Collapsible Telemetry Bento Dock
         AnimatedVisibility(
             visible = telemetryExpanded,
             enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
@@ -656,9 +834,11 @@ fun SidebarContent(
             val keyStatusLabel = if (totalKeys > 0) "$readyKeys/$totalKeys Siap" else "Belum Diisi"
 
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.background.copy(alpha = if (colors.isDark) 0.25f else 0.35f)),
             ) {
-                HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+                HorizontalDivider(color = colors.border.copy(alpha = 0.40f))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -715,13 +895,13 @@ fun SidebarContent(
             }
         }
 
-        // Sleek Recessed Telemetry & Action Footer Dock
+        // Recessed Telemetry & Action Footer Dock
         HorizontalDivider(color = colors.border.copy(alpha = 0.42f))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.background.copy(alpha = if (colors.isDark) 0.35f else 0.45f))
-                .padding(start = 8.dp, end = 4.dp, top = 1.dp, bottom = 1.dp),
+                .background(colors.background.copy(alpha = if (colors.isDark) 0.42f else 0.54f))
+                .padding(start = 8.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -747,15 +927,23 @@ fun SidebarContent(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = if (telemetryExpanded) colors.primary.copy(alpha = 0.10f) else colors.cardElevated.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (telemetryExpanded) {
+                        colors.primary.copy(alpha = 0.12f)
+                    } else {
+                        colors.cardElevated.copy(alpha = 0.65f)
+                    },
                     border = BorderStroke(
-                        0.75.dp,
-                        if (telemetryExpanded) colors.primary.copy(alpha = 0.32f) else colors.border.copy(alpha = 0.45f),
+                        0.8.dp,
+                        if (telemetryExpanded) {
+                            colors.primary.copy(alpha = 0.36f)
+                        } else {
+                            colors.border.copy(alpha = 0.48f)
+                        },
                     ),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -772,10 +960,10 @@ fun SidebarContent(
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.sp,
-                            color = colors.foreground.copy(alpha = 0.85f),
+                            color = colors.foreground.copy(alpha = 0.88f),
                             maxLines = 1,
                         )
-                        Text("·", color = colors.mutedForeground.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
+                        Text("·", color = colors.mutedForeground.copy(alpha = 0.50f), style = MaterialTheme.typography.labelSmall)
                         Text(
                             text = summaryCost,
                             style = MaterialTheme.typography.labelSmall,
@@ -786,7 +974,7 @@ fun SidebarContent(
                             maxLines = 1,
                         )
                         if (totalKeys > 0) {
-                            Text("·", color = colors.mutedForeground.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
+                            Text("·", color = colors.mutedForeground.copy(alpha = 0.50f), style = MaterialTheme.typography.labelSmall)
                             Box(
                                 modifier = Modifier
                                     .size(5.5.dp)
@@ -797,28 +985,34 @@ fun SidebarContent(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.secondary.copy(alpha = if (colors.isDark) 0.42f else 0.56f),
+                border = BorderStroke(0.75.dp, colors.border.copy(alpha = 0.36f)),
             ) {
-                SidebarFooterIconBtn(
-                    icon = Icons.Filled.BookmarkBorder,
-                    contentDescription = "Markah",
-                    onClick = onOpenBookmarks,
-                    testTag = "sidebar_bookmarks_button",
-                )
-                SidebarFooterIconBtn(
-                    icon = Icons.Filled.Palette,
-                    contentDescription = "Ganti Tema",
-                    onClick = onCycleSkin,
-                    testTag = "sidebar_theme_cycle_button",
-                )
-                SidebarFooterIconBtn(
-                    icon = Icons.Filled.Settings,
-                    contentDescription = stringResource(R.string.action_settings),
-                    onClick = onOpenSettings,
-                    testTag = "sidebar_settings_button",
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    SidebarFooterIconBtn(
+                        icon = Icons.Filled.BookmarkBorder,
+                        contentDescription = "Markah",
+                        onClick = onOpenBookmarks,
+                        testTag = "sidebar_bookmarks_button",
+                    )
+                    SidebarFooterIconBtn(
+                        icon = Icons.Filled.Palette,
+                        contentDescription = "Ganti Tema",
+                        onClick = onCycleSkin,
+                        testTag = "sidebar_theme_cycle_button",
+                    )
+                    SidebarFooterIconBtn(
+                        icon = Icons.Filled.Settings,
+                        contentDescription = stringResource(R.string.action_settings),
+                        onClick = onOpenSettings,
+                        testTag = "sidebar_settings_button",
+                    )
+                }
             }
         }
     }

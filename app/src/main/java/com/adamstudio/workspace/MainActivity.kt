@@ -146,7 +146,14 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        val isColdLaunch = savedInstanceState == null
+        val showLaunchSplash = AppContainer.getInstance(application).consumeShouldShowLaunchSplash(isColdLaunch)
+
         splashScreen.setOnExitAnimationListener { splashViewProvider ->
+            if (!showLaunchSplash) {
+                runCatching { splashViewProvider.remove() }
+                return@setOnExitAnimationListener
+            }
             val fadeOut = ObjectAnimator.ofFloat(splashViewProvider.view, View.ALPHA, 1f, 0f).apply {
                 duration = 120L
                 interpolator = AccelerateDecelerateInterpolator()
@@ -157,13 +164,13 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        val isColdLaunch = savedInstanceState == null
         com.adamstudio.workspace.data.local.UniversalTracker.shared.info(
             feature = com.adamstudio.workspace.data.model.TrackerFeature.APP,
             event = "activity_create",
-            message = "MainActivity.onCreate (cold=$isColdLaunch, activeConv=${viewModel.activeConversationId.value ?: "none"})",
+            message = "MainActivity.onCreate (cold=$isColdLaunch, showSplash=$showLaunchSplash, activeConv=${viewModel.activeConversationId.value ?: "none"})",
             details = mapOf(
                 "savedInstanceStateNull" to isColdLaunch.toString(),
+                "showLaunchSplash" to showLaunchSplash.toString(),
                 "isTaskRoot" to isTaskRoot.toString(),
             ),
         )
@@ -176,7 +183,7 @@ class MainActivity : FragmentActivity() {
             AdamStudioTheme(skin = settings.skin, density = settings.density) {
                 AdamStudioRootScreen(
                     viewModel = viewModel,
-                    showLaunchOverlayOnStart = isColdLaunch,
+                    showLaunchOverlayOnStart = showLaunchSplash,
                     onPickVisualMedia = {
                         pickVisualMediaLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)

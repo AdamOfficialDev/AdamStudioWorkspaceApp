@@ -3,6 +3,8 @@ package com.adamstudio.workspace.ui.components
 import android.content.Context
 import android.util.Base64
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -13,6 +15,8 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
 import com.adamstudio.workspace.data.model.Attachment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private object StudioCoilLoaderHolder {
@@ -42,14 +46,24 @@ fun StudioCoilAttachmentImage(
     val context = LocalContext.current
     val imageLoader = remember(context) { StudioCoilLoaderHolder.get(context) }
 
-    val modelData: Any? = remember(attachment.id, attachment.previewUri, attachment.data) {
-        val uriFile = attachment.previewUri?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-        when {
-            uriFile != null -> uriFile
-            !attachment.data.isNullOrBlank() -> runCatching {
-                Base64.decode(attachment.data, Base64.DEFAULT)
-            }.getOrNull()
-            else -> null
+    val modelData by produceState<Any?>(
+        initialValue = null,
+        key1 = attachment.id,
+        key2 = attachment.previewUri,
+        key3 = attachment.data,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val uriFile = attachment.previewUri
+                ?.takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+                ?.takeIf { it.exists() }
+            when {
+                uriFile != null -> uriFile
+                !attachment.data.isNullOrBlank() -> runCatching {
+                    Base64.decode(attachment.data, Base64.DEFAULT)
+                }.getOrNull()
+                else -> null
+            }
         }
     }
 
@@ -78,11 +92,19 @@ fun StudioCoilPreviewImage(
     val context = LocalContext.current
     val imageLoader = remember(context) { StudioCoilLoaderHolder.get(context) }
 
-    val modelData: Any? = remember(dataBase64, filePath) {
-        when {
-            dataBase64.isNotBlank() -> runCatching { Base64.decode(dataBase64, Base64.DEFAULT) }.getOrNull()
-            !filePath.isNullOrBlank() -> File(filePath).takeIf { it.exists() }
-            else -> null
+    val modelData by produceState<Any?>(
+        initialValue = null,
+        key1 = dataBase64,
+        key2 = filePath,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            when {
+                dataBase64.isNotBlank() -> runCatching {
+                    Base64.decode(dataBase64, Base64.DEFAULT)
+                }.getOrNull()
+                !filePath.isNullOrBlank() -> File(filePath).takeIf { it.exists() }
+                else -> null
+            }
         }
     }
 

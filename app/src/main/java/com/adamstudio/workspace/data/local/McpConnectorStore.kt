@@ -7,8 +7,11 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.adamstudio.workspace.data.model.McpConnectorConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -28,15 +31,24 @@ class McpConnectorStore(
         encodeDefaults = true
         isLenient = true
     },
-    private val encryptSecret: (String) -> String = { SecretVault(context).encrypt(it) },
-    private val decryptSecret: (String) -> String = { SecretVault(context).decrypt(it) },
-    private val isVaultReady: () -> Boolean = { SecretVault(context).isEncryptionReady },
+    encryptSecret: ((String) -> String)? = null,
+    decryptSecret: ((String) -> String)? = null,
+    isVaultReady: (() -> Boolean)? = null,
 ) {
+    private val vault: SecretVault by lazy {
+        SecretVault(context.applicationContext ?: context)
+    }
+    private val encryptSecretFn: (String) -> String = encryptSecret ?: { vault.encrypt(it) }
+    private val decryptSecretFn: (String) -> String = decryptSecret ?: { vault.decrypt(it) }
+    private val isVaultReadyFn: () -> Boolean = isVaultReady ?: { vault.isEncryptionReady }
+
     private val keyConnectorsJson = stringPreferencesKey("mcp_connectors_json_v1")
 
-    val connectorsFlow: Flow<List<McpConnectorConfig>> = context.mcpConnectorsDataStore.data.map { prefs ->
-        decodeAndDecrypt(prefs[keyConnectorsJson])
-    }
+    val connectorsFlow: Flow<List<McpConnectorConfig>> = context.mcpConnectorsDataStore.data
+        .map { prefs -> prefs[keyConnectorsJson] }
+        .distinctUntilChanged()
+        .map { raw -> decodeAndDecrypt(raw) }
+        .flowOn(Dispatchers.IO)
 
     suspend fun loadConnectors(): List<McpConnectorConfig> = connectorsFlow.first()
 
@@ -134,22 +146,22 @@ class McpConnectorStore(
 
     internal fun decodeAndDecrypt(raw: String?): List<McpConnectorConfig> {
         return decodeRaw(raw).map { cfg ->
-            cfg.copy(apiKey = decryptSecret(cfg.apiKey))
+            cfg.copy(apiKey = decryptSecretFn(cfg.apiKey))
         }
     }
 
     private fun protectSecretField(incoming: String, existingRaw: String): String {
         if (incoming.isBlank()) {
-            return if (!isVaultReady() && existingRaw.startsWith(SecretVault.CIPHER_PREFIX)) {
+            return if (!isVaultReadyFn() && existingRaw.startsWith(SecretVault.CIPHER_PREFIX)) {
                 existingRaw
             } else {
                 ""
             }
         }
         if (incoming.startsWith(SecretVault.CIPHER_PREFIX)) return incoming
-        if (!isVaultReady() && existingRaw == incoming) {
+        if (!isVaultReadyFn() && existingRaw == incoming) {
             return existingRaw
         }
-        return encryptSecret(incoming)
+        return encryptSecretFn(incoming)
     }
 }

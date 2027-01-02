@@ -2,6 +2,13 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="adam_studio_tink_prefs.xml" />
     <exclude domain="sharedpref" path="adam_studio_prefs.xml" />
+    <exclude domain="database" path="adam_studio_db" />
+    <exclude domain="database" path="adam_studio_db-wal" />
+    <exclude domain="database" path="adam_studio_db-shm" />
     <exclude domain="file" path="datastore/adam_studio_prefs.preferences_pb" />
+    <exclude domain="file" path="datastore/adam_studio_mcp_prefs.preferences_pb" />
     <exclude domain="file" path="universal_tracker/" />
+    <exclude domain="file" path="conversations_data/" />
+    <exclude domain="file" path="attachments/" />
+    <exclude domain="file" path="workspace_git/" />
 </full-backup-content>

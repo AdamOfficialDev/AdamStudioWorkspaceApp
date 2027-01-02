@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -61,9 +62,15 @@ internal fun SidebarFooterIconBtn(
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "sb_footer_scale",
     )
+    val iconTint by animateColorAsState(
+        targetValue = if (pressed) colors.primary else colors.mutedForeground,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "sb_footer_tint",
+    )
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .scale(scale)
             .clip(RoundedCornerShape(10.dp))
             .clickable(
@@ -80,13 +87,13 @@ internal fun SidebarFooterIconBtn(
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(9.dp))
-                .background(if (pressed) colors.secondary else Color.Transparent),
+                .background(if (pressed) colors.primary.copy(alpha = 0.14f) else Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = colors.mutedForeground,
+                tint = iconTint,
                 modifier = Modifier.size(17.dp),
             )
         }
@@ -106,7 +113,7 @@ internal fun SidebarSquareAction(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
+        targetValue = if (pressed) 0.91f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium,
@@ -114,18 +121,23 @@ internal fun SidebarSquareAction(
         label = "sb_sq_scale",
     )
     val bg by animateColorAsState(
-        targetValue = if (pressed) colors.secondary else colors.background.copy(alpha = if (colors.isDark) 0.72f else 0.85f),
+        targetValue = if (pressed) {
+            tint.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
+        } else {
+            colors.secondary.copy(alpha = if (colors.isDark) 0.62f else 0.80f)
+        },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "sb_sq_bg",
     )
     val border by animateColorAsState(
-        targetValue = if (pressed) tint.copy(alpha = 0.55f) else colors.border.copy(alpha = 0.65f),
+        targetValue = if (pressed) tint.copy(alpha = 0.55f) else colors.border.copy(alpha = 0.58f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "sb_sq_border",
     )
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .scale(scale)
             .clip(RoundedCornerShape(12.dp))
             .clickable(
@@ -145,12 +157,12 @@ internal fun SidebarSquareAction(
                 width = 0.85.dp,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        if (pressed) border else Color.White.copy(alpha = if (colors.isDark) 0.14f else 0.75f),
+                        if (pressed) border else Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.78f),
                         border,
                     ),
                 ),
             ),
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(42.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -186,28 +198,35 @@ internal fun TelemetryBentoCard(
         label = "bento_scale",
     )
     val bg by animateColorAsState(
-        targetValue = if (pressed && onClick != null) colors.secondary else colors.background.copy(alpha = if (colors.isDark) 0.65f else 0.80f),
+        targetValue = if (pressed && onClick != null) {
+            iconTint.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
+        } else {
+            colors.background.copy(alpha = if (colors.isDark) 0.68f else 0.86f)
+        },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "bento_bg",
     )
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(13.dp),
         color = bg,
         border = BorderStroke(
-            width = 0.8.dp,
+            width = 0.85.dp,
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (colors.isDark) 0.11f else 0.72f),
-                    colors.border.copy(alpha = 0.55f),
+                    if (pressed && onClick != null) iconTint.copy(alpha = 0.45f) else Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.78f),
+                    colors.border.copy(alpha = 0.48f),
                 ),
             ),
         ),
         modifier = modifier
             .scale(scale)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(13.dp))
             .let { m ->
                 if (onClick != null) {
-                    m.clickable(interactionSource = interaction, indication = null) {
+                    m.minimumInteractiveComponentSize().clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                    ) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onClick()
                     }
@@ -217,8 +236,8 @@ internal fun TelemetryBentoCard(
             },
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -227,14 +246,25 @@ internal fun TelemetryBentoCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(icon, null, tint = iconTint, modifier = Modifier.size(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(iconTint.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(icon, null, tint = iconTint, modifier = Modifier.size(12.dp))
+                    }
                     Text(
-                        text = label,
+                        text = label.uppercase(),
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.5.sp,
+                        fontWeight = FontWeight.Medium,
                         color = colors.mutedForeground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -244,9 +274,9 @@ internal fun TelemetryBentoCard(
                     PulsingStatusDot(color = colors.emerald, active = true, size = 6.dp)
                 } else if (skinPreview != null) {
                     val pal = remember(skinPreview) { paletteForSkin(skinPreview) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Box(modifier = Modifier.size(6.dp).background(pal.primary, CircleShape))
-                        Box(modifier = Modifier.size(6.dp).background(pal.emerald, CircleShape))
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
+                        Box(modifier = Modifier.size(6.5.dp).background(pal.primary, CircleShape))
+                        Box(modifier = Modifier.size(6.5.dp).background(pal.emerald, CircleShape))
                     }
                 }
             }

@@ -47,6 +47,7 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -256,7 +257,22 @@ class AppContainer(val application: Application) {
         AgentForegroundService.stop(application)
     }
 
+    private val hasShownLaunchSplash = AtomicBoolean(false)
+
     internal fun activeStreamCount(): Int = sharedStreamHandles.size
+
+    internal fun consumeShouldShowLaunchSplash(isFreshActivityLaunch: Boolean): Boolean {
+        if (!isFreshActivityLaunch) return false
+        if (activeStreamCount() > 0) {
+            hasShownLaunchSplash.set(true)
+            return false
+        }
+        return hasShownLaunchSplash.compareAndSet(false, true)
+    }
+
+    internal fun resetLaunchSplashFlagForTesting() {
+        hasShownLaunchSplash.set(false)
+    }
 
     val keyPoolManager: KeyPoolCooldownManager by lazy {
         KeyPoolCooldownManager(

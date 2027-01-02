@@ -28,13 +28,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -89,6 +89,7 @@ internal fun SidebarConversationRow(
     val haptic = LocalHapticFeedback.current
     var actionsExpanded by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+
     val snippet = remember(conv, searchQuery) {
         if (searchQuery.isBlank()) null else StudioFormatUtils.extractSearchSnippet(conv, searchQuery)
     }
@@ -101,16 +102,17 @@ internal fun SidebarConversationRow(
         isReanimate -> colors.violet
         else -> colors.primary
     }
+    val modeBadge = when {
+        isHarnessBuilder -> "HRN"
+        isEmergent -> "E1"
+        isReanimate -> "REM"
+        conv.githubProject != null -> "GIT"
+        else -> null
+    }
     val fileCount = conv.workspace?.files?.size ?: 0
-    val metadataLine = remember(conv, isHarnessBuilder, isEmergent, isReanimate, fileCount) {
+    val metadataLine = remember(conv, modeBadge, fileCount) {
         buildList {
-            if (isHarnessBuilder) {
-                add(if (fileCount > 0) "HRN·${fileCount}f" else "HRN")
-            } else if (isEmergent) {
-                add(if (fileCount > 0) "E1·${fileCount}f" else "E1")
-            } else if (isReanimate) {
-                add("REM")
-            }
+            if (fileCount > 0) add("${fileCount}f")
             add(StudioFormatUtils.shortModelTag(conv.model))
             add("${conv.messages.size} pesan")
             conv.githubProject?.repo?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -127,9 +129,9 @@ internal fun SidebarConversationRow(
     )
     val rowBg by animateColorAsState(
         targetValue = when {
-            isActive -> rowAccent.copy(alpha = if (colors.isDark) 0.13f else 0.10f)
-            actionsExpanded -> colors.secondary.copy(alpha = 0.72f)
-            pressed -> colors.secondary.copy(alpha = 0.55f)
+            isActive -> rowAccent.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
+            actionsExpanded -> colors.secondary.copy(alpha = 0.78f)
+            pressed -> colors.secondary.copy(alpha = 0.56f)
             else -> Color.Transparent
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -137,31 +139,52 @@ internal fun SidebarConversationRow(
     )
     val rowBorder by animateColorAsState(
         targetValue = when {
-            isActive -> rowAccent.copy(alpha = if (colors.isDark) 0.30f else 0.24f)
-            actionsExpanded -> colors.border.copy(alpha = 0.55f)
+            isActive -> rowAccent.copy(alpha = if (colors.isDark) 0.34f else 0.26f)
+            isStreaming -> rowAccent.copy(alpha = 0.24f)
+            actionsExpanded -> colors.border.copy(alpha = 0.62f)
             else -> Color.Transparent
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "conv_row_border",
     )
     val accentHeight by animateDpAsState(
-        targetValue = if (isActive) 22.dp else 0.dp,
+        targetValue = when {
+            isActive -> 26.dp
+            isStreaming -> 14.dp
+            else -> 0.dp
+        },
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "conv_accent_h",
     )
 
-    val rowShape = RoundedCornerShape(12.dp)
-    val activeBrush = remember(isActive, rowAccent, rowBg, colors.isDark) {
-        if (isActive) {
-            Brush.horizontalGradient(
+    val rowShape = RoundedCornerShape(13.dp)
+    val activeBrush = remember(isActive, isStreaming, rowAccent, rowBg, colors.isDark) {
+        when {
+            isActive -> Brush.horizontalGradient(
                 colors = listOf(
-                    rowAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f),
-                    rowAccent.copy(alpha = if (colors.isDark) 0.04f else 0.03f),
+                    rowAccent.copy(alpha = if (colors.isDark) 0.19f else 0.13f),
+                    rowAccent.copy(alpha = if (colors.isDark) 0.05f else 0.03f),
                 ),
             )
-        } else {
-            Brush.horizontalGradient(colors = listOf(rowBg, rowBg))
+            isStreaming -> Brush.horizontalGradient(
+                colors = listOf(
+                    rowAccent.copy(alpha = if (colors.isDark) 0.10f else 0.07f),
+                    Color.Transparent,
+                ),
+            )
+            else -> Brush.horizontalGradient(colors = listOf(rowBg, rowBg))
         }
+    }
+
+    val modeIconTint = when {
+        isActive || isStreaming || isHarnessBuilder || isEmergent || isReanimate -> rowAccent
+        conv.githubProject != null -> colors.primary
+        else -> colors.mutedForeground
+    }
+    val iconWellBg = when {
+        isActive || isStreaming -> rowAccent.copy(alpha = if (colors.isDark) 0.20f else 0.15f)
+        modeBadge != null -> modeIconTint.copy(alpha = if (colors.isDark) 0.12f else 0.10f)
+        else -> colors.secondary.copy(alpha = if (colors.isDark) 0.52f else 0.68f)
     }
 
     Box(
@@ -170,7 +193,7 @@ internal fun SidebarConversationRow(
             .scale(rowScale)
             .clip(rowShape)
             .background(activeBrush)
-            .border(0.8.dp, rowBorder, rowShape)
+            .border(0.85.dp, rowBorder, rowShape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -185,7 +208,7 @@ internal fun SidebarConversationRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Crisp left accent bar for the active session
+                // Smooth glowing left accent indicator bar
                 Box(
                     modifier = Modifier
                         .padding(start = 3.dp)
@@ -194,11 +217,22 @@ internal fun SidebarConversationRow(
                         .background(rowAccent, CircleShape),
                 )
 
-                // Leading mode icon (no bordered box chrome)
+                // Tonal leading mode icon well for instant visual scanning
                 Box(
                     modifier = Modifier
-                        .padding(start = 8.dp)
-                        .size(22.dp),
+                        .padding(start = 7.dp)
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(iconWellBg)
+                        .border(
+                            width = 0.65.dp,
+                            color = if (isActive || isStreaming) {
+                                rowAccent.copy(alpha = 0.34f)
+                            } else {
+                                colors.border.copy(alpha = if (colors.isDark) 0.26f else 0.36f)
+                            },
+                            shape = RoundedCornerShape(9.dp),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -210,8 +244,8 @@ internal fun SidebarConversationRow(
                             else -> Icons.Filled.ChatBubbleOutline
                         },
                         contentDescription = null,
-                        tint = if (isActive || isHarnessBuilder || isEmergent || isReanimate) rowAccent else colors.mutedForeground,
-                        modifier = Modifier.size(16.dp),
+                        tint = modeIconTint,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
 
@@ -219,12 +253,12 @@ internal fun SidebarConversationRow(
                     modifier = Modifier
                         .weight(1f)
                         .padding(
-                            start = 9.dp,
+                            start = 10.dp,
                             end = 2.dp,
-                            top = (density.rowPaddingV - 1.dp).coerceAtLeast(5.dp),
-                            bottom = (density.rowPaddingV - 1.dp).coerceAtLeast(5.dp),
+                            top = (density.rowPaddingV).coerceAtLeast(6.dp),
+                            bottom = (density.rowPaddingV).coerceAtLeast(6.dp),
                         ),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -243,7 +277,7 @@ internal fun SidebarConversationRow(
                             style = MaterialTheme.typography.titleSmall,
                             fontSize = 13.5.sp,
                             fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isActive) colors.foreground else colors.foreground.copy(alpha = 0.88f),
+                            color = if (isActive) colors.foreground else colors.foreground.copy(alpha = 0.90f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -252,6 +286,7 @@ internal fun SidebarConversationRow(
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = rowAccent.copy(alpha = 0.16f),
+                                border = BorderStroke(0.65.dp, rowAccent.copy(alpha = 0.36f)),
                                 modifier = Modifier.testTag("sidebar_conv_streaming_${conv.id}"),
                             ) {
                                 Row(
@@ -275,14 +310,13 @@ internal fun SidebarConversationRow(
                                 text = StudioFormatUtils.formatRelativeShort(conv.updatedAt),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.sp,
-                                color = colors.mutedForeground.copy(alpha = 0.8f),
+                                fontSize = 9.5.sp,
+                                color = colors.mutedForeground.copy(alpha = 0.78f),
                                 maxLines = 1,
                             )
                         }
                     }
 
-                    // Single-line muted metadata or search snippet (no horizontalScroll conflict!)
                     if (snippet != null) {
                         val annotated = buildAnnotatedString {
                             append(snippet.before)
@@ -300,15 +334,42 @@ internal fun SidebarConversationRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     } else {
-                        Text(
-                            text = metadataLine,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 10.sp,
-                            color = if (isActive) rowAccent.copy(alpha = 0.85f) else colors.mutedForeground.copy(alpha = 0.78f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (modeBadge != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(rowAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                                        .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = modeBadge,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.4.sp,
+                                        color = rowAccent,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = metadataLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.8.sp,
+                                color = if (isActive) {
+                                    rowAccent.copy(alpha = 0.88f)
+                                } else {
+                                    colors.mutedForeground.copy(alpha = 0.78f)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
@@ -347,12 +408,12 @@ internal fun SidebarConversationRow(
                 exit = shrinkVertically() + fadeOut(),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(color = colors.border.copy(alpha = 0.38f))
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.36f))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.background.copy(alpha = 0.48f))
-                            .padding(horizontal = 6.dp, vertical = 0.dp),
+                            .background(colors.background.copy(alpha = if (colors.isDark) 0.52f else 0.65f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         SidebarRowQuickActionPill(

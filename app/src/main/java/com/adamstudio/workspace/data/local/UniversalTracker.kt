@@ -12,6 +12,7 @@ import com.adamstudio.workspace.data.model.TrackerSummary
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -44,6 +45,7 @@ class UniversalTracker(
     private val errorNotifyThrottleMs: Long = DEFAULT_ERROR_NOTIFY_THROTTLE_MS,
     private val writeChannelCapacity: Int = DEFAULT_WRITE_CHANNEL_CAPACITY,
     private val timeProvider: () -> Long = { System.currentTimeMillis() },
+    private val loadAsync: Boolean = false,
 ) {
     /**
      * Request tag instructing [createHttpInterceptor] to skip logging HTTP 4xx/5xx errors
@@ -91,8 +93,13 @@ class UniversalTracker(
     private val exitInspectionStarted = AtomicBoolean(false)
     private val processSessionId: String = UUID.randomUUID().toString().take(8)
     private val clearGeneration = AtomicLong(0L)
+    private val pendingClearGeneration = AtomicLong(0L)
+    private val issuesViewedGeneration = AtomicLong(0L)
     private val metaRevision = AtomicLong(0L)
     private val pendingQueueDepth = AtomicInteger(0)
+
+    @Volatile
+    private var initialLoadJob: Job? = null
 
     private var lastCrash: TrackerLastCrash? = null
 
@@ -109,6 +116,7 @@ class UniversalTracker(
     private sealed class WriteCommand {
         data class AppendEvent(val generation: Long, val event: TrackerEvent) : WriteCommand()
         data class PersistMeta(val generation: Long, val revision: Long, val meta: TrackerMetaState) : WriteCommand()
+        data class DeleteAll(val generation: Long) : WriteCommand()
         data class Flush(val done: CompletableDeferred<Unit>) : WriteCommand()
     }
 
@@ -120,22 +128,67 @@ class UniversalTracker(
 
     init {
         if (storageDir != null) {
-            runCatching {
-                val loaded = diskStore.loadAll()
-                synchronized(lock) {
-                    buffer.clear()
-                    resetCountersLocked()
-                    for (ev in loaded.events) {
-                        addToBufferLocked(ev)
-                    }
-                    lastCrash = loaded.lastCrash
-                    unreadIssues.set(loaded.meta.unreadIssueCount.coerceAtLeast(0))
-                    hasUnviewedCrash.set(loaded.meta.hasUnviewedCrash)
-                    droppedEvents.set(loaded.meta.droppedEventsCount.coerceAtLeast(0L))
-                    lastProcessedExitTimestamp.set(loaded.meta.lastProcessedExitTimestampMs.coerceAtLeast(0L))
+            if (loadAsync) {
+                startWriterLoop()
+                val startGen = clearGeneration.get()
+                val startViewedGen = issuesViewedGeneration.get()
+                initialLoadJob = writeScope.launch {
+                    loadFromDiskAsync(startGen, startViewedGen)
+                }
+            } else {
+                loadFromDiskSync()
+                startWriterLoop()
+            }
+        }
+        publishSnapshot()
+    }
+
+    private fun loadFromDiskSync() {
+        runCatching {
+            val loaded = diskStore.loadAll()
+            synchronized(lock) {
+                buffer.clear()
+                resetCountersLocked()
+                for (ev in loaded.events) {
+                    addToBufferLocked(ev)
+                }
+                lastCrash = loaded.lastCrash
+                unreadIssues.set(loaded.meta.unreadIssueCount.coerceAtLeast(0))
+                hasUnviewedCrash.set(loaded.meta.hasUnviewedCrash)
+                droppedEvents.set(loaded.meta.droppedEventsCount.coerceAtLeast(0L))
+                lastProcessedExitTimestamp.set(loaded.meta.lastProcessedExitTimestampMs.coerceAtLeast(0L))
+            }
+        }
+    }
+
+    private fun loadFromDiskAsync(startGen: Long, startViewedGen: Long) {
+        val loaded = runCatching { diskStore.loadAll() }.getOrNull() ?: return
+        synchronized(lock) {
+            if (clearGeneration.get() != startGen) return
+            val liveEvents = buffer.toList()
+            val liveIds = liveEvents.mapTo(HashSet()) { it.id }
+            buffer.clear()
+            resetCountersLocked()
+            for (ev in loaded.events) {
+                if (!liveIds.contains(ev.id)) {
+                    addToBufferLocked(ev)
                 }
             }
-            startWriterLoop()
+            for (ev in liveEvents) {
+                addToBufferLocked(ev)
+            }
+            if (lastCrash == null && loaded.lastCrash != null) {
+                lastCrash = loaded.lastCrash
+            }
+            if (issuesViewedGeneration.get() == startViewedGen) {
+                unreadIssues.addAndGet(loaded.meta.unreadIssueCount.coerceAtLeast(0))
+                if (loaded.meta.hasUnviewedCrash) hasUnviewedCrash.set(true)
+            }
+            droppedEvents.addAndGet(loaded.meta.droppedEventsCount.coerceAtLeast(0L))
+            val loadedExitTs = loaded.meta.lastProcessedExitTimestampMs.coerceAtLeast(0L)
+            if (loadedExitTs > lastProcessedExitTimestamp.get()) {
+                lastProcessedExitTimestamp.set(loadedExitTs)
+            }
         }
         publishSnapshot()
     }
@@ -145,6 +198,18 @@ class UniversalTracker(
             val batch = ArrayList<TrackerEvent>(WRITE_BATCH_MAX_SIZE)
             var currentBatchGen: Long? = null
             var pendingMeta: WriteCommand.PersistMeta? = null
+            var lastProcessedClearGen = 0L
+
+            fun applyPendingClearIfNeeded(targetGen: Long = 0L) {
+                val effectiveTarget = maxOf(targetGen, pendingClearGeneration.get())
+                if (effectiveTarget > lastProcessedClearGen) {
+                    batch.clear()
+                    currentBatchGen = null
+                    pendingMeta = null
+                    runCatching { diskStore.deleteAll() }
+                    lastProcessedClearGen = effectiveTarget
+                }
+            }
 
             fun flushBatch() {
                 if (batch.isEmpty()) return
@@ -170,8 +235,12 @@ class UniversalTracker(
 
                 fun handle(cmd: WriteCommand) {
                     when (cmd) {
+                        is WriteCommand.DeleteAll -> {
+                            applyPendingClearIfNeeded(cmd.generation)
+                        }
                         is WriteCommand.AppendEvent -> {
-                            if (cmd.generation == clearGeneration.get()) {
+                            applyPendingClearIfNeeded()
+                            if (cmd.generation == clearGeneration.get() && cmd.generation >= lastProcessedClearGen) {
                                 if (currentBatchGen != null && currentBatchGen != cmd.generation) {
                                     flushBatch()
                                 }
@@ -183,11 +252,13 @@ class UniversalTracker(
                             }
                         }
                         is WriteCommand.PersistMeta -> {
-                            if (cmd.generation == clearGeneration.get()) {
+                            applyPendingClearIfNeeded()
+                            if (cmd.generation == clearGeneration.get() && cmd.generation >= lastProcessedClearGen) {
                                 pendingMeta = cmd
                             }
                         }
                         is WriteCommand.Flush -> {
+                            applyPendingClearIfNeeded()
                             flushBatch()
                             flushMeta()
                             cmd.done.complete(Unit)
@@ -208,6 +279,7 @@ class UniversalTracker(
                         handle(next)
                         drained++
                     }
+                    applyPendingClearIfNeeded()
                     flushBatch()
                     flushMeta()
                     if (flushWaiter != null) {
@@ -532,6 +604,7 @@ class UniversalTracker(
         val rev: Long
         val meta: TrackerMetaState
         synchronized(lock) {
+            issuesViewedGeneration.incrementAndGet()
             unreadIssues.set(0)
             hasUnviewedCrash.set(false)
             gen = clearGeneration.get()
@@ -545,8 +618,11 @@ class UniversalTracker(
     }
 
     fun clear() {
+        val newGen: Long
         synchronized(lock) {
-            clearGeneration.incrementAndGet()
+            newGen = clearGeneration.incrementAndGet()
+            pendingClearGeneration.set(newGen)
+            issuesViewedGeneration.incrementAndGet()
             metaRevision.set(0L)
             while (writeChannel.tryReceive().getOrNull() != null) {
                 pendingQueueDepth.updateAndGet { (it - 1).coerceAtLeast(0) }
@@ -558,7 +634,9 @@ class UniversalTracker(
             hasUnviewedCrash.set(false)
             droppedEvents.set(0L)
             lastNotifyByKey.clear()
-            diskStore.deleteAll()
+        }
+        if (storageDir != null) {
+            enqueueWrite(WriteCommand.DeleteAll(newGen))
         }
         publishSnapshot()
     }
@@ -569,6 +647,7 @@ class UniversalTracker(
             runCatching {
                 runBlocking {
                     withTimeoutOrNull(3_000L) {
+                        initialLoadJob?.join()
                         writeChannel.send(WriteCommand.Flush(done))
                         done.await()
                     }
@@ -901,7 +980,7 @@ class UniversalTracker(
                 } else {
                     val previous = shared
                     val dir = File(context.applicationContext.filesDir, TRACKER_DIR_NAME)
-                    UniversalTracker(storageDir = dir).also { fresh ->
+                    UniversalTracker(storageDir = dir, loadAsync = true).also { fresh ->
                         fresh.adoptPreInstallState(previous)
                         fresh.installCrashHandler()
                         shared = fresh
