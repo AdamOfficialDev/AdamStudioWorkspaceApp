@@ -659,6 +659,20 @@ class ReanimateProComprehensiveVerificationTest {
         assertTrue("Expected ADAM_TARGET_W='1080' in launched cut script", cutCmd.contains("ADAM_TARGET_W='1080'"))
         assertTrue("Expected ADAM_TARGET_H='1920' in launched cut script", cutCmd.contains("ADAM_TARGET_H='1920'"))
 
+        val invalidRotate = SandboxVideoClipperTool.execute(
+            "sandbox_video_clipper",
+            JSONObject()
+                .put("action", "cut_clip")
+                .put("remotePath", "/home/daytona/.adam-media/src.mp4")
+                .put("outputName", "bad_rot.mp4")
+                .put("startSec", 0.0)
+                .put("endSec", 2.0)
+                .put("rotateDeg", 45),
+            ctx(),
+        )
+        assertFalse("Unsupported rotateDeg=45 must return ok=false", invalidRotate.ok)
+        assertTrue(invalidRotate.json.optString("error").contains("rotateDeg"))
+
         // 6) Failure exit codes surface honestly across all 3 new actions
         simulateFailure = true
         for (act in listOf("extract_frame", "export_gif", "stabilize_clip")) {

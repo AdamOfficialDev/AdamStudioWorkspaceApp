@@ -10,12 +10,16 @@ import com.adamstudio.workspace.domain.ReanimateEditorialGuard
 import com.adamstudio.workspace.domain.RemotionLutCatalog
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.harness.core.HarnessCapabilities
 import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.harness.core.HarnessToolContext
+import com.adamstudio.workspace.harness.core.HarnessToolRegistry
+import com.adamstudio.workspace.harness.live.LiveToolRegistry
 import com.adamstudio.workspace.harness.prompt.AgentSkillRouter
 import com.adamstudio.workspace.harness.prompt.GeminiSystemPrompts
 import com.adamstudio.workspace.harness.tools.SandboxVideoClipperTool
+import com.adamstudio.workspace.harness.transport.buildGeminiPayload
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -599,5 +603,121 @@ class ReanimateLutFxAndTransitionsTest {
         assertNotNull("builtin: alias must populate ADAM_LUT_SPEC_B64", specMatch)
         val decodedSpec = JSONObject(String(Base64.getDecoder().decode(specMatch!!.groupValues[1]), StandardCharsets.UTF_8))
         assertEquals("teal-orange-cinema", decodedSpec.getString("id"))
+    }
+
+    @Test
+    fun allHarnessAndLiveToolDeclarations_obeyGeminiSchemaEnumAndTypeContract() {
+        val allowedTypes = setOf("OBJECT", "ARRAY", "STRING", "NUMBER", "INTEGER", "BOOLEAN")
+
+        fun validateSchemaNode(node: JSONObject, path: String) {
+            val type = node.optString("type", "")
+            assertTrue("Schema node $path must declare valid Gemini type, got '$type'", type in allowedTypes)
+            if (node.has("enum")) {
+                assertEquals(
+                    "Gemini Schema.enum at $path is ONLY allowed when type == STRING (found type='$type')",
+                    "STRING",
+                    type,
+                )
+                val enumArr = node.optJSONArray("enum")
+                assertNotNull("enum at $path must be a JSONArray", enumArr)
+                assertTrue("enum at $path must not be empty", enumArr!!.length() > 0)
+                for (i in 0 until enumArr.length()) {
+                    val item = enumArr.opt(i)
+                    assertTrue(
+                        "enum[$i] at $path must be String (TYPE_STRING), got ${item?.javaClass?.simpleName} ($item)",
+                        item is String && item.isNotBlank(),
+                    )
+                }
+            }
+            if (type == "ARRAY") {
+                val items = node.optJSONObject("items")
+                assertNotNull("ARRAY node at $path must define items", items)
+                validateSchemaNode(items!!, "$path.items")
+            }
+            if (type == "OBJECT") {
+                val props = node.optJSONObject("properties")
+                if (props != null) {
+                    val keys = props.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val propNode = props.optJSONObject(key)
+                        assertNotNull("Property '$key' at $path must be JSONObject", propNode)
+                        validateSchemaNode(propNode!!, "$path.properties.$key")
+                    }
+                    val req = node.optJSONArray("required")
+                    if (req != null) {
+                        for (i in 0 until req.length()) {
+                            val reqName = req.optString(i)
+                            assertTrue(
+                                "Required field '$reqName' at $path must exist in properties",
+                                props.has(reqName),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val caps = HarnessCapabilities(
+            workspace = WorkspaceEngine.createEmptyWorkspace().copy(
+                daytonaSandboxId = "sb-schema-test",
+                vmBacked = true,
+                files = mapOf("package.json" to com.adamstudio.workspace.data.model.WorkspaceFile("package.json", "{}", "json")),
+            ),
+            isEmergent = true,
+            daytonaActive = true,
+            githubProject = null,
+            hasGitHubTools = true,
+            hasLargeAttachment = true,
+            isPureBackendTask = false,
+            latestUserPrompt = "edit video podcast reanimate",
+            isReanimate = true,
+        )
+        val harnessDecls = HarnessToolRegistry.buildDeclarations(caps)
+        assertTrue("Expected non-empty Harness declarations", harnessDecls.length() >= 20)
+
+        var sawClipper = false
+        for (i in 0 until harnessDecls.length()) {
+            val decl = harnessDecls.getJSONObject(i)
+            val name = decl.getString("name")
+            val params = decl.getJSONObject("parameters")
+            validateSchemaNode(params, "harness[$i:$name]")
+            if (name == "sandbox_video_clipper") {
+                sawClipper = true
+                val rotSchema = params.getJSONObject("properties").getJSONObject("rotateDeg")
+                assertEquals("INTEGER", rotSchema.getString("type"))
+                assertFalse(
+                    "rotateDeg must not declare enum on INTEGER schema (causes Gemini HTTP 400)",
+                    rotSchema.has("enum"),
+                )
+            }
+        }
+        assertTrue("Expected sandbox_video_clipper in Reanimate declarations", sawClipper)
+
+        val geminiPayload = buildGeminiPayload(
+            contents = JSONArray().put(
+                JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "test"))),
+            ),
+            systemInstruction = "Test",
+            maxOutputTokens = 1024,
+            includeThoughts = false,
+            thinkingLevel = ThinkingLevel.LOW,
+            withThinkingConfig = true,
+            functionDeclarations = harnessDecls,
+            withGoogleSearch = false,
+            withUrlContext = false,
+            withToolConfig = true,
+        )
+        assertEquals(
+            harnessDecls.length(),
+            geminiPayload.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations").length(),
+        )
+
+        val liveDecls = LiveToolRegistry.toFunctionDeclarationsJsonArray()
+        assertTrue("Expected 53 Live tool declarations", liveDecls.length() >= 53)
+        for (i in 0 until liveDecls.length()) {
+            val decl = liveDecls.getJSONObject(i)
+            validateSchemaNode(decl.getJSONObject("parameters"), "live[$i:${decl.getString("name")}]")
+        }
     }
 }
